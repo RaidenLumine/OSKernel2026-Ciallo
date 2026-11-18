@@ -47,22 +47,6 @@ use ipc::ByteRing;
 /// Counting from one at creation instead, the first version, made a second
 /// `End::writer` a handle the counts never saw, and its drop a close of an
 /// end that was still held.
-/// The counter every pipe's key comes from.
-///
-/// One counter for the tree rather than one per pipe, because a key has to be
-/// unique across every object a task might wait on, not only within one kind.
-/// It starts at one: zero is not a key, so a key that was never issued cannot
-/// be mistaken for one that was.
-static NEXT_PIPE_KEY: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
-
-/// Issue a key no pipe has had before.
-fn next_pipe_key() -> WaitKey {
-    // `Relaxed` is enough: the only thing this orders is the number itself, and
-    // two pipes that got their keys in either order are still two distinct
-    // pipes.
-    WaitKey::from_counter(NEXT_PIPE_KEY.fetch_add(1, core::sync::atomic::Ordering::Relaxed))
-}
-
 pub struct Pipe {
     /// The buffer, behind a lock because both ends reach it through one `Arc`
     /// and neither owns it.  It used to be a cell with the argument that one
@@ -101,7 +85,7 @@ impl Pipe {
             ring: sync::Mutex::new(ByteRing::new(capacity)),
             writers: core::sync::atomic::AtomicUsize::new(0),
             readers: core::sync::atomic::AtomicUsize::new(0),
-            key: next_pipe_key(),
+            key: WaitKey::issue(),
         }
     }
 

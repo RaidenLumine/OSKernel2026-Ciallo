@@ -137,10 +137,30 @@ pub enum WaitKeyKind {
     Object(WaitKey),
 }
 
+/// The counter every object key comes from.
+///
+/// **One** for the tree, not one per kind of object: a key has to be unique
+/// across everything a task might wait on, so a per-kind counter would let a
+/// pipe and a timer share a number and a wake would reach a stranger.  It
+/// starts at one because zero is what an uninitialised field holds, and a key
+/// that was never issued must not look like one that was.
+static NEXT_WAIT_KEY: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
+
 impl WaitKey {
     /// The key a counter's next value names.
     pub const fn from_counter(value: u64) -> WaitKey {
         WaitKey(value)
+    }
+
+    /// Issue a key no object has had before.
+    ///
+    /// Every kind of object calls **this**, which is what makes a pipe's key
+    /// and an event's key comparable only by equality and never by accident:
+    /// they come from one sequence, so two keys that differ are two objects.
+    pub fn issue() -> WaitKey {
+        // `Relaxed` orders nothing but the number, and two objects with keys in
+        // either order are still two objects.
+        WaitKey(NEXT_WAIT_KEY.fetch_add(1, core::sync::atomic::Ordering::Relaxed))
     }
 
     /// The number this key carries, for a boot line that reports it.

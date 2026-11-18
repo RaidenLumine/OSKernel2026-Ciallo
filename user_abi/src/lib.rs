@@ -225,6 +225,8 @@ pub const SYS_SHM_CTL: usize = SyscallNumber::ShmCtl as usize;
 pub const SYS_FUTEX: usize = SyscallNumber::Futex as usize;
 /// `Sleep`, the calling task parked until a deadline.
 pub const SYS_SLEEP: usize = SyscallNumber::Sleep as usize;
+/// `EventFd`, an event counter named by a descriptor.
+pub const SYS_EVENT_FD: usize = SyscallNumber::EventFd as usize;
 /// `AbiInfo`, what this build's interface is.
 pub const SYS_ABI_INFO: usize = SyscallNumber::AbiInfo as usize;
 /// `SystemInfo`, what the machine has been doing.
@@ -1102,6 +1104,16 @@ pub fn sys_wait_process_of(pid: usize) -> usize {
 #[cfg(target_os = "none")]
 pub fn sys_shm_get(key: i32, bytes: usize, flags: usize) -> usize {
     syscall6(SYS_SHM_GET, key as usize, bytes, flags, 0, 0, 0)
+}
+
+/// `event_fd(initial)`: a descriptor naming an event counter.
+///
+/// The counter starts at `initial`.  A write adds to it and a read takes the
+/// whole of it, so one descriptor is a signal one task raises and another
+/// waits for.
+#[cfg(target_os = "none")]
+pub fn sys_event_fd(initial: usize) -> usize {
+    syscall6(SYS_EVENT_FD, initial, 0, 0, 0, 0, 0)
 }
 
 /// `sleep(microseconds)`: park until the deadline, answering zero.

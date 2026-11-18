@@ -65,6 +65,7 @@ pub mod console;
 pub mod console_screen;
 pub mod cpus;
 pub mod devices;
+pub mod eventfd;
 pub mod framebuffer;
 pub mod heap;
 pub mod interrupts;

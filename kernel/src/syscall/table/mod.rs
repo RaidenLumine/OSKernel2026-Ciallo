@@ -194,6 +194,16 @@ pub(crate) enum Descriptor {
         /// The process that holds it, so its exit can release it.
         owner: u32,
     },
+    /// An event counter.
+    ///
+    /// Behind an `Arc` for the reason a socket is: `fork` clones the
+    /// descriptor's object, so two processes must share one counter and one
+    /// key, or a write in one would be invisible to a wait in the other.
+    Event {
+        event: Arc<crate::eventfd::EventFd>,
+        /// The process that holds it, so its exit can release it.
+        owner: u32,
+    },
     /// A DCCP port a connection is to be made from.
     ///
     /// The bound end of a connection, which is what `DccpBind` answers: a
@@ -283,6 +293,13 @@ impl Descriptor {
             },
             Descriptor::Pipe { end, .. } => Descriptor::Pipe {
                 end: end.clone(),
+                owner,
+            },
+            // The same `Arc`, not a copy of the counter: two processes on one
+            // event share it and its key, which is what makes a write in one
+            // visible to a wait in the other.
+            Descriptor::Event { event, .. } => Descriptor::Event {
+                event: Arc::clone(event),
                 owner,
             },
             Descriptor::UdpSocket { socket, .. } => Descriptor::UdpSocket {
@@ -403,6 +420,7 @@ impl SyscallTable {
             | Some(Descriptor::TcpListener { owner, .. })
             | Some(Descriptor::TcpStream { owner, .. })
             | Some(Descriptor::Local { owner, .. })
+            | Some(Descriptor::Event { owner, .. })
             | Some(Descriptor::LocalListener { owner, .. })
             | Some(Descriptor::Raw { owner, .. })
             | Some(Descriptor::DccpBound { owner, .. })
@@ -489,6 +507,17 @@ impl SyscallTable {
         };
         match slot {
             Descriptor::File { .. } => fs_abi::POLL_IN | fs_abi::POLL_OUT,
+            // An event is readable when it holds something and writable
+            // always, because adding to a counter cannot fail for lack of room.
+            // A count at zero is the state a reader waits out, so it is not
+            // `POLL_IN`: the same rule `take` follows when it answers `None`.
+            Descriptor::Event { event, .. } => {
+                if event.value() > 0 {
+                    fs_abi::POLL_IN | fs_abi::POLL_OUT
+                } else {
+                    fs_abi::POLL_OUT
+                }
+            }
             Descriptor::Pipe { end, .. } => {
                 let pipe = end.pipe();
                 match end.kind() {
@@ -1228,7 +1257,7 @@ impl SyscallTable {
         // Collected first: `insert` borrows the array mutably while the
         // sources are read from it.
         let mut inherited = alloc::vec::Vec::new();
-        for slot in &self.descriptors {
+        for (index, slot) in self.descriptors.iter().enumerate() {
             if let Some(descriptor) = slot
                 && let Descriptor::File { owner, .. }
                 | Descriptor::Pipe { owner, .. }
@@ -1237,17 +1266,18 @@ impl SyscallTable {
                 | Descriptor::TcpStream { owner, .. }
                 | Descriptor::Local { owner, .. }
                 | Descriptor::LocalListener { owner, .. }
+                | Descriptor::Event { owner, .. }
                 | Descriptor::Raw { owner, .. }
                 | Descriptor::DccpBound { owner, .. }
                 | Descriptor::DccpListener { owner, .. }
                 | Descriptor::DccpConnection { owner, .. } = descriptor
                 && *owner == parent
             {
-                inherited.push(descriptor.for_owner(child));
+                inherited.push((index, descriptor.for_owner(child)));
             }
         }
         let mut copied = 0;
-        for descriptor in inherited {
+        for (_, descriptor) in inherited {
             if self.insert(descriptor).is_ok() {
                 copied += 1;
             } else {
@@ -1293,6 +1323,7 @@ impl SyscallTable {
                 | Some(Descriptor::TcpStream { owner: held, .. })
                 | Some(Descriptor::Local { owner: held, .. })
                 | Some(Descriptor::LocalListener { owner: held, .. })
+                | Some(Descriptor::Event { owner: held, .. })
                 | Some(Descriptor::Raw { owner: held, .. })
                 | Some(Descriptor::DccpBound { owner: held, .. })
                 | Some(Descriptor::DccpListener { owner: held, .. })
@@ -1785,6 +1816,32 @@ pub fn attach_tcp_stream(stream: usize, owner: u32) -> Option<usize> {
 /// the state before the boot has mounted its namespace.
 pub fn attach_pipe(end: pipe::End, owner: u32) -> Option<usize> {
     REGISTRY.lock().as_mut()?.insert_pipe(end, owner).ok()
+}
+
+/// The event counter a descriptor names, if it names one.
+///
+/// A clone of the `Arc`, for the reason [`attach_pipe`] clones a pipe's: the
+/// caller holds it across a wait, and the table's lock must not be.
+pub fn event_at(descriptor: usize, caller: Option<u32>) -> Option<Arc<crate::eventfd::EventFd>> {
+    let table = REGISTRY.lock();
+    let table = table.as_ref()?;
+    let _ = caller;
+    match table.descriptors.get(descriptor)?.as_ref()? {
+        Descriptor::Event { event, .. } => Some(Arc::clone(event)),
+        _ => None,
+    }
+}
+
+/// Register an event counter with the installed registry, answering its
+/// descriptor.
+///
+/// The same facade as [`attach_pipe`], and `None` for the same reason.
+pub fn attach_event(event: Arc<crate::eventfd::EventFd>, owner: u32) -> Option<usize> {
+    REGISTRY
+        .lock()
+        .as_mut()?
+        .insert(Descriptor::Event { event, owner })
+        .ok()
 }
 
 /// Copy every descriptor `parent` holds to `child`, answering how many.

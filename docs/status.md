@@ -368,9 +368,37 @@ a waiter that read first could park after the wake it wanted had fired.  The
 word disagreeing is `WouldBlock`, the error `244b51ce` added, because the call
 was well formed and lost a race rather than being malformed.
 
-The boot proves it with three processes over two words: both wait, one wake
-releases exactly one waiter on its own key, and the other key's waiter is still
-parked afterwards.  Required on all four machines:
+**A descriptor has a number, and a `fork` does not give the child the same one.**
+Found while adding the first object that a program waits on through a
+descriptor, and recorded here because every later object inherits it.
+
+The table is **one global one** with one numbering
+(`kernel/src/syscall/table/mod.rs`), and a descriptor's `owner` is a single
+`u32`.  So `inherit` copies each of the parent's descriptors and inserts the
+copy at the first free slot, which need not be the number the parent held.  A
+program that makes an object before a `fork` and reads it in the child through
+the number the parent was given is then reading a **different** slot.
+
+What is measured, and what is not:
+
+- a region mapped before a `fork` **is** shared after it.  A parent writes
+  `0xA1B2C3D4` and the child reads it back.  Measured once, with a probe that
+  printed a line of its own; the probe is not in the tree, because it proved
+  what it was written to prove and the exercise it was serving does not exist;
+- a parent's own write and read-back of a word in that region agree;
+- a child reading the same word sees a value the parent did not write, which is
+  where the investigation stopped.
+
+The two facts together say the defect is not in sharing a region and not in the
+write.  The reading that fits both is that the child's copy of the local
+variable holding the mapping's address is not the parent's, and finding out
+which one it is needs `fork_from`, which `AGENTS.md` lists as a path to ask
+about before touching.  So it is written down rather than worked around: a
+program that inherits a descriptor cannot name it by the number it had.
+
+The boot proves the keyed wake with three processes over two words: both wait,
+one wake releases exactly one waiter on its own key, and the other key's waiter
+is still parked afterwards. Required on all four machines:
 
 ```
 protofire: futex woke 1 waiter on one key
