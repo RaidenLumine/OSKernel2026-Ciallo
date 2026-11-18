@@ -1,0 +1,379 @@
+//! kernel/src/epoll.rs
+//!
+//! An interest list, and the table that fans a wake out to it.
+//!
+//! ## What this module is for
+//!
+//! [`docs/rfcs/0003`](../docs/rfcs/0003-name-the-object-a-waiter-waits-on.md)
+//! gave every waitable object a `WaitKey`, and the wake that fires names the
+//! object.  An `epoll_wait` parks on **many** objects at once, so the
+//! instance parks on its **own** key, and what is missing is the step in
+//! between: an object's wake has to reach every instance that registered for
+//! it.  `docs/rfcs/0004-fan-a-wake-out-to-registered-waiters.md` decides
+//! that step, and this module is it.
+//!
+//! ## The two halves
+//!
+//! The [`Epoll`] object is the interest list and the instance's own key; the
+//! registration table below is keyed by **object** key and answers "which
+//! instances care about this one".  [`fire`] walks one object's registrations
+//! and wakes each instance's key; [`notify`] is that beside the keyed wake
+//! itself, because a wake site that called only one half would leave either
+//! the parked reader or the parked waiter unreleased.  The table is a short
+//! `Vec` scanned linearly, and the cost is the fan-in the instances asked
+//! for.
+
+#[cfg(test)]
+use alloc::vec;
+use alloc::vec::Vec;
+
+use sync::Mutex;
+
+use crate::scheduler::task::WaitKey;
+
+/// One descriptor an instance is interested in.
+///
+/// The kernel never reads `data`: it is the caller's own word, carried from
+/// the `epoll_ctl` that set it to the `epoll_wait` that reports it, the same
+/// carriage a signal's payload gets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Interest {
+    /// The descriptor the interest names, in the holder's own numbering.
+    pub descriptor: usize,
+    /// The events asked for, the ABI's own bits.
+    pub events: u32,
+    /// One word the caller chose, and the kernel never reads.
+    pub data: u64,
+}
+
+/// An epoll instance: an interest list and the key its waits park on.
+pub struct Epoll {
+    /// What this instance is interested in, in the order it was added.
+    interest: Mutex<Vec<Interest>>,
+    /// What a wait on this instance is filed under.
+    key: WaitKey,
+}
+
+impl Epoll {
+    /// An instance with an empty interest list.
+    pub fn new() -> Epoll {
+        Epoll {
+            interest: Mutex::new(Vec::new()),
+            key: WaitKey::issue(),
+        }
+    }
+
+    /// What a wait on this instance is filed under.
+    pub fn key(&self) -> WaitKey {
+        self.key
+    }
+
+    /// Add one interest, or answer `false` when the descriptor is already in
+    /// the list.
+    pub fn add(&self, interest: Interest) -> bool {
+        let mut list = self.interest.lock();
+        if list
+            .iter()
+            .any(|held| held.descriptor == interest.descriptor)
+        {
+            return false;
+        }
+        list.push(interest);
+        true
+    }
+
+    /// Change one interest's events and data, or answer `false` when the
+    /// descriptor is not in the list.
+    pub fn modify(&self, interest: Interest) -> bool {
+        let mut list = self.interest.lock();
+        let held = match list
+            .iter_mut()
+            .find(|held| held.descriptor == interest.descriptor)
+        {
+            Some(held) => held,
+            None => return false,
+        };
+        held.events = interest.events;
+        held.data = interest.data;
+        true
+    }
+
+    /// Take one interest out, answering whether it was there.
+    pub fn remove(&self, descriptor: usize) -> bool {
+        let mut list = self.interest.lock();
+        let before = list.len();
+        list.retain(|held| held.descriptor != descriptor);
+        list.len() != before
+    }
+
+    /// A copy of the interest list, for a scan that must not hold this lock.
+    ///
+    /// The scan runs inside the scheduler's lock and takes the tables' lock
+    /// for each readiness question; this lock is the third one on that path
+    /// and the order is always this module's first, so the scan reads a copy
+    /// and answers, and nothing holds this lock across a question.
+    pub fn interest(&self) -> Vec<Interest> {
+        self.interest.lock().clone()
+    }
+}
+
+impl Default for Epoll {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for Epoll {
+    fn drop(&mut self) {
+        // The instance is gone, and a registration that outlives it is a
+        // wake to nobody: a lookup every later fire pays for and an answer
+        // nothing receives.  The table's own accounting, run from the
+        // object's death, the way an exit releases the descriptors it owns.
+        unregister_instance(self.key);
+    }
+}
+
+/// Which instances are registered on which objects, keyed by object key.
+///
+/// A `Vec` of pairs, scanned linearly: the fan-in this table serves is one
+/// instance's list, not a directory's, and the scan is the cost of the
+/// lookup.  When it outgrows that, the change is inside this module and
+/// nothing above it moves.
+static REGISTRATIONS: Mutex<Vec<(WaitKey, Vec<WaitKey>)>> = Mutex::new(Vec::new());
+
+/// Register `instance` as interested in `object`.
+///
+/// A second registration of the same pair is nothing: the wake reaches the
+/// instance once either way, and a list of duplicates would only make the
+/// walk answer the same wake twice.
+pub fn register(object: WaitKey, instance: WaitKey) {
+    let mut table = REGISTRATIONS.lock();
+    let row = match table.iter_mut().find(|(held, _)| *held == object) {
+        Some(row) => row,
+        None => {
+            table.push((object, Vec::new()));
+            table.last_mut().unwrap()
+        }
+    };
+    if !row.1.contains(&instance) {
+        row.1.push(instance);
+    }
+}
+
+/// Take one instance's registration for one object back.
+pub fn unregister(object: WaitKey, instance: WaitKey) {
+    let mut table = REGISTRATIONS.lock();
+    let Some(row) = table.iter_mut().find(|(held, _)| *held == object) else {
+        return;
+    };
+    row.1.retain(|held| *held != instance);
+    // A row with no instances left is the same dead weight: an object key
+    // that would be scanned on every fire and answer nothing for ever.
+    if row.1.is_empty() {
+        let position = table.iter().position(|(held, _)| *held == object);
+        if let Some(position) = position {
+            table.remove(position);
+        }
+    }
+}
+
+/// Take every registration an instance holds back, from wherever they are.
+pub fn unregister_instance(instance: WaitKey) {
+    let mut table = REGISTRATIONS.lock();
+    for row in table.iter_mut() {
+        row.1.retain(|held| *held != instance);
+    }
+    table.retain(|(_, instances)| !instances.is_empty());
+}
+
+/// Wake every instance registered on `object`, answering the fan-out's
+/// width.
+///
+/// One wake per instance: the instance's key is what its `epoll_wait` parks
+/// on, and the retried call re-scans, so a wake that names an instance whose
+/// interest is not ready is a spurious wakeup the scan absorbs, the same
+/// contract a pipe's re-check keeps.  The answer is how many instances the
+/// wake reached **for**, and not how many tasks moved: an instance mid-scan
+/// on another CPU is woken without appearing in the table, and how many
+/// tasks moved is [`crate::scheduler::wake_object`]'s own answer.
+///
+/// The caller sends an inter-processor interrupt after this when the answer
+/// is non-zero, for the reason `wake_blocked`'s callers do: an instance
+/// parked on another CPU is woken in the table but that CPU has to be told
+/// to look.
+pub fn fire(object: WaitKey) -> usize {
+    let instances = REGISTRATIONS
+        .lock()
+        .iter()
+        .find(|(held, _)| *held == object)
+        .map(|(_, instances)| instances.clone())
+        .unwrap_or_default();
+    for instance in instances.iter() {
+        crate::scheduler::wake_object(*instance, usize::MAX);
+    }
+    instances.len()
+}
+
+/// Wake what parks on `object`, and fan the wake out to its instances.
+///
+/// The one call a wake site makes, and the reason it is one: a site that
+/// called [`crate::scheduler::wake_object`] and [`fire`] separately could
+/// call one and forget the other, and the half it forgot is a reader or a
+/// waiter that sleeps through the state change it was waiting for.  The
+/// answer is the keyed wake's count plus the fan-out's width, and zero
+/// means nobody was waiting on either path.
+pub fn notify(object: WaitKey) -> usize {
+    let keyed = crate::scheduler::wake_object(object, usize::MAX);
+    let fanned = fire(object);
+    keyed + fanned
+}
+
+/// An object is gone: wake its instances once, and take its rows back.
+///
+/// This is RFC 0003's rule at the close of a registered object, the wake
+/// that means **gone**: the instances re-scan, find the descriptor answered
+/// `POLL_ERR`, and drop the interest entry themselves, because a descriptor
+/// number a later open reuses is a stranger and must not inherit a
+/// registration it did not make.  The rows go here rather than at the scan,
+/// because the object's death is the one moment that knows the key.
+pub fn close_registrations(object: WaitKey) -> usize {
+    let woken = fire(object);
+    let mut table = REGISTRATIONS.lock();
+    table.retain(|(held, _)| *held != object);
+    woken
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two instances registered on one object are both woken by one fire.
+    #[test]
+    fn one_fire_reaches_every_instance_registered() {
+        let pipe = crate::pipe::Pipe::new(64);
+        let first = Epoll::new();
+        let second = Epoll::new();
+        register(pipe.key(), first.key());
+        register(pipe.key(), second.key());
+
+        assert_eq!(fire(pipe.key()), 2, "the wake reached for both");
+        // The answer is the width, the registrations, and not how many tasks
+        // moved: a second fire fans out to the same two instances whether
+        // they were parked or not, and a parked one absorbs the spurious
+        // wake in its re-scan.
+        assert_eq!(fire(pipe.key()), 2, "the width is the registrations");
+    }
+
+    /// An unregistered object's fire answers zero, and unregistering one
+    /// instance leaves the other reachable.
+    #[test]
+    fn unregistering_takes_one_instance_off_the_wake() {
+        let pipe = crate::pipe::Pipe::new(64);
+        let first = Epoll::new();
+        let second = Epoll::new();
+        register(pipe.key(), first.key());
+        register(pipe.key(), second.key());
+        unregister(pipe.key(), first.key());
+
+        assert_eq!(fire(pipe.key()), 1, "the remaining instance woke");
+        // And an object nobody registered costs one lookup and wakes nobody.
+        let stranger = crate::pipe::Pipe::new(64);
+        assert_eq!(fire(stranger.key()), 0);
+    }
+
+    /// An instance that dies takes every registration it holds with it.
+    #[test]
+    fn a_dropped_instance_leaves_no_registration_behind() {
+        let pipe = crate::pipe::Pipe::new(64);
+        let instance = Epoll::new();
+        register(pipe.key(), instance.key());
+        assert_eq!(fire(pipe.key()), 1, "reachable while it lives");
+        drop(instance);
+
+        assert_eq!(fire(pipe.key()), 0, "nothing to wake, and no row");
+    }
+
+    /// An object whose registrations are closed wakes its instances once and
+    /// leaves no row, which is the wake that means gone.
+    #[test]
+    fn closing_an_object_fires_its_instances_and_takes_its_rows_back() {
+        let pipe = crate::pipe::Pipe::new(64);
+        let instance = Epoll::new();
+        register(pipe.key(), instance.key());
+
+        assert_eq!(close_registrations(pipe.key()), 1);
+        assert_eq!(fire(pipe.key()), 0, "the rows are gone");
+    }
+
+    /// The interest list keeps the caller's order, refuses a second entry
+    /// for one descriptor, and answers the changes a modify and a remove
+    /// make.
+    #[test]
+    fn an_interest_list_adds_once_changes_and_removes() {
+        let instance = Epoll::new();
+        let first = Interest {
+            descriptor: 3,
+            events: 1,
+            data: 0x41,
+        };
+        let second = Interest {
+            descriptor: 4,
+            events: 4,
+            data: 0x42,
+        };
+        assert!(instance.add(first), "the first add lands");
+        assert!(!instance.add(first), "a second add for one fd is a refusal");
+        assert!(instance.add(second));
+        assert_eq!(
+            instance.interest(),
+            vec![first, second],
+            "the order the caller added, kept"
+        );
+
+        let changed = Interest {
+            descriptor: 3,
+            events: 4,
+            data: 0x43,
+        };
+        assert!(instance.modify(changed));
+        assert!(instance.modify(first), "a modify names the descriptor");
+        assert_eq!(instance.interest(), vec![first, second]);
+        assert!(
+            !instance.modify(Interest {
+                descriptor: 9,
+                events: 1,
+                data: 0,
+            }),
+            "a modify of a descriptor the list does not hold refuses"
+        );
+
+        assert!(instance.remove(3));
+        assert!(!instance.remove(3), "a second remove finds nothing");
+        assert_eq!(instance.interest(), vec![second]);
+    }
+
+    /// `notify` is the keyed wake and the fan-out in one call, and its
+    /// answer is the sum.
+    ///
+    /// The keyed half is [`crate::scheduler::wake_object`]'s own behaviour
+    /// and the scheduler's tests hold it; this test holds the sum's two
+    /// halves on a host, where no scheduler is installed and the keyed half
+    /// answers zero: the fan-out's width is what the answer gains, and a
+    /// boot is where the two halves are seen moving together.
+    #[test]
+    fn notify_answers_the_keyed_wake_plus_the_fan_out() {
+        let pipe = crate::pipe::Pipe::new(64);
+        let instance = Epoll::new();
+
+        // Nobody registered: the keyed wake has no scheduler to wake on a
+        // host and the fan-out has nobody to fan to, so the answer is zero.
+        assert_eq!(notify(pipe.key()), 0);
+
+        register(pipe.key(), instance.key());
+        assert_eq!(
+            notify(pipe.key()),
+            1,
+            "the fan-out's width, added to the keyed wake's count"
+        );
+    }
+}
