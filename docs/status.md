@@ -579,6 +579,29 @@ refusal's source address is `127.0.0.1`, which is the gateway's host side
 QEMU's user-mode network speaking as the host it proxies to.  The gate
 requires the line on all four machines.
 
+**A boot in twenty loses the exchange, and the lost step is the ARP one.**  Run
+alternately against two trees, aarch64's `cargo xtask check --machine aarch64`
+failed once in 20 boots on the tree that sends one datagram:
+
+```
+protofire: virtio-net arp request went unanswered after 41 turn(s)
+Error: check failed: the serial log has no line starting with "protofire: virtio-net arp reply "
+```
+
+The failure is not the datagram.  The ARP request that comes before it never
+got its reply, so the boot stopped one step earlier and the UDP probe never
+ran.  The tree with the three-send resend failed 0 in 20, which is the
+direction its commit claims and not a rate this sample can separate from 1 in
+20.  What the measurement does support is narrower and worth keeping: **the
+loss is in QEMU's user-mode network rather than in the datagram's send**,
+because a tree that sends one datagram and a tree that sends three lose the
+same earlier exchange.
+
+No probe resends the ARP request, so a boot that loses it still fails.  The
+resend belongs in that exchange, and it is a change of its own: the request is
+also what puts the gateway in `net`'s cache, and the gate requires the cache
+lines as well as the reply.
+
 Three defects were found by booting, and all three are recorded where they were
 found because each was invisible to a host test and to every register read-back:
 
