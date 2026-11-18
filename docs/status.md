@@ -350,6 +350,39 @@ printed only the non-zero case made the gate depend on an interleaving.
 Measured: 120 aarch64 boots with the wake line required, and 60 more with the
 wait line required as well, all clean.
 
+**A futex wait is the third kind of stop.**  `Blocked` means "any wake will do
+and I will re-check what I care about after", which works for a pipe because
+the pipe's condition is in the kernel.  A futex word is in **user** memory, so
+the kernel may not re-read it to decide who should have woken, and the wake has
+to name the waiter instead: a task parked this way is `Waiting { key,
+deadline }`, and `wake_key` releases at most the count it was given.
+
+The key is the **physical frame and the offset inside it**, never the virtual
+address.  Two processes sharing a region need not map it at the same address,
+and a key made from the address would leave a waiter and its waker filed under
+different names, which is a hang with nothing in the log to explain it.
+
+`Futex = 106` serves `FUTEX_WAIT` and `FUTEX_WAKE`.  A wait compares the word
+**inside the scheduler's lock**, which is the whole of the call's correctness:
+a waiter that read first could park after the wake it wanted had fired.  The
+word disagreeing is `WouldBlock`, the error `244b51ce` added, because the call
+was well formed and lost a race rather than being malformed.
+
+The boot proves it with three processes over two words: both wait, one wake
+releases exactly one waiter on its own key, and the other key's waiter is still
+parked afterwards.  Required on all four machines:
+
+```
+protofire: futex woke 1 waiter on one key
+```
+
+That line alone cannot separate a keyed wake from a broadcast, because a
+broadcast also releases one when the count is one.  What separates them is what
+the program asserts before printing: a wake of one on the first key, then a wake
+of one on the second, and the boot fails if the first had already reached the
+second.  Measured: with `wake_key` replaced by a broadcast, the boot exits 242
+and never prints the line.
+
 **Faults.**  A fault reaches the kernel with its direction and with the
 faulting CPU's own table asked what the address is mapped as.  A write to a
 page a fork demoted is the copy-on-write event the resolver answers.  A fault
@@ -2674,7 +2707,7 @@ side's build rather than drifting until a host test notices.
 
 Verified by the lines above on every machine, by the gate's required lines
 for the spawn, the two waits and the suspend, and by `protofire: syscall
-table installed, 100 number(s) served` with the census at **121 of 196**
+table installed, 100 number(s) served` with the census at **122 of 196**
 reachable from ring 3.
 
 **The clock and the generator.**  `GetTimeOfDay` (70), `GetRandom` (75),
@@ -2722,7 +2755,7 @@ Two defects the first ring-3 boot of this found:
 
 Verified by the six lines above on every machine, by the gate's required lines
 for all four calls, and by `protofire: syscall table installed, 81 number(s)
-served` with the census at **121 of 196**.
+served` with the census at **122 of 196**.
 
 **The second CPU.**  A task is not pinned, so one that is preempted or woken
 is placed again, and the boot counts and names the placement.  Placement

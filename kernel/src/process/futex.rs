@@ -142,6 +142,12 @@ fn dispatch(call: arch::CallFrame, frame: &mut arch::Context) -> CallOutcome {
         Some(false) => CallOutcome::Return(encode_error(Error::WouldBlock)),
         Some(true) => {
             arch::serial::write_str("protofire: futex parked one task on one key\n");
+            // The wait answers zero when the task resumes, and the value has
+            // to be in **this** frame: `advance` saves the frame it is given
+            // into the task it is leaving, so a zero written anywhere else is
+            // a zero the program never sees.  Measured: without this the child
+            // exited with the syscall **number** left in its return register.
+            arch::set_return_value(frame, 0);
             // The task is parked, so the frame must describe whatever runs
             // next: the rule `Sleep` follows, for the same reason.
             match crate::scheduler::advance(frame, false) {

@@ -462,6 +462,17 @@ impl Scheduler {
         let task = self.running.get(cpu).copied().flatten()?;
         let task = self.tasks.get_mut(task)?;
         task.context = *frame;
+        // The wait answers zero when it returns, and the value has to be
+        // written here rather than when the wake happens: the wake only makes
+        // the task runnable, and the frame this task resumes on is the one
+        // being saved now.  A wait that left the register alone made its child
+        // exit with the status of whatever call came before, measured: a child
+        // that should have exited zero exited one.
+        //
+        // Unlike `block`, the saved position is **not** rewound to the call.
+        // A blocked call was left unanswered so its wake retries it; a futex
+        // wait returns, and the program re-reads the word itself.
+        arch::set_return_value(&mut task.context, 0);
         task.state = State::Waiting { key, deadline };
         Some(true)
     }

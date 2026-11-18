@@ -1355,8 +1355,161 @@ pub extern "C" fn _start() -> ! {
     insist(sys_shm_remove(region));
     user_abi::sys_write_debug(b"protofire: shared region crossed\n");
 
+    // The futex, and the one thing a broadcast cannot do: release the waiter a
+    // key names and leave the one it does not.
+    //
+    // This is the assertion the whole scheduler change exists for, so it is
+    // asserted by this program rather than only by the line it prints.  Two
+    // words, three processes: two wait on the first word and one on the second.
+    // A wake of one on the first word must release exactly one of its two, and
+    // the second word's waiter must still be parked afterwards; a broadcast
+    // would release all three, which is the defect the RFC names.
+    //
+    // The words live in a region this process made, so all three children see
+    // one physical byte each rather than a copy: a futex keyed on a virtual
+    // address would fail here, because the children are forked and share the
+    // mapping at the same address only by accident of inheriting it.
+    let futex_region = insist(sys_shm_get(
+        FUTEX_KEY,
+        SHM_REGION_BYTES,
+        user_abi::IPC_CREAT,
+    ));
+    let futex_base = insist(sys_shm_at(
+        futex_region,
+        0,
+        user_abi::PROT_READ | user_abi::PROT_WRITE,
+    ));
+    // SAFETY: `shm_at` mapped the page writable, and both words are inside it.
+    // Zero is the value a waiter expects, which is the state before anybody
+    // wakes it.
+    unsafe {
+        core::ptr::write_volatile(futex_base as *mut u32, 0);
+        core::ptr::write_volatile((futex_base as *mut u32).add(1), 0);
+    }
+
+    // A second waiter on the first word.  It parks before the wake, so the wake
+    // has two candidates and the bound is what decides.
+    let second_waiter = sys_fork();
+    if second_waiter == 0 {
+        // Announce before parking, so the parent waits for both children
+        // rather than guessing how long a fork and a park take.  The flag is
+        // the third word of the region and the word itself is the second:
+        // neither is the futex word, so writing them cannot move a value a
+        // waiter compares against.
+        //
+        // SAFETY: the inherited mapping is the parent's region, writable.
+        unsafe {
+            core::ptr::write_volatile((futex_base as *mut u32).add(2), 1);
+        }
+        // SAFETY: the inherited mapping is the parent's region, writable.
+        let word = unsafe { &*(futex_base as *const u32) };
+        let answer = user_abi::sys_futex_wait(word, 0, 0);
+        sys_exit(if answer == 0 {
+            FUTEX_WOKE
+        } else {
+            FUTEX_NOT_WOKE
+        });
+    }
+
+    // The waiter on the other word.  A wake that names the first word must not
+    // reach it.
+    let other_waiter = sys_fork();
+    if other_waiter == 0 {
+        // SAFETY: the third word of the same inherited region.
+        unsafe {
+            core::ptr::write_volatile((futex_base as *mut u32).add(3), 1);
+        }
+        // SAFETY: the second word of the same inherited region.
+        let word = unsafe { &*((futex_base as *const u32).add(1)) };
+        let answer = user_abi::sys_futex_wait(word, 0, 0);
+        // This child is woken by the second wake, after the parent has checked
+        // that the first one did not reach it.
+        sys_exit(if answer == 0 {
+            FUTEX_WOKE
+        } else {
+            FUTEX_NOT_WOKE
+        });
+    }
+
+    // Both children said they are on their way to parking.  The flag says the
+    // child reached its `wait`, not that it has parked, so a short sleep still
+    // follows: the gap between the two is one syscall entry, and a bounded
+    // wait is what a boot can afford.  The flags are what make that sleep
+    // enough rather than a guess about how long a fork takes.
+    // A bounded wait, because a boot that hangs here is a boot that never
+    // reports: the two children are this program's own, and one that never
+    // reached its `wait` is a defect this exercise must *fail* rather than
+    // spin on.  Two hundred turns is far more than a fork and a park take.
+    let mut waited = 0;
+    loop {
+        // SAFETY: words three and four of a region this process mapped.
+        let both = unsafe {
+            core::ptr::read_volatile((futex_base as *const u32).add(2)) == 1
+                && core::ptr::read_volatile((futex_base as *const u32).add(3)) == 1
+        };
+        if both {
+            break;
+        }
+        waited += 1;
+        if waited > 200 {
+            sys_exit(239);
+        }
+        user_abi::sys_sleep(1_000);
+    }
+    user_abi::sys_sleep(10_000);
+    // SAFETY: the first word of a region this process mapped writable.
+    let first_word = unsafe { &*(futex_base as *const u32) };
+    let woken = user_abi::sys_futex_wake(first_word, 1);
+    if woken != 1 {
+        // One waiter, and the count said one: two means the wake ignored its
+        // bound, and zero means the waiters were not parked when it fired.
+        sys_exit(240);
+    }
+
+    // The negative control, and it is the assertion the design exists for.
+    //
+    // The wake above named the first word and released the one waiter filed
+    // under it.  The other child is parked on the **second** word, which that
+    // wake did not name, so it must still be there: a count of one answers one
+    // only if a waiter is present.  A broadcast would answer zero here, because
+    // it would have released this one too.
+    //
+    // SAFETY: the second word of the same region.
+    let other_word = unsafe { &*((futex_base as *const u32).add(1)) };
+    let third_release = user_abi::sys_futex_wake(other_word, 1);
+    if third_release != 1 {
+        sys_exit(242);
+    }
+    let first_status = insist(sys_wait_process_of(second_waiter));
+    let second_status = insist(sys_wait_process_of(other_waiter));
+    if first_status != FUTEX_WOKE || second_status != FUTEX_WOKE {
+        sys_exit(243);
+    }
+    insist(sys_shm_dt(futex_base));
+    insist(sys_shm_remove(futex_region));
+    user_abi::sys_write_debug(b"protofire: futex woke 1 waiter on one key\n");
+
     sys_exit(first)
 }
+
+/// The key the futex exercise's region is made under.
+///
+/// A number this program chose and nothing else knows, the same way the shared
+/// exercise picks its own.
+#[cfg(target_os = "none")]
+const FUTEX_KEY: i32 = 0x4655;
+
+/// What a child exits with when its wait returned, and when it did not.
+///
+/// Two distinct non-zero values rather than success and failure: a child that
+/// was never woken never exits at all, so the parent's `wait_process_of` is
+/// what tells "parked for ever" from "answered", and these say what it
+/// answered.
+#[cfg(target_os = "none")]
+const FUTEX_WOKE: usize = 0x57;
+
+#[cfg(target_os = "none")]
+const FUTEX_NOT_WOKE: usize = 0x58;
 
 /// The byte one process writes into the shared region and the other reads.
 ///

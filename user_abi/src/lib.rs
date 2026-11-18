@@ -221,6 +221,10 @@ pub const SYS_SHM_AT: usize = SyscallNumber::ShmAt as usize;
 pub const SYS_SHM_DT: usize = SyscallNumber::ShmDt as usize;
 /// `ShmCtl`, a region marked for destruction or described.
 pub const SYS_SHM_CTL: usize = SyscallNumber::ShmCtl as usize;
+/// `Futex`, a keyed wait and the wake that names it.
+pub const SYS_FUTEX: usize = SyscallNumber::Futex as usize;
+/// `Sleep`, the calling task parked until a deadline.
+pub const SYS_SLEEP: usize = SyscallNumber::Sleep as usize;
 /// `AbiInfo`, what this build's interface is.
 pub const SYS_ABI_INFO: usize = SyscallNumber::AbiInfo as usize;
 /// `SystemInfo`, what the machine has been doing.
@@ -1098,6 +1102,46 @@ pub fn sys_wait_process_of(pid: usize) -> usize {
 #[cfg(target_os = "none")]
 pub fn sys_shm_get(key: i32, bytes: usize, flags: usize) -> usize {
     syscall6(SYS_SHM_GET, key as usize, bytes, flags, 0, 0, 0)
+}
+
+/// `sleep(microseconds)`: park until the deadline, answering zero.
+#[cfg(target_os = "none")]
+pub fn sys_sleep(microseconds: usize) -> usize {
+    syscall6(SYS_SLEEP, microseconds, 0, 0, 0, 0, 0)
+}
+
+/// `futex_wait(word, expected, timeout)`: park until woken, or the word moves.
+///
+/// Answers zero when the caller was woken.  A negative-shaped word is an error:
+/// `WouldBlock` when the word already held another value, which is the race the
+/// call exists for and the caller retries.
+#[cfg(target_os = "none")]
+pub fn sys_futex_wait(word: &u32, expected: u32, timeout_microseconds: usize) -> usize {
+    syscall6(
+        SYS_FUTEX,
+        word as *const u32 as usize,
+        abi::futex::FUTEX_WAIT,
+        expected as usize,
+        timeout_microseconds,
+        0,
+        0,
+    )
+}
+
+/// `futex_wake(word, count)`: release up to `count` waiters on that word.
+///
+/// Answers how many were released, which is at most `count` and may be zero.
+#[cfg(target_os = "none")]
+pub fn sys_futex_wake(word: &u32, count: usize) -> usize {
+    syscall6(
+        SYS_FUTEX,
+        word as *const u32 as usize,
+        abi::futex::FUTEX_WAKE,
+        count,
+        0,
+        0,
+        0,
+    )
 }
 
 /// `shm_at(identifier, address, protection)`: where the region was mapped.
