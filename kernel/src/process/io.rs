@@ -854,25 +854,25 @@ pub(crate) fn serve_io(
             )));
         };
         let key = event.key();
-        // The question runs inside the scheduler's lock, so a write cannot land
-        // between the answer and the park.
-        let question = || event.value() > 0;
-        let taken = match crate::scheduler::wait_on_object_unless(key, None, frame, question) {
-            Some(true) => event.take(),
-            // The counter filled before the lock was taken, so this needs one
-            // more look rather than a park.
-            Some(false) => event.take(),
-            None => {
-                return Some(CallOutcome::Return(abi::syscall::encode_error(
-                    abi::Error::NotImplemented,
-                )));
+        // The question runs inside the scheduler's lock, so a write cannot
+        // land between the answer and the park.  The wait is the **rewinding**
+        // kind: when the wake fires, the task re-enters this call, and the
+        // `take` below is the one that succeeds.  That is the pipe's shape
+        // with a named wake, and it is why the counter can be re-read where a
+        // futex word's cannot: the counter is kernel memory.
+        let Some(value) = crate::scheduler::block_on_object(key, frame, || event.take()) else {
+            // Parked, and the pipe's shape from here: **switch without
+            // saving**.  `advance` would save the frame it is given into the
+            // task that just parked, over the rewound copy `block_on_object`
+            // made, and the wake would then resume the program after the call
+            // instead of at it, which is a read that never completes.  The
+            // frame is already saved; that is what makes the retry the wake
+            // produces land back in this branch.
+            arch::serial::write_str("protofire: event parked one reader on its key\n");
+            if !crate::scheduler::has_selectable() {
+                crate::scheduler::idle_until_woken();
             }
-        };
-        let Some(value) = taken else {
-            // Parked and woken, and the counter was empty when the lock was
-            // taken again: a wake that arrived for a value another reader took.
-            // Zero is the honest answer, and the program's own loop decides.
-            return Some(CallOutcome::Return(0));
+            return Some(crate::scheduler::switch_without_saving(frame));
         };
         // SAFETY: eight bytes were admitted writable above.
         unsafe {

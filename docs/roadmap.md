@@ -169,7 +169,7 @@ and the rows below are what it printed on the day this paragraph was written.
 
 | family | numbers | in the kernel today |
 |---|---|---|
-| timers, multiplexing and queues (`TimerFd`, `SignalFd`, `Epoll*`, `Mq*`, `Timer*`) | 15 | none.  Each is one mechanism; `Futex` was the first and `docs/rfcs/0002` is the argument it took.  `EventFd` is served and **not verified**: no boot exercises it, and `docs/status.md` records why |
+| timers, multiplexing and queues (`TimerFd`, `SignalFd`, `Epoll*`, `Mq*`, `Timer*`) | 15 | none.  Each is one mechanism; `Futex` was the first and `docs/rfcs/0002` is the argument it took.  `EventFd` is served and its read parks on the object's key, proved by a boot on all four machines |
 | identity (`GetUid`, `GetGid`, `AddUser`, `RemoveUser`, `SetUserPassword`, `SetSecurityDescriptor`) | 6 | `security` has the types and nothing has asked them |
 | introspection and scheduling (`ListProcesses`, `ListThreads`, `ListProcessFaults`, `KernelLog`, `Prctl`, `Ptrace`, `Seccomp`, `SchedSetAffinity`, `SchedGetAffinity`) | 9 | the scheduler exists; these report on it or move a task |
 | the app and the machine (`ArgCount`, `ArgValue`, `EnvCount`, `EnvValue`, `CurrentDir`, `SetCurrentDir`, `AppId`, `AppVersion`, `ImagePath`, `ManifestPath`, `Yield`, `RestartSyscall`, `CompactMemory`, `Mlock`, `Munlock`, `Madvise`) | 16 | assorted, and most are a record a program reads |

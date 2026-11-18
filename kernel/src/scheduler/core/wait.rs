@@ -17,6 +17,7 @@ use arch::Context;
 
 use super::Scheduler;
 use crate::scheduler::task::State;
+use crate::scheduler::task::WaitKey;
 use crate::scheduler::task::WaitKeyKind;
 
 impl Scheduler {
@@ -481,6 +482,46 @@ impl Scheduler {
         arch::set_return_value(&mut task.context, 0);
         task.state = State::Waiting { key, deadline };
         Some(true)
+    }
+
+    /// Park the current task on an object's key **with the call rewound**.
+    ///
+    /// The counterpart of [`Self::wait_on_unless`], and the difference is where
+    /// the answer comes from when the wait ends.  A futex word lives in user
+    /// memory, so the kernel may not re-read it, the task resumes after the
+    /// call, and the program's own loop is the authority.  An object's state is
+    /// kernel memory, so the wake can **retry the call**: the frame is rewound
+    /// to the syscall, the task resumes by re-entering it, and the read that
+    /// parked finds the object ready and completes.
+    ///
+    /// This is `block_unless`'s shape with `Waiting { key }` instead of
+    /// `Blocked`, which is what makes the wake name the object rather than
+    /// broadcast: a wake for one event must not release a waiter on another.
+    pub fn block_on_object<T>(
+        &mut self,
+        cpu: usize,
+        key: WaitKey,
+        frame: &Context,
+        recheck: impl FnOnce() -> Option<T>,
+    ) -> Option<T> {
+        let answer = recheck();
+        if answer.is_some() {
+            return answer;
+        }
+        if let Some(task) = self.running.get(cpu).copied().flatten()
+            && let Some(task) = self.tasks.get_mut(task)
+        {
+            task.context = *frame;
+            // The rewind is the whole point, and it is `block`'s, for the
+            // reason `block` gives: a parked call was not answered, so
+            // resuming after it would skip the read the wake was for.
+            arch::restart_the_call(&mut task.context);
+            task.state = State::Waiting {
+                key: WaitKeyKind::Object(key),
+                deadline: None,
+            };
+        }
+        None
     }
 
     /// Wake up to `count` tasks parked on `key`, answering how many woke.

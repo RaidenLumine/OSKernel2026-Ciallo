@@ -1489,6 +1489,39 @@ pub extern "C" fn _start() -> ! {
     insist(sys_shm_remove(futex_region));
     user_abi::sys_write_debug(b"protofire: futex woke 1 waiter on one key\n");
 
+    // The event counter, and the first time an object's key does any work.
+    //
+    // The child parks on the event's key with its call rewound; the write
+    // releases it by that key, and the retried read is the one that takes the
+    // counter.  That is the pipe's shape with a named wake, and it is the shape
+    // every multiplexed descriptor will use.
+    let event = insist(user_abi::sys_event_fd(0));
+    let event_reader = sys_fork();
+    if event_reader == 0 {
+        let mut word = [0u8; 8];
+        let answer = user_abi::sys_read(event, &mut word);
+        if answer != 8 {
+            sys_exit(244);
+        }
+        let value = u64::from_le_bytes(word);
+        sys_exit(if value == EVENT_MARK { FUTEX_WOKE } else { 245 });
+    }
+
+    // Let the reader reach its wait, then write through the number this
+    // process made.
+    user_abi::sys_sleep(20_000);
+    let mark = EVENT_MARK.to_le_bytes();
+    let written = user_abi::sys_write(event, &mark);
+    if written != 8 {
+        sys_exit(246);
+    }
+    let event_status = insist(sys_wait_process_of(event_reader));
+    if event_status != FUTEX_WOKE {
+        sys_exit(247);
+    }
+    insist(user_abi::sys_close(event));
+    user_abi::sys_write_debug(b"protofire: event woke one reader on its key\n");
+
     sys_exit(first)
 }
 
@@ -1510,6 +1543,14 @@ const FUTEX_WOKE: usize = 0x57;
 
 #[cfg(target_os = "none")]
 const FUTEX_NOT_WOKE: usize = 0x58;
+
+/// What the event exercise adds to the counter.
+///
+/// A value a zero counter cannot be mistaken for: the reader's assertion is
+/// that this number arrived, and a read that returned the initial zero would
+/// pass on a wake it had not received.
+#[cfg(target_os = "none")]
+const EVENT_MARK: u64 = 0x4145_4E54;
 
 /// The byte one process writes into the shared region and the other reads.
 ///

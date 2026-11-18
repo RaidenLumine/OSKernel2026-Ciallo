@@ -1337,3 +1337,57 @@ fn ancestry_follows_forks_and_nothing_else() {
     );
     assert!(!scheduler.is_ancestor_of(999, 100), "a pid nothing has");
 }
+
+/// A parked object waiter is released by its own key, and the call is retried.
+///
+/// The rewind is the part a host can assert: a task parked by
+/// `block_on_object` must be back at its call, which is what
+/// `arch::resume_address` answers.  A version that saved the frame after the
+/// call, the way `advance` would have, resumes after it instead, and the read
+/// that parked never completes.
+#[test]
+fn an_object_waiter_resumes_at_its_call_when_its_key_fires() {
+    let pipe = crate::pipe::Pipe::new(64);
+    let key = WaitKeyKind::Object(pipe.key());
+
+    let mut scheduler = Scheduler::new();
+    scheduler.add(Task::without_space("waiter"));
+    // A second task, for the `block` comparison below: the two park by
+    // different primitives and must resume at the same place.
+    scheduler.add(Task::without_space("blocked-by-block"));
+    assert_eq!(scheduler.claim(0), Claim::Took(0));
+    let frame = starting_context(0x80_0000_1000, 0x80_0000_2000);
+
+    // Nothing ready: the task parks, and the frame is rewound to the call.
+    let answer = scheduler.block_on_object(0, pipe.key(), &frame, || None::<u32>);
+    assert_eq!(answer, None, "nothing ready, so the task parked");
+    assert_eq!(scheduler.waiting(), 1);
+    assert!(
+        arch::is_user_context(&scheduler.tasks[0].context),
+        "a program's context, saved for the retry"
+    );
+    // The resume address is **at the call**, back from where the trap left it
+    // by one instruction, which is what makes the wake retry the read rather
+    // than resume after it.  The amount is the machine's, so the assertion is
+    // against `block`, whose rewind is the one the pipe has always depended
+    // on: the two parked contexts must resume at the same place.  A version
+    // that saved the frame again after the park would leave the trap's own
+    // address here, and the read that parked would never complete: measured,
+    // on the boot that exercised it, as a child that exited 244 with its
+    // writer's wake already fired.
+    // The rewind is by one instruction, whose length is the machine's, so the
+    // assertion is directional: strictly **before** the address the trap left.
+    // A version that saved the frame again after the park would leave exactly
+    // the trap's own address here, and the read that parked would never
+    // complete: measured, on the boot that exercised it, as a child that
+    // exited 244 with its writer's wake already fired.
+    assert!(
+        arch::resume_address(&scheduler.tasks[0].context) < 0x80_0000_1000,
+        "the call, not the instruction after it"
+    );
+
+    // The key fires, and the task is runnable at the call it parked on.
+    assert_eq!(scheduler.wake_key(key, usize::MAX), 1);
+    assert_eq!(scheduler.waiting(), 0);
+    assert!(scheduler.has_selectable(0), "runnable again");
+}

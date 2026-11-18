@@ -390,12 +390,12 @@ What is measured, and what is not:
   where the investigation stopped.
 
 The two facts together said the defect was not in sharing a region and not in
-the write.  It is not: it is in the **table**, and the fix is in
-`check_owner`.  `fork` copies each descriptor into a free slot, so the copy is
-not at the number the parent held; a child that names the descriptor by that
-number was refused by a rule that only accepted the owner.  It now accepts an
-**ancestor**: a child may use what its parent opened, which is what inheriting
-means, and a sibling still may not.
+the write.  It was in the **table**, and the fix is in `check_owner`.  `fork`
+copies each descriptor into a free slot, so the copy is not at the number the
+parent held; a child that names the descriptor by that number was refused by a
+rule that only accepted the owner.  It now accepts an **ancestor**: a child may
+use what its parent opened, which is what inheriting means, and a sibling still
+may not.
 
 Three more defects were found on the way, each by a boot that failed rather
 than by reading:
@@ -414,9 +414,31 @@ than by reading:
   is zero and whose parent is zero satisfied the first comparison.  The
   equality is now refused before the walk.
 
-The reader still does not park for the right reason on the boot that exercises
-it, so `EventFd` remains **served and not verified**: the write runs and says
-so, and the read path that should park is the part still wrong.
+The read that parks is the **rewinding** kind, and that distinction is the one
+RFC 0002 drew for the other direction.  A futex word is user memory, so the
+kernel may not re-read it, the task resumes after the call, and the program's
+own loop is the authority.  An event's counter is kernel memory, so the wake
+can **retry the call**: the task parks as `Waiting { key }` with the frame
+rewound to the syscall, and the retried read is the one that takes the counter.
+The park must be followed by a switch **without** saving, because `advance`
+would save the frame again over the rewound copy and the wake would resume the
+program after the call instead of at it.  Measured, as the failure this
+sentence describes: a child that exited 244 with its writer's wake already
+fired.
+
+The boot proves the whole chain on all four machines:
+
+```
+protofire: event parked one reader on its key
+protofire: event write added ..., key ..., woke 1 keyed task(s)
+protofire: event read took ..., key ...
+protofire: event woke one reader on its key
+```
+
+The last line is required whole, and the wake's count is in the second: a
+broadcast would have released more than the one waiter the reader was filed
+under, and the exercise's own assertion is that the child's answer is the
+written value rather than the initial zero.
 
 The boot proves the keyed wake with three processes over two words: both wait,
 one wake releases exactly one waiter on its own key, and the other key's waiter

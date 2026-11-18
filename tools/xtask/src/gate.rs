@@ -1094,10 +1094,10 @@ impl Machine {
                 // attached.  A region that leaked printed 131071 here, and one
                 // did before `mark` learned to free an unattached region.
                 (
-                    "protofire: address spaces reaped 12, 131072 frame(s) free",
+                    "protofire: address spaces reaped 13, 131072 frame(s) free",
                     true,
                 ),
-                ("protofire: address spaces reaped at switch = 12", true),
+                ("protofire: address spaces reaped at switch = 13", true),
                 // Ten and not nine: the local-domain exchange forks once more
                 // than the stream exchange did, and the shared-memory exercise
                 // once more again, so the boot runs ten programs.  The number
@@ -1264,6 +1264,13 @@ impl Machine {
                 // `wake_key` replaced by a broadcast the boot fails at that
                 // assertion and never prints this line.
                 ("protofire: futex woke 1 waiter on one key", true),
+                // The event exercise: a reader parks on an object's key with
+                // its call rewound, a write releases it by that key, and the
+                // retried read is what takes the counter.  The line is the
+                // wake's own count plus the read's, and it is required whole.
+                // Measured: with the rewind removed the wake still fires and
+                // the read never completes, and this line never prints.
+                ("protofire: event woke one reader on its key", true),
                 // The child's death, as the kernel reports it: which process,
                 // the address its write named, and the status the pair reads.
                 // A prefix, because the address is the program's own code page
@@ -1340,10 +1347,10 @@ impl Machine {
                     // switch that left them after installing the next or kernel
                     // root, not by the final fallback sweep.
                     (
-                        "protofire: address spaces reaped 12, 16384 frame(s) free",
+                        "protofire: address spaces reaped 13, 16384 frame(s) free",
                         true,
                     ),
-                    ("protofire: address spaces reaped at switch = 12", true),
+                    ("protofire: address spaces reaped at switch = 13", true),
                     // One invalidation, acknowledged, and no wait ran out.
                     // This core's ECAM window is past the identity map, so the
                     // boot creates a mapping for it after the second core is
@@ -1493,6 +1500,14 @@ impl Machine {
                     // replaced by a broadcast the boot fails at that
                     // assertion and never prints this line.
                     ("protofire: futex woke 1 waiter on one key", true),
+                    // The event exercise: a reader parks on an object's key
+                    // with its call rewound, a write releases it by that key,
+                    // and the retried read is what takes the counter.  The line
+                    // is the wake's own count plus the read's, and it is
+                    // required whole. Measured: with the rewind removed the
+                    // wake still fires and the read never completes, and this
+                    // line never prints.
+                    ("protofire: event woke one reader on its key", true),
                     // The child's death, as the kernel reports it: which
                     // process, the address its write named, and the status
                     // the pair reads.  A prefix, because the address is the
@@ -2659,6 +2674,13 @@ impl Machine {
                 // `wake_key` replaced by a broadcast the boot fails at that
                 // assertion and never prints this line.
                 ("protofire: futex woke 1 waiter on one key", true),
+                // The event exercise: a reader parks on an object's key with
+                // its call rewound, a write releases it by that key, and the
+                // retried read is what takes the counter.  The line is the
+                // wake's own count plus the read's, and it is required whole.
+                // Measured: with the rewind removed the wake still fires and
+                // the read never completes, and this line never prints.
+                ("protofire: event woke one reader on its key", true),
                 // The child's death, as the kernel reports it: which process,
                 // the address its write named, and the status the pair reads.
                 // A prefix, because the address is the program's own code page
@@ -2679,10 +2701,10 @@ impl Machine {
                 // Every finished program's address space went back, as on the
                 // other two machines.
                 (
-                    "protofire: address spaces reaped 12, 16384 frame(s) free",
+                    "protofire: address spaces reaped 13, 16384 frame(s) free",
                     true,
                 ),
-                ("protofire: address spaces reaped at switch = 12", true),
+                ("protofire: address spaces reaped at switch = 13", true),
                 // No invalidation, and that is this machine's fact rather than
                 // a gap.  Its ECAM window is at `0x3000_0000`, inside the four
                 // gigabyte identity map, so the boot finds it already mapped

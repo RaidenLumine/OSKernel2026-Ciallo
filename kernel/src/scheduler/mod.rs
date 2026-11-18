@@ -871,6 +871,29 @@ pub fn wake_futex(key: FutexKey, count: usize) -> usize {
     })
 }
 
+/// Park the calling task on an object's key **with the call rewound**, or
+/// answer the question if it already holds.
+///
+/// `recheck` is the object's own condition, asked once inside the scheduler's
+/// lock.  It answering `Some` completes the call here; it answering `None`
+/// parks the task as `Waiting { key }` with the saved position rewound to the
+/// syscall, so the wake retries the call rather than resuming after it.  That
+/// is the pipe's shape with a named wake, and it is the shape an event's read
+/// takes: the counter is kernel memory, so the retry can read it, which a
+/// futex word's cannot.
+pub fn block_on_object<T>(
+    key: WaitKey,
+    frame: &arch::Context,
+    recheck: impl FnOnce() -> Option<T>,
+) -> Option<T> {
+    let cpu = this_cpu();
+    with_scheduler(|scheduler| {
+        scheduler
+            .as_mut()
+            .and_then(|s| s.block_on_object(cpu, key, frame, recheck))
+    })
+}
+
 /// Park the calling task on a kernel object's key, unless the caller's
 /// question answers first.
 ///
