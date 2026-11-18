@@ -16,6 +16,7 @@
 use arch::Context;
 
 use super::Scheduler;
+use crate::scheduler::task::FutexKey;
 use crate::scheduler::task::State;
 
 impl Scheduler {
@@ -57,7 +58,18 @@ impl Scheduler {
     pub fn wake_expired(&mut self, now: u64) -> usize {
         let mut woken = 0;
         for task in &mut self.tasks {
-            if let State::Sleeping { until } = task.state
+            // One walk for both states.  A `Waiting` task with no deadline is
+            // not expired by anything the clock says, and a `Waiting` one with
+            // a deadline is the same comparison a `Sleeping` one gets: the
+            // timer does not care which kind of wait it ended, and giving it a
+            // second walk or a second state would be the same answer written
+            // twice.
+            let deadline = match task.state {
+                State::Sleeping { until } => Some(until),
+                State::Waiting { deadline, .. } => deadline,
+                _ => None,
+            };
+            if let Some(until) = deadline
                 && now >= until
             {
                 task.state = State::Runnable;
@@ -404,6 +416,53 @@ impl Scheduler {
         woken
     }
 
+    /// Park the current task on `key`, with an optional deadline.
+    ///
+    /// This is `block`'s counterpart for a wait whose wake has to name it, and
+    /// it saves the frame for the same reason: the position to resume at exists
+    /// only in the trap frame the call arrived in.
+    ///
+    /// Unlike `block`, this does **not** rewind the saved position to the call.
+    /// A blocked call was left unanswered so its wake retries it; a futex wait
+    /// returns to the program, which re-reads the word itself.  That is futex's
+    /// contract and the reason the kernel never looks at the word again.
+    pub fn wait_on(&mut self, cpu: usize, key: FutexKey, deadline: Option<u64>, frame: &Context) {
+        if let Some(task) = self.running.get(cpu).copied().flatten()
+            && let Some(task) = self.tasks.get_mut(task)
+        {
+            task.context = *frame;
+            task.state = State::Waiting { key, deadline };
+        }
+    }
+
+    /// Wake up to `count` tasks parked on `key`, answering how many woke.
+    ///
+    /// Only `Waiting` tasks with this key move, and at most `count` of them.
+    /// `Blocked` and `Sleeping` are untouched: a broadcast would break the
+    /// bound `FUTEX_WAKE(n)` promises, and a program that used that number to
+    /// decide whether anyone was listening would then be told the truth by
+    /// luck.
+    ///
+    /// The walk is in table order, which is the order tasks were added.  That
+    /// is not fair in any scheduling sense and it is not meant to be: a bound
+    /// needs *some* deterministic order, and a caller that wants fairness asks
+    /// for more waiters rather than for a different selection rule.
+    pub fn wake_key(&mut self, key: FutexKey, count: usize) -> usize {
+        let mut woken = 0;
+        for task in &mut self.tasks {
+            if woken >= count {
+                break;
+            }
+            if let State::Waiting { key: parked, .. } = task.state
+                && parked == key
+            {
+                task.state = State::Runnable;
+                woken += 1;
+            }
+        }
+        woken
+    }
+
     /// How many tasks are blocked rather than asleep, runnable or finished.
     pub fn blocked(&self) -> usize {
         self.tasks
@@ -417,6 +476,14 @@ impl Scheduler {
         self.tasks
             .iter()
             .filter(|task| matches!(task.state, State::Sleeping { .. }))
+            .count()
+    }
+
+    /// How many tasks are parked on a futex key.
+    pub fn waiting(&self) -> usize {
+        self.tasks
+            .iter()
+            .filter(|task| matches!(task.state, State::Waiting { .. }))
             .count()
     }
 }

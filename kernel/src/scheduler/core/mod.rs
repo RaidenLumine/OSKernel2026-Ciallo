@@ -446,10 +446,19 @@ impl Scheduler {
     }
 
     /// Whether any task is asleep rather than runnable or finished.
+    ///
+    /// The three waiting states are here for one reason: the idle decision asks
+    /// this question to tell "nothing to run" from "nothing to run and nothing
+    /// will ever wake me".  A state that waits for a wake and is missing from
+    /// this list makes a machine with that waiter stop instead of idling, which
+    /// is the whole boot gone rather than a slow one.
     pub fn has_sleeping(&self) -> bool {
-        self.tasks
-            .iter()
-            .any(|task| matches!(task.state, State::Sleeping { .. } | State::Blocked))
+        self.tasks.iter().any(|task| {
+            matches!(
+                task.state,
+                State::Sleeping { .. } | State::Blocked | State::Waiting { .. }
+            )
+        })
     }
 
     /// Whether a CPU other than `cpu` is running `task`.

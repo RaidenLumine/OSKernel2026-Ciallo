@@ -54,8 +54,63 @@ pub(crate) enum State {
     /// two together would have to invent a deadline for a wait that has none,
     /// and any number it invented would be a read that gives up early.
     Blocked,
+    /// It is waiting for a wake that names the word it parked on.
+    ///
+    /// A futex wait is neither of the two above.  It is not `Blocked`, because
+    /// `Blocked` means "any wake will do and I will re-check what I care about
+    /// afterwards", which works for a pipe whose condition is in the kernel.  A
+    /// futex word lives in **user** memory, so the kernel may not re-read it to
+    /// decide whether this task should have woken: the wake has to name it.
+    ///
+    /// `key` is what names it.  `deadline` is `None` for a wait with no
+    /// timeout, and `Some(until)` when the caller passed one, which is the same
+    /// clock `Sleeping` compares against.
+    Waiting {
+        key: FutexKey,
+        deadline: Option<u64>,
+    },
     /// It exited, and is never selected again.
     Finished,
+}
+
+/// What a futex wait is filed under.
+///
+/// ## Why a frame and an offset rather than an address
+///
+/// Two processes that share a region need not map it at the same address, and a
+/// futex word is normally inside a region two processes share.  A key made from
+/// the virtual address would let two tasks park on the same physical word and
+/// never see each other's wakes, and the defect would appear as a hang with
+/// nothing in the log to explain it.
+///
+/// The frame is the one the calling task's own root translates the address to,
+/// and the offset is the part of the address the frame does not cover.  Two
+/// virtual addresses naming one physical byte therefore produce one key, which
+/// is exactly what sharing a futex word means.
+///
+/// A task that maps the same frame twice gets one key for both, which is a
+/// corner nobody hits and whose behaviour (it is one word) is defensible.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FutexKey {
+    /// The physical frame the word lives in.
+    pub frame: usize,
+    /// The word's offset inside that frame.
+    pub offset: usize,
+}
+
+impl FutexKey {
+    /// The key `address` names, given the frame its page translates to.
+    ///
+    /// `page_size` is a parameter rather than a constant so the rule "same
+    /// physical byte, same key" can be stated by a host test without a
+    /// machine's page size, and so the offset cannot silently be taken at the
+    /// wrong granule.
+    pub const fn new(frame: usize, address: usize, page_size: usize) -> FutexKey {
+        FutexKey {
+            frame,
+            offset: address % page_size,
+        }
+    }
 }
 
 /// One program the scheduler can run.

@@ -22,6 +22,9 @@ use super::Scheduler;
 use super::Task;
 use super::starting_context;
 
+use crate::scheduler::task::FutexKey;
+use crate::scheduler::task::State;
+
 /// The starting context names the entry and EL0, and nothing else.
 ///
 /// A task that began with a register holding a kernel value would be one
@@ -1064,5 +1067,131 @@ fn exit_history_is_reported_in_pid_order() {
     assert_eq!(
         scheduler.exited_with_status(),
         vec![(1, 116), (3, 0), (4, 139)]
+    );
+}
+
+/// Two addresses naming one physical byte produce one key.
+///
+/// This is the assertion that rules out the virtual-address key.  Two processes
+/// sharing a region need not map it at the same address, so a key made from the
+/// address would leave a waiter and its waker filed under different names and
+/// nothing would ever wake the waiter.
+#[test]
+fn one_physical_word_is_one_key_whatever_the_address() {
+    const PAGE: usize = 4096;
+    const FRAME: usize = 0x40_0000;
+
+    let here = FutexKey::new(FRAME, 0x8040_0010, PAGE);
+    let there = FutexKey::new(FRAME, 0x70c0_0010, PAGE);
+    assert_eq!(here, there, "the same byte in two spaces is one key");
+    assert_eq!(here.frame, FRAME);
+    assert_eq!(here.offset, 0x10, "the offset is inside the frame");
+
+    // A different frame, and a different offset, are both different keys.  A
+    // version that keyed on the offset alone would pass the test above.
+    assert_ne!(here, FutexKey::new(FRAME + PAGE, 0x8040_0010, PAGE));
+    assert_ne!(here, FutexKey::new(FRAME, 0x8040_0014, PAGE));
+}
+
+/// A wake releases at most what it was asked for, and only that key.
+///
+/// The counts are asserted and not just the states, because a version that
+/// released everything would leave every task `Runnable` and pass a check that
+/// only looked at whether the waiters moved.
+#[test]
+fn a_wake_releases_the_count_it_was_given_and_no_others() {
+    const PAGE: usize = 4096;
+    let first = FutexKey::new(0x40_0000, 0x8040_0000, PAGE);
+    let second = FutexKey::new(0x40_1000, 0x8040_1000, PAGE);
+
+    let mut scheduler = Scheduler::new();
+    for name in ["one", "two", "three", "elsewhere", "elsewhere too"] {
+        scheduler.add(Task::without_space(name));
+    }
+    for task in scheduler.tasks[..3].iter_mut() {
+        task.state = State::Waiting {
+            key: first,
+            deadline: None,
+        };
+    }
+    for task in scheduler.tasks[3..5].iter_mut() {
+        task.state = State::Waiting {
+            key: second,
+            deadline: None,
+        };
+    }
+
+    // Two of the three, and none of the pair on the other key.
+    assert_eq!(scheduler.wake_key(first, 2), 2, "the bound is the answer");
+    assert_eq!(
+        scheduler.waiting(),
+        3,
+        "one of the first three has not moved"
+    );
+    assert_eq!(
+        scheduler.tasks[3].state,
+        State::Waiting {
+            key: second,
+            deadline: None
+        }
+    );
+    assert_eq!(
+        scheduler.tasks[4].state,
+        State::Waiting {
+            key: second,
+            deadline: None
+        }
+    );
+
+    // The rest of the first key, and the other key is still untouched.  A
+    // version that ignored the key would have released these two on the call
+    // above.
+    assert_eq!(scheduler.wake_key(first, usize::MAX), 1, "the last of them");
+    assert_eq!(scheduler.waiting(), 2, "exactly the other key remains");
+
+    // A zero count releases nothing, which is a legal call and a probe.
+    assert_eq!(scheduler.wake_key(second, 0), 0, "asking releases nothing");
+    assert_eq!(scheduler.waiting(), 2);
+    assert_eq!(scheduler.wake_key(second, usize::MAX), 2);
+    assert_eq!(scheduler.waiting(), 0);
+}
+
+/// A broadcast does not touch a futex waiter, and a key does not touch a block.
+///
+/// This is the regression the whole design exists for: the tree's only wake
+/// before this one woke **every** blocked task, and a futex waiter woken by it
+/// would have been released by a wake that never named it.
+#[test]
+fn neither_wake_reaches_the_other_kind_of_wait() {
+    const PAGE: usize = 4096;
+    let key = FutexKey::new(0x40_0000, 0x8040_0000, PAGE);
+
+    let mut scheduler = Scheduler::new();
+    scheduler.add(Task::without_space("blocked"));
+    scheduler.add(Task::without_space("waiting"));
+    scheduler.tasks[0].state = State::Blocked;
+    scheduler.tasks[1].state = State::Waiting {
+        key,
+        deadline: None,
+    };
+
+    assert_eq!(scheduler.wake_blocked(), 1, "the blocked task, and only it");
+    assert_eq!(scheduler.blocked(), 0);
+    assert_eq!(
+        scheduler.tasks[1].state,
+        State::Waiting {
+            key,
+            deadline: None
+        },
+        "a broadcast is not a wake that names this waiter"
+    );
+
+    // And the other direction: a keyed wake leaves a blocked task parked.
+    scheduler.tasks[0].state = State::Blocked;
+    assert_eq!(scheduler.wake_key(key, usize::MAX), 1, "the waiter");
+    assert_eq!(
+        scheduler.tasks[0].state,
+        State::Blocked,
+        "a key names a futex word, not a block"
     );
 }
