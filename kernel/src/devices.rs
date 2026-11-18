@@ -1832,10 +1832,31 @@ fn send_udp_probe(card: &virtio_net::VirtioNet, mac: [u8; 6]) -> bool {
 
         let attempt_end = (attempt + 1) * (TURNS + 1);
         let mut frame = [0_u8; virtio_net::RECEIVE_BUFFER_LEN];
+        // Frames this attempt may read that are not the reply.  `waits` bounds
+        // the silent case and cannot bound this one: a wire that keeps sending
+        // strangers' frames never increments it, so the loop below would spin
+        // for ever without ever reaching a wait.  The limit is per attempt and
+        // generous, because the ring holds the boot's own traffic as well.
+        const STRANGER_FRAMES: u32 = 256;
+        let mut strangers = 0;
         loop {
             match card.receive_frame(&mut frame) {
                 Ok(Some(length)) => {
-                    let _ = card.post_receive_buffer();
+                    // A buffer that cannot go back is a ring that will run dry,
+                    // so the next `receive_frame` would answer `None` for ever
+                    // and the attempt would spend its whole budget waiting for
+                    // a frame the card cannot deliver.  The error is the
+                    // evidence, and it is reported rather than dropped.
+                    if card.post_receive_buffer().is_err() {
+                        arch::serial::write_str(
+                            "protofire: udp could not re-post a receive buffer\n",
+                        );
+                        return false;
+                    }
+                    strangers += 1;
+                    if strangers > STRANGER_FRAMES {
+                        break;
+                    }
                     let frame = &frame[..length];
                     if netdev::ethertype(frame) != Some(net::ethernet::ETHERTYPE_IPV4) {
                         continue;
