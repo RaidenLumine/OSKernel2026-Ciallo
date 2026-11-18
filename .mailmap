@@ -43,7 +43,10 @@
 #
 # Each line here is the canonical form of one contributor, the same line
 # `AUTHORS` carries, so the history agrees with the record rather than a shape
-# being trusted.  An entry is added in the commit that first carries the name.
+# being trusted.  The order here carries no meaning and does not follow
+# `AUTHORS`: this file is read by lookup, not from the top.
+#
+# Please keep this list dictionary sorted.
 
-Raiden Lumine <2557597107@qq.com>
 comyugetsu <475567850@qq.com>
+Raiden Lumine <2557597107@qq.com>
