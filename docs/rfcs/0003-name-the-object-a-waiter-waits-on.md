@@ -102,6 +102,10 @@ could wake a waiter that parked on the object that used to be there.  A counter
 that is never reissued avoids that by construction, and a `u64` of them is not a
 resource this tree can exhaust.
 
+It lives **in the object**, not in the descriptor table, and the last section
+gives the reason from `fork`'s own behaviour: two processes share one pipe, so a
+per-process counter would give them two keys.
+
 The futex key stays as it is: a `(physical frame, offset)` pair, because a futex
 word is named by where it **is** and not by an object the kernel made.  The two
 key kinds therefore stay distinct types, and `State::Waiting` holds one or the
@@ -233,19 +237,73 @@ nothing a program can see.
   assert a bound a broadcast cannot keep, which is a second waiter on an
   unrelated key still parked, for the change to be worth anything.
 
+## The three questions this document had left open
+
+These were listed as unresolved when the design was written and are answered
+here, because each turned out to be settled by what the tree already does rather
+than by a preference.
+
+### Where the counter lives: in the object
+
+**The object, and not the descriptor table.**  The evidence is in how `fork`
+treats a descriptor: `kernel/src/syscall/table/mod.rs` clones the descriptor's
+object (`Descriptor::Pipe { end, .. }` becomes `end.clone()`, a socket's `Arc`
+is cloned with it), so two processes hold **one** pipe, one queue and one
+socket.  A counter in the descriptor table would be per process, so two
+processes on one pipe would derive two keys and never find each other, which is
+exactly the defect this document refused for descriptor numbers.
+
+`Pipe` already carries `readers` and `writers` as `AtomicUsize` for the same
+reason: the object is shared, so its state has to live where the sharing is.  A
+`WaitKey` counter beside them is the same shape as the two that are there.
+
+The corollary is worth stating: an object that cannot be shared still gets its
+counter from the object, because a rule that depended on which objects happen to
+be shareable today is a rule that changes when one of them does.
+
+### `readiness_at` stays the question; the wake stays beside the state change
+
+**They are not merged, and the reason is who calls them.**  `readiness_at` has
+one caller, `Poll`'s handler, and a poll that is not ready must **return**; a
+waiter must **park**.  One function that did both would make the non-blocking
+call participate in waking, which is a decision `Poll` does not make.
+
+What does change is that both read one source of truth.  Today `readiness_at`
+answers a pipe's readiness from `pipe.available()`, `pipe.has_readers()` and
+`pipe.has_writers()`, and the blocking read path asks the same questions through
+its own re-check.  Adding a third writer of those facts (the key) without
+folding the readers together is how the three drift.
+
+So the decision is a **named predicate** per object, one function that answers
+"what is true of this object now", which `readiness_at` projects into poll bits
+and a waiter projects into "should I still be parked".  This document names it
+and does not build it: it is a refactor of three call sites, and it belongs in
+the commit that first needs a key rather than in the document that proposes one.
+
+### A freed object fires its key once, with the meaning "gone"
+
+**The last reference dropping fires the key**, and that is not a new mechanism:
+it is the event the object already reports.  `pipe::End`'s `Drop` calls
+`close_reader` or `close_writer`, the counts fall, and `readiness_at` already
+turns "no writers" into `POLL_HUP` for a reader.
+
+So a waiter woken by a key whose object is gone is woken into a state it can
+interpret: it asks the object what is true, sees the hang-up, and returns rather
+than waiting again.  What the design must not do is let the waiter sleep through
+the transition, and the counter does not prevent that on its own, which is why
+the fire is part of the object's contract rather than of the scheduler's.
+
+The remaining detail is the object's own: what a woken waiter should be told,
+which is `Poll`'s vocabulary for a descriptor and each object's own for
+anything that is not one.
+
 ## Unresolved questions
 
-- **Where the counter lives.**  Per object, in the object's own structure, or
-  one process-wide counter in the descriptor table?  The second is simpler and
-  the first is what a shared object needs across processes, and that is a
-  question about which objects can be shared, which this RFC does not settle.
-- **Whether `readiness_at` becomes the notification.**  It answers "now" and a
-  waiter needs "when".  The two could share one function that also fires a key,
-  or stay separate with the wake beside the state change.  The second is what
-  the current calls do; the first is what would stop them drifting.
-- **What happens to a key whose object is freed while a task waits on it.**  The
-  counter makes the key unique, not the wait harmless: a freed object cannot
-  fire its key again, so the waiter waits for ever unless something wakes it.  A
-  close that drops the last reference is the natural place to fire a wake with
-  the "this object is gone" meaning, and that is a decision for the object's own
-  RFC.
+- **`epoll`'s registration list**, which the "Waiting on many" section says this
+  document does not build: who owns it, when an interest is dropped, and what
+  happens to an instance whose interest outlives the descriptor that named it.
+- **`mq_notify`'s signal delivery**, which reuses the signal path rather than
+  the key, and is not designed here.
+- **Whether the named predicate above is enough for `epoll`**, which asks about
+  many objects at once: one predicate per object answers per object, and the
+  fan-in is the list's problem.
