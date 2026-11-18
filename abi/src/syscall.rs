@@ -44,12 +44,12 @@ pub const ERROR_STATUS_FLOOR: usize = usize::MAX / 2;
 ///
 /// Kept in step with [`Error`]'s discriminants by the assertion below rather
 /// than by two independent edits.
-pub const ERROR_CODE_MAX: usize = 13;
+pub const ERROR_CODE_MAX: usize = 14;
 
 // A variant added to `Error` without moving `ERROR_CODE_MAX` would encode to a
 // word below the floor, a failure that reads as success, which is the worst
 // direction for this to be wrong in.  This is where that is refused.
-const _: () = assert!(ERROR_CODE_MAX == Error::NoSpace as usize);
+const _: () = assert!(ERROR_CODE_MAX == Error::WouldBlock as usize);
 
 /// Encode an error as the status word a syscall returns.
 pub const fn encode_error(error: Error) -> usize {

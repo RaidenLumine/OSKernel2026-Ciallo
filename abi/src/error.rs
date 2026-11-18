@@ -62,6 +62,15 @@ pub enum Error {
     ConnectionReset = 12,
     /// Device or filesystem has no free space left.
     NoSpace = 13,
+    /// The call would have blocked, and the caller asked not to wait.
+    ///
+    /// Distinct from [`Error::Busy`], which says a resource is held *now* and
+    /// a later attempt may succeed at once.  This says the condition the call
+    /// needs is not true yet: `FUTEX_WAIT` answers it when the word it was told
+    /// to expect holds something else, which is the ordinary race a caller
+    /// retries rather than a malformed call, and it is why
+    /// [`Error::InvalidArgument`] cannot carry it.
+    WouldBlock = 14,
 }
 
 impl Error {
@@ -82,6 +91,7 @@ impl Error {
             Self::InvalidCredential => "invalid credential",
             Self::ConnectionReset => "connection reset",
             Self::NoSpace => "no space left on device",
+            Self::WouldBlock => "would block",
         }
     }
 
@@ -106,6 +116,7 @@ impl Error {
             11 => Some(Self::InvalidCredential),
             12 => Some(Self::ConnectionReset),
             13 => Some(Self::NoSpace),
+            14 => Some(Self::WouldBlock),
             _ => None,
         }
     }
@@ -136,6 +147,7 @@ mod tests {
         assert_eq!(Error::InvalidCredential as usize, 11);
         assert_eq!(Error::ConnectionReset as usize, 12);
         assert_eq!(Error::NoSpace as usize, 13);
+        assert_eq!(Error::WouldBlock as usize, 14);
     }
 
     /// `from_syscall_code` and the discriminants have to agree in both
@@ -144,16 +156,16 @@ mod tests {
     /// failure.
     #[test]
     fn the_code_table_round_trips() {
-        for code in 0..=13usize {
+        for code in 0..=14usize {
             let error = Error::from_syscall_code(code).expect("a code the table names");
             assert_eq!(error as usize, code);
         }
-        assert_eq!(Error::from_syscall_code(14), None);
+        assert_eq!(Error::from_syscall_code(15), None);
     }
 
     #[test]
     fn every_variant_has_a_message() {
-        for code in 0..=13usize {
+        for code in 0..=14usize {
             let error = Error::from_syscall_code(code).expect("a code the table names");
             assert!(!error.as_str().is_empty());
         }

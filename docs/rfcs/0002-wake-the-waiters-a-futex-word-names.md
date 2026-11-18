@@ -1,6 +1,6 @@
 # RFC 0002: Wake the waiters a futex word names, not every blocked task
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Author(s):** Raiden Lumine <2557597107@qq.com>
 - **Date:** 2026-11-17
 - **Supersedes:** none
@@ -107,6 +107,16 @@ second an operation, and the operations this RFC admits are two:
   lock; if it is not `value`, answer `WouldBlock` immediately, which is the whole
   point of the call because the caller is expected to retry; if it **is**
   `value`, park until woken or until the optional deadline.
+
+  `WouldBlock` did not exist in the ABI's error set when this RFC was written,
+  so it is one of two things this document decides rather than assumes.  It is
+  a new variant, `Error::WouldBlock = 14`, and not a reuse of an existing one
+  for a reason that is about what the caller is told: `InvalidArgument` would
+  say the call was malformed, and this call is well formed and lost a race;
+  `Busy` would say a resource is held now and a retry may succeed at once,
+  which is not what a disagreeing word means.  Adding the variant moves
+  `ERROR_CODE_MAX`, which the ABI pins with a compile-time assertion so a
+  variant cannot be added without it.
 - **`FUTEX_WAKE`** (1): release at most `value` tasks parked on that address.
   Answer how many were released.
 
@@ -314,9 +324,3 @@ current waiter's correctness argument depend on a key it does not need.
   without waking them, which is a performance call a condition variable makes.
   It is one more branch on a structure this RFC already builds, and it needs a
   caller to justify its ordering rules.
-- **Chromium's `FUTEX_WAIT` returns `WouldBlock` and the caller re-reads**: this
-  design answers `WouldBlock` when the word disagrees and parks when it agrees,
-  which is the same contract; what is unresolved is the name, because the ABI's
-  error set has no `WouldBlock` and reusing `InvalidArgument` would tell a
-  program its call was malformed.  Naming it is an ABI change and belongs in the
-  commit that serves the call, not in this document.
