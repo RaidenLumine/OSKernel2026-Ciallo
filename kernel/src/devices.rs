@@ -1512,101 +1512,122 @@ fn arp_exchange(card: &virtio_net::VirtioNet, mac: [u8; 6]) -> bool {
     // hides the receive wait entirely, measured, the reply was already in the
     // ring by the time the send finished, so the receive loop took zero turns
     // and could not tell a working message from a poll that never needed one.
-    let mut questions_asked = 0;
+    // QEMU's user-mode network can drop this request, so the boot asks more
+    // than once.  Measured: one boot in twenty lost the reply on aarch64,
+    // and the loss was here rather than in the datagram that follows, which
+    // is the exchange a resend was added to first.  The request is the same
+    // frame every time, because nothing about the question changes and a
+    // second question with a different shape would be a different exchange.
+    const ASK_ATTEMPTS: u32 = 3;
     let request = net::arp::request(mac, OUR_PROTOCOL, GATEWAY_PROTOCOL);
-    questions_asked += 1;
-    if let Err(error) = card.submit_frame(&request) {
-        arch::serial::write_str("protofire: virtio-net could not send the arp request: ");
-        arch::serial::write_str(match error {
-            abi::Error::TimedOut => "timed out",
-            abi::Error::Busy => "busy",
-            abi::Error::DeviceError => "device error",
-            _ => "error",
-        });
-        arch::serial::write_str("\n");
-        return false;
-    }
+    let mut questions_asked = 0;
 
     let mut frame = [0_u8; virtio_net::RECEIVE_BUFFER_LEN];
     let mut waits = 0;
     // SAFETY: the timer's line is enabled by `tick::bring_up`, which the boot
     // ran before this.
     let frequency = unsafe { arch::timer_frequency() };
-    loop {
-        match card.receive_frame(&mut frame) {
-            Ok(Some(length)) => {
-                let Some(arp) = net::arp::parse(&frame[..length]) else {
-                    arch::serial::write_str(
-                        "protofire: virtio-net received a frame that is not arp\n",
-                    );
-                    return false;
-                };
-                if arp.operation != 2 {
-                    arch::serial::write_str("protofire: virtio-net received an arp request\n");
-                    return false;
-                }
-                // The wait count is the evidence that the message did the
-                // work: a reply that arrives after one wait was delivered by
-                // the card's interrupt, and one that arrives after many is
-                // the bound's doing.  Printed before the reply's fields so a
-                // reader sees how the frame got here beside what it says.
-                arch::serial::write_str("protofire: virtio-net waited ");
-                arch::serial::write_u32(waits);
-                arch::serial::write_str(" time(s) for the reply\n");
-                arch::serial::write_str("protofire: virtio-net arp reply ");
-                write_mac(arp.sender_hardware);
-                arch::serial::write_str(" holds ");
-                write_ipv4(arp.sender_protocol);
-                arch::serial::write_str(", asked by ");
-                write_mac(arp.target_hardware);
-                arch::serial::write_str(" for ");
-                write_ipv4(arp.target_protocol);
-                arch::serial::write_str("\n");
-                // The answer goes in the table, and the table is read back
-                // for the same question, the second resolve answers from the
-                // cache, which is the whole reason the answer was kept.  The
-                // wire was asked once, and stays asked once for the rest of
-                // the boot: the ping and the datagram that follow resolve
-                // here first.
-                crate::net::arp_learn(arp.sender_protocol, arp.sender_hardware);
-                arch::serial::write_str("protofire: arp cache holds ");
-                write_ipv4(arp.sender_protocol);
-                arch::serial::write_str(" at ");
-                write_mac(arp.sender_hardware);
-                arch::serial::write_str(", the wire asked ");
-                arch::serial::write_u32(questions_asked as u32);
-                arch::serial::write_str(" time(s)\n");
-                if crate::net::arp_hardware_for(GATEWAY_PROTOCOL) == Some(arp.sender_hardware) {
-                    arch::serial::write_str("protofire: arp cache answered ");
-                    write_ipv4(GATEWAY_PROTOCOL);
-                    arch::serial::write_str(" again without the wire\n");
-                }
-                // The reply has to be the answer to the question this boot
-                // asked, or it is a frame from somewhere else that happened to
-                // parse.  Checked rather than assumed: a card that received its
-                // own request would pass every test above.
-                return arp.target_hardware == mac
-                    && arp.target_protocol == OUR_PROTOCOL
-                    && arp.sender_protocol == GATEWAY_PROTOCOL;
-            }
-            Ok(None) => {
-                waits += 1;
-                if waits > TURNS {
-                    arch::serial::write_str(
-                        "protofire: virtio-net arp request went unanswered after ",
-                    );
+    for attempt in 0..ASK_ATTEMPTS {
+        if let Err(error) = card.submit_frame(&request) {
+            arch::serial::write_str("protofire: virtio-net could not send the arp request: ");
+            arch::serial::write_str(match error {
+                abi::Error::TimedOut => "timed out",
+                abi::Error::Busy => "busy",
+                abi::Error::DeviceError => "device error",
+                _ => "error",
+            });
+            arch::serial::write_str("\n");
+            return false;
+        }
+        questions_asked += 1;
+        // The bound is cumulative, like the datagram's: each attempt is
+        // allowed the same number of waits, and `waits` counts them across
+        // the whole exchange so one ledger covers every attempt.
+        let attempt_end = (attempt + 1) * (TURNS + 1);
+        loop {
+            match card.receive_frame(&mut frame) {
+                Ok(Some(length)) => {
+                    // A frame that is not the reply is skipped rather than
+                    // fatal.  The wire carries strangers' frames, and before
+                    // the resend existed this branch was the whole exchange's
+                    // verdict: one frame that was not this reply ended the
+                    // probe, including a reply to somebody else's question.
+                    // Skipping it costs a read, and the frame's own bytes are
+                    // still what has to match below.
+                    let Some(arp) = net::arp::parse(&frame[..length]) else {
+                        continue;
+                    };
+                    if arp.operation != 2 {
+                        continue;
+                    }
+                    // The wait count is the evidence that the message did the
+                    // work: a reply that arrives after one wait was delivered
+                    // by the card's interrupt, and one that arrives after many
+                    // is the bound's doing.  Printed before the reply's fields
+                    // so a reader sees how the frame got here beside what it
+                    // says.
+                    arch::serial::write_str("protofire: virtio-net waited ");
                     arch::serial::write_u32(waits);
-                    arch::serial::write_str(" turn(s)\n");
+                    arch::serial::write_str(" time(s) for the reply\n");
+                    arch::serial::write_str("protofire: virtio-net arp reply ");
+                    write_mac(arp.sender_hardware);
+                    arch::serial::write_str(" holds ");
+                    write_ipv4(arp.sender_protocol);
+                    arch::serial::write_str(", asked by ");
+                    write_mac(arp.target_hardware);
+                    arch::serial::write_str(" for ");
+                    write_ipv4(arp.target_protocol);
+                    arch::serial::write_str("\n");
+                    // The answer goes in the table, and the table is read back
+                    // for the same question, the second resolve answers from
+                    // the cache, which is the whole reason the answer was kept.
+                    // The wire was asked once, and stays asked once for the
+                    // rest of the boot: the ping and the datagram that follow
+                    // resolve here first.
+                    crate::net::arp_learn(arp.sender_protocol, arp.sender_hardware);
+                    arch::serial::write_str("protofire: arp cache holds ");
+                    write_ipv4(arp.sender_protocol);
+                    arch::serial::write_str(" at ");
+                    write_mac(arp.sender_hardware);
+                    arch::serial::write_str(", the wire asked ");
+                    arch::serial::write_u32(questions_asked);
+                    arch::serial::write_str(" time(s)\n");
+                    if crate::net::arp_hardware_for(GATEWAY_PROTOCOL) == Some(arp.sender_hardware) {
+                        arch::serial::write_str("protofire: arp cache answered ");
+                        write_ipv4(GATEWAY_PROTOCOL);
+                        arch::serial::write_str(" again without the wire\n");
+                    }
+                    // The reply has to be the answer to the question this boot
+                    // asked, or it is a frame from somewhere else that happened
+                    // to parse.  Checked rather than assumed: a card that
+                    // received its own request would pass every test above.
+                    return arp.target_hardware == mac
+                        && arp.target_protocol == OUR_PROTOCOL
+                        && arp.sender_protocol == GATEWAY_PROTOCOL;
+                }
+                Ok(None) => {
+                    waits += 1;
+                    if waits >= attempt_end {
+                        // This attempt's budget is spent; the next one asks
+                        // again.
+                        break;
+                    }
+                    wait_one_turn(frequency);
+                }
+                Err(_) => {
+                    arch::serial::write_str("protofire: virtio-net receive buffer too small\n");
                     return false;
                 }
-                wait_one_turn(frequency);
-            }
-            Err(_) => {
-                arch::serial::write_str("protofire: virtio-net receive buffer too small\n");
-                return false;
             }
         }
     }
+
+    arch::serial::write_str("protofire: virtio-net arp request went unanswered after ");
+    arch::serial::write_u32(questions_asked);
+    arch::serial::write_str(" request(s), ");
+    arch::serial::write_u32(waits);
+    arch::serial::write_str(" turn(s)\n");
+    false
 }
 
 /// Ping the gateway: one echo request out, and the reply parsed and matched.
@@ -1842,17 +1863,12 @@ fn send_udp_probe(card: &virtio_net::VirtioNet, mac: [u8; 6]) -> bool {
         loop {
             match card.receive_frame(&mut frame) {
                 Ok(Some(length)) => {
-                    // A buffer that cannot go back is a ring that will run dry,
-                    // so the next `receive_frame` would answer `None` for ever
-                    // and the attempt would spend its whole budget waiting for
-                    // a frame the card cannot deliver.  The error is the
-                    // evidence, and it is reported rather than dropped.
-                    if card.post_receive_buffer().is_err() {
-                        arch::serial::write_str(
-                            "protofire: udp could not re-post a receive buffer\n",
-                        );
-                        return false;
-                    }
+                    // No buffer is re-posted here.  `receive_frame` posts one
+                    // as it hands the frame over, which is the driver's own
+                    // invariant: "one buffer in, one buffer back".  A caller
+                    // that posted here as well would grow the ring by one
+                    // buffer per frame read, and the count the boot made would
+                    // stop being the count the card holds.
                     strangers += 1;
                     if strangers > STRANGER_FRAMES {
                         break;

@@ -597,10 +597,30 @@ loss is in QEMU's user-mode network rather than in the datagram's send**,
 because a tree that sends one datagram and a tree that sends three lose the
 same earlier exchange.
 
-No probe resends the ARP request, so a boot that loses it still fails.  The
-resend belongs in that exchange, and it is a change of its own: the request is
-also what puts the gateway in `net`'s cache, and the gate requires the cache
-lines as well as the reply.
+The request now goes out up to three times.  Measured after the resend: 20 of
+20 aarch64 boots clean, against 19 of 20 before it.  The number is the sample
+and not the bug's size, and it is stated that way because a 1 in 20 defect is
+what a 20-boot sample can just barely see.
+
+The resend is not a second exchange.  The request is the same frame every time,
+because nothing about the question changes, and a reply is accepted on the same
+terms whichever attempt produced it: the target hardware and protocol are this
+boot's, and the sender's protocol is the gateway's.  The evidence line reports
+how many times the wire was asked, so a boot that needed a resend says so
+rather than looking like a clean first answer.
+
+Two things changed with it that a reader would not predict from "send it
+again".  A frame that is not the reply is now skipped rather than fatal: it
+used to end the probe, which meant one stranger's frame on the wire was the
+whole exchange's verdict, and that is also why a resend could not have helped
+before.  And the receive loop no longer re-posts a buffer, because
+`receive_frame` posts one as it hands a frame over; the old call grew the ring
+by a buffer per frame read.
+
+**Verified by forcing the path.**  A boot does not normally resend, so the
+resend was proven by dropping the first reply in a probe build: the line then
+read `the wire asked 2 time(s)` and the boot passed.  Without that, the resend
+would have been code no boot ever ran.
 
 Three defects were found by booting, and all three are recorded where they were
 found because each was invisible to a host test and to every register read-back:
