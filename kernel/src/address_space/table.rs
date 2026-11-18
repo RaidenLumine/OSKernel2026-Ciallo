@@ -415,6 +415,26 @@ pub(crate) fn permissions_of(root: usize, address: usize) -> Option<Option<Permi
     leaf_entry(root, address).map(|entry| entry.map(|entry| entry.permissions))
 }
 
+/// The physical frame `address` translates to in `root`, and the offset into
+/// it.
+///
+/// The third reader of [`leaf_entry`], and the reason it is here rather than in
+/// the caller: a physical frame is what a page table is *for*, and a caller
+/// that re-walked to find one would be a second copy of the walk that could
+/// disagree with the validator about the same address.
+///
+/// `None` for the same two cases [`permissions_of`] reports as not a page:
+/// nothing mapped, or a block entry above the leaf level, which a 4 KiB walk
+/// cannot name a frame for.  The offset is the address's low bits inside the
+/// frame, so two addresses naming one physical byte produce one answer even
+/// when they are in different address spaces.
+#[cfg(target_os = "none")]
+pub(crate) fn frame_at(root: usize, address: usize) -> Option<(usize, usize)> {
+    let page_size = paging::PAGE_SIZE;
+    let entry = leaf_entry(root, address)??;
+    Some((entry.address, address % page_size))
+}
+
 /// The leaf entry `address` reaches in `root`, or why there is none.
 ///
 /// One walk, two readers: [`permissions_of`] wants what a faulting address is

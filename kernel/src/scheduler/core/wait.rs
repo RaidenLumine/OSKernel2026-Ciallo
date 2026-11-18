@@ -435,6 +435,37 @@ impl Scheduler {
         }
     }
 
+    /// Park the current task on `key` **unless** `word` already moved.
+    ///
+    /// The whole of futex's correctness is in this signature: `recheck` runs
+    /// with the scheduler's lock held, so a waiter cannot decide to park after
+    /// the wake it wanted has already fired.  A caller that compared the word
+    /// first and called `wait_on` afterwards would reopen exactly that window.
+    ///
+    /// `recheck` answers the current word.  The wait parks when it equals
+    /// `expected` and declines when it does not, and the caller learns which
+    /// through the answer: `Some(true)` parked, `Some(false)` the word had
+    /// moved, `None` there is no scheduler.
+    pub fn wait_on_unless(
+        &mut self,
+        cpu: usize,
+        key: FutexKey,
+        expected: u32,
+        deadline: Option<u64>,
+        frame: &Context,
+        recheck: impl FnOnce() -> u32,
+    ) -> Option<bool> {
+        let current = recheck();
+        if current != expected {
+            return Some(false);
+        }
+        let task = self.running.get(cpu).copied().flatten()?;
+        let task = self.tasks.get_mut(task)?;
+        task.context = *frame;
+        task.state = State::Waiting { key, deadline };
+        Some(true)
+    }
+
     /// Wake up to `count` tasks parked on `key`, answering how many woke.
     ///
     /// Only `Waiting` tasks with this key move, and at most `count` of them.

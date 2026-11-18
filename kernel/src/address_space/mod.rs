@@ -156,6 +156,26 @@ pub fn user_range(address: usize, length: usize, write: bool) -> bool {
     }
 }
 
+/// The physical frame a validated user address translates to, and its offset.
+///
+/// A caller asks this **after** [`user_range`] has admitted the address, the
+/// same order every other user-memory path keeps: the validator decides whether
+/// the caller may name this address at all, and this answers what it names on
+/// the machine.  Asking first would make the walk an authority on permissions.
+///
+/// `None` when there is no installed root, which on the target is a call before
+/// the boot built one, and on a host is every call: a host has no page tables,
+/// and a caller told a frame number there would be told a lie.
+#[cfg(target_os = "none")]
+pub fn frame_at(address: usize) -> Option<(usize, usize)> {
+    let root = arch::installed_root_table()?;
+    let guard = TABLES.lock();
+    table::frame_at(root, address).map(|(frame, offset)| {
+        let _ = &guard;
+        (frame, offset)
+    })
+}
+
 /// Visit each page a range touches, answering whether every visit said yes.
 ///
 /// A free function over a predicate rather than a loop in the walk, for the

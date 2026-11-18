@@ -67,6 +67,7 @@ use arch::CallFrame;
 
 #[cfg(target_os = "none")]
 use crate::address_space::AddressSpace;
+use crate::scheduler::task::FutexKey;
 
 /// The scheduler the boot installed, behind the lock every CPU takes.
 ///
@@ -806,6 +807,67 @@ pub fn block_unless_pid(frame: &arch::Context, pid: u32) -> Option<PidWait> {
 /// writer putting bytes in, its write end closing, or a process exiting.
 pub fn wake_blocked() -> usize {
     with_scheduler(|scheduler| scheduler.as_mut().map_or(0, Scheduler::wake_blocked))
+}
+
+/// Park the calling task on a futex key unless the word already moved.
+///
+/// `read` is called **inside** the scheduler's lock, and that is the whole
+/// reason this wrapper exists rather than the caller calling the two halves
+/// itself: a caller that read the word first and parked second would reopen the
+/// window the lock is there to close, a waker firing between the two.
+///
+/// `None` when there is no scheduler, which a host build is: a call that could
+/// not park would answer the program as though it had waited, and a program
+/// told that would be one whose ordering lied.  `Some(false)` when the word had
+/// moved, `Some(true)` when the task parked.
+pub fn wait_on_futex_unless(
+    key: FutexKey,
+    expected: u32,
+    deadline: Option<u64>,
+    frame: &arch::Context,
+    read: impl FnOnce() -> u32,
+) -> Option<bool> {
+    let cpu = this_cpu();
+    with_scheduler(|scheduler| {
+        scheduler
+            .as_mut()
+            .and_then(|s| s.wait_on_unless(cpu, key, expected, deadline, frame, read))
+    })
+}
+
+/// The counter value `microseconds` from now, in the clock the scheduler
+/// compares against.
+///
+/// `None` on a build with no clock, which is a host: a deadline invented there
+/// would be a number nothing ever reaches.
+pub fn deadline_in_microseconds(microseconds: u64) -> Option<u64> {
+    #[cfg(target_os = "none")]
+    {
+        // SAFETY: read-only.
+        let frequency = unsafe { arch::clock_frequency() }?;
+        // SAFETY: read-only.
+        let now = unsafe { arch::timer_counter() };
+        Some(now.saturating_add(arch::ticks_for_microseconds(frequency, microseconds)))
+    }
+    #[cfg(not(target_os = "none"))]
+    {
+        let _ = microseconds;
+        None
+    }
+}
+
+/// Release up to `count` tasks parked on `key`, answering how many woke.
+///
+/// The caller sends an inter-processor interrupt after this when the answer is
+/// non-zero, for the reason `wake_blocked`'s callers do: a task parked on
+/// another CPU is woken in the table but that CPU has to be told to look.
+pub fn wake_futex(key: FutexKey, count: usize) -> usize {
+    with_scheduler(|scheduler| scheduler.as_mut().map_or(0, |s| s.wake_key(key, count)))
+}
+
+/// How many tasks are parked on a futex key, for the boot's own report.
+pub fn futex_waiters() -> usize {
+    with_scheduler(|scheduler| scheduler.as_ref().map_or(0, Scheduler::waiting))
 }
 
 /// How many tasks were placed back on the CPU they last ran on, and the most

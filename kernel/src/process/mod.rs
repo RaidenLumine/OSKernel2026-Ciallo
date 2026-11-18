@@ -122,6 +122,9 @@ pub fn serve(call: arch::CallFrame, frame: &mut arch::Context) -> arch::CallOutc
     if let Some(outcome) = serve_lifecycle(call, frame, number, caller) {
         return outcome;
     }
+    if let Some(outcome) = serve_futex(call, frame, number) {
+        return outcome;
+    }
     if let Some(outcome) = serve_signals(call, frame, number, caller) {
         return outcome;
     }
@@ -144,6 +147,8 @@ pub fn serve(call: arch::CallFrame, frame: &mut arch::Context) -> arch::CallOutc
 // The families, each in a file of its own.  `serve` is the list; a family is
 // the branches, and the split is by what a call does rather than by length.
 #[cfg(target_os = "none")]
+mod futex;
+#[cfg(target_os = "none")]
 mod io;
 #[cfg(target_os = "none")]
 mod lifecycle;
@@ -154,6 +159,8 @@ mod network;
 #[cfg(target_os = "none")]
 mod signals;
 
+#[cfg(target_os = "none")]
+use futex::serve as serve_futex;
 #[cfg(target_os = "none")]
 use io::serve_io;
 #[cfg(target_os = "none")]
