@@ -579,28 +579,29 @@ refusal's source address is `127.0.0.1`, which is the gateway's host side
 QEMU's user-mode network speaking as the host it proxies to.  The gate
 requires the line on all four machines.
 
-**A boot in twenty loses the exchange, and the lost step is the ARP one.**  Run
-alternately against two trees, aarch64's `cargo xtask check --machine aarch64`
-failed once in 20 boots on the tree that sends one datagram:
+**A boot in twenty lost the exchange, and the lost step was the ARP one.**
+
+Two trees were booted 20 times each on aarch64, alternately, after a resend was
+added to the datagram probe.  The tree without any resend failed once:
 
 ```
 protofire: virtio-net arp request went unanswered after 41 turn(s)
 Error: check failed: the serial log has no line starting with "protofire: virtio-net arp reply "
 ```
 
-The failure is not the datagram.  The ARP request that comes before it never
-got its reply, so the boot stopped one step earlier and the UDP probe never
-ran.  The tree with the three-send resend failed 0 in 20, which is the
-direction its commit claims and not a rate this sample can separate from 1 in
-20.  What the measurement does support is narrower and worth keeping: **the
-loss is in QEMU's user-mode network rather than in the datagram's send**,
-because a tree that sends one datagram and a tree that sends three lose the
-same earlier exchange.
+The failure was not the datagram.  The ARP request before it never got its
+reply, so the boot stopped one step earlier and the UDP probe never ran.  The
+tree with the three-send datagram resend failed 0 in 20, which is the direction
+its commit claims and not a rate a 20-boot sample can separate from 1 in 20.
+What that measurement does support is the attribution: **the loss is in QEMU's
+user-mode network, not in the datagram's send**, because both trees lost the
+same earlier exchange and only one of them touched the datagram.
 
-The request now goes out up to three times.  Measured after the resend: 20 of
-20 aarch64 boots clean, against 19 of 20 before it.  The number is the sample
-and not the bug's size, and it is stated that way because a 1 in 20 defect is
-what a 20-boot sample can just barely see.
+So the resend belongs in the ARP request, and that is where it went.  Measured
+after: **20 of 20 aarch64 boots clean**, against 19 of 20 before.  The number
+is the sample and not the defect's size, and it is written that way because 1
+in 20 is what a 20-boot sample can just barely see.  A reader who wants a
+tighter bound has to run more boots, not read a stronger claim here.
 
 The resend is not a second exchange.  The request is the same frame every time,
 because nothing about the question changes, and a reply is accepted on the same
@@ -609,18 +610,20 @@ boot's, and the sender's protocol is the gateway's.  The evidence line reports
 how many times the wire was asked, so a boot that needed a resend says so
 rather than looking like a clean first answer.
 
-Two things changed with it that a reader would not predict from "send it
-again".  A frame that is not the reply is now skipped rather than fatal: it
-used to end the probe, which meant one stranger's frame on the wire was the
-whole exchange's verdict, and that is also why a resend could not have helped
-before.  And the receive loop no longer re-posts a buffer, because
-`receive_frame` posts one as it hands a frame over; the old call grew the ring
-by a buffer per frame read.
+Two more things moved with it, and neither follows from "send it again".  **A
+frame that is not the reply is skipped rather than fatal**: it used to end the
+probe, so one stranger's frame on the wire was the whole exchange's verdict,
+and that is also why a resend could not have helped before it changed.  **The
+receive loop no longer re-posts a buffer**, because `receive_frame` posts one
+as it hands a frame over; the call that was there grew the ring by one buffer
+per frame read, and the argument printed beside it described a buffer loss that
+the driver had already prevented.
 
-**Verified by forcing the path.**  A boot does not normally resend, so the
-resend was proven by dropping the first reply in a probe build: the line then
-read `the wire asked 2 time(s)` and the boot passed.  Without that, the resend
-would have been code no boot ever ran.
+**The resend was verified by forcing it.**  A correct boot answers on the first
+question, so the second attempt would have been code no boot ever ran.  A probe
+build that dropped the first reply produced `the wire asked 2 time(s)` and a
+passing boot; the probe is not in the tree.  Without that step the resend would
+have been implemented and never exercised.
 
 Three defects were found by booting, and all three are recorded where they were
 found because each was invisible to a host test and to every register read-back:
