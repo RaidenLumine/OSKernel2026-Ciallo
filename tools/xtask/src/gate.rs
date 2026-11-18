@@ -59,14 +59,18 @@ impl Machine {
                 // prints a different fourteenth status or none at all.
                 // The fifteenth is the signalfd exercise's reader, and `91`
                 // is its mark: the record it took named the signal that was
-                // sent and carried the payload it was sent with.
+                // sent and carried the payload it was sent with.  The
+                // sixteenth is the epoll exercise's reader, and `92` is its
+                // mark: one ready descriptor named by its data word, then a
+                // deadline answered with zero.
                 &[
                     "exit statuses 1 -> 116,",
                     "2 -> 0,",
                     "3 -> 0,",
                     "4 -> 139,",
                     "14 -> 89,",
-                    "15 -> 91",
+                    "15 -> 91,",
+                    "16 -> 92",
                 ],
                 // A task was placed on a CPU other than the one it last ran
                 // on.  The line names the move when there was one, and **there
@@ -89,14 +93,18 @@ impl Machine {
                 // prints a different fourteenth status or none at all.
                 // The fifteenth is the signalfd exercise's reader, and `91`
                 // is its mark: the record it took named the signal that was
-                // sent and carried the payload it was sent with.
+                // sent and carried the payload it was sent with.  The
+                // sixteenth is the epoll exercise's reader, and `92` is its
+                // mark: one ready descriptor named by its data word, then a
+                // deadline answered with zero.
                 &[
                     "exit statuses 1 -> 116,",
                     "2 -> 0,",
                     "3 -> 0,",
                     "4 -> 139,",
                     "14 -> 89,",
-                    "15 -> 91",
+                    "15 -> 91,",
+                    "16 -> 92",
                 ],
                 // The second CPU, on one line: the slot the kernel numbered it
                 // with, the hart the machine named, that it takes its own
@@ -141,7 +149,8 @@ impl Machine {
                     "3 -> 0,",
                     "4 -> 139,",
                     "14 -> 89,",
-                    "15 -> 91",
+                    "15 -> 91,",
+                    "16 -> 92",
                 ],
                 &["cpu 1 id ", ", ticking, "],
                 &["hart ", " online"],
@@ -1121,24 +1130,24 @@ impl Machine {
                 // count is the pool's whole size.  A release that leaks even
                 // the walk's scaffolding, three tables per space, fifteen on
                 // this boot, prints a smaller number and fails here.
-                // Twelve and not eleven: the shared-memory, timer and
-                // signalfd exercises each fork one more child, so the boot
-                // runs twelve programs.  The free-frame count is unchanged,
-                // which is the half of this line that matters: the region's
-                // frame went back to the pool when the last detach took its
-                // mapping away and `IPC_RMID` found nothing attached.  A region
-                // that leaked printed 131071 here, and one did before `mark`
-                // learned to free an unattached region.
+                // Thirteen and not twelve: the shared-memory, timer,
+                // signalfd and epoll exercises each fork one more child, so
+                // the boot runs thirteen programs.  The free-frame count is
+                // unchanged, which is the half of this line that matters: the
+                // region's frame went back to the pool when the last detach
+                // took its mapping away and `IPC_RMID` found nothing attached.
+                // A region that leaked printed 131071 here, and one did before
+                // `mark` learned to free an unattached region.
                 (
-                    "protofire: address spaces reaped 15, 131072 frame(s) free",
+                    "protofire: address spaces reaped 16, 131072 frame(s) free",
                     true,
                 ),
-                ("protofire: address spaces reaped at switch = 15", true),
-                // Twelve and not eleven: the local-domain exchange forks once
-                // more than the stream exchange did, and the shared-memory,
-                // timer and signalfd exercises once more again each, so the
-                // boot runs twelve programs.  The number is the programs,
-                // which is why it is exact.
+                ("protofire: address spaces reaped at switch = 16", true),
+                // Thirteen and not twelve: the local-domain exchange forks
+                // once more than the stream exchange did, and the
+                // shared-memory, timer, signalfd and epoll exercises once
+                // more again each, so the boot runs thirteen programs.  The
+                // number is the programs, which is why it is exact.
                 //
                 // The invalidation's own account, and **the count is not
                 // asserted**.
@@ -1402,14 +1411,14 @@ impl Machine {
                     ("protofire: parallel, programs ended on ", false),
                     // Every finished program's address space went back, and the
                     // pool it returned to is reported beside it.  The second
-                    // line is the stronger claim: all twelve were released by
-                    // the switch that left them after installing the next or
-                    // kernel root, not by the final fallback sweep.
+                    // line is the stronger claim: all thirteen were released
+                    // by the switch that left them after installing the next
+                    // or kernel root, not by the final fallback sweep.
                     (
-                        "protofire: address spaces reaped 15, 16384 frame(s) free",
+                        "protofire: address spaces reaped 16, 16384 frame(s) free",
                         true,
                     ),
-                    ("protofire: address spaces reaped at switch = 15", true),
+                    ("protofire: address spaces reaped at switch = 16", true),
                     // One invalidation, acknowledged, and no wait ran out.
                     // This core's ECAM window is past the identity map, so the
                     // boot creates a mapping for it after the second core is
@@ -2804,10 +2813,10 @@ impl Machine {
                 // Every finished program's address space went back, as on the
                 // other two machines.
                 (
-                    "protofire: address spaces reaped 15, 16384 frame(s) free",
+                    "protofire: address spaces reaped 16, 16384 frame(s) free",
                     true,
                 ),
-                ("protofire: address spaces reaped at switch = 15", true),
+                ("protofire: address spaces reaped at switch = 16", true),
                 // No invalidation, and that is this machine's fact rather than
                 // a gap.  Its ECAM window is at `0x3000_0000`, inside the four
                 // gigabyte identity map, so the boot finds it already mapped

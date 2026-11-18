@@ -226,6 +226,16 @@ pub(crate) enum Descriptor {
         /// The process that holds it, so its exit can release it.
         owner: u32,
     },
+    /// An epoll instance: an interest list and a key its waits park on.
+    ///
+    /// Behind an `Arc` for the reason an event is: `fork` clones the
+    /// descriptor, so two processes must share one list and one key, or an
+    /// interest added in one would be invisible to a wait in the other.
+    Epoll {
+        epoll: Arc<crate::epoll::Epoll>,
+        /// The process that holds it, so its exit can release it.
+        owner: u32,
+    },
     /// A DCCP port a connection is to be made from.
     ///
     /// The bound end of a connection, which is what `DccpBind` answers: a
@@ -334,6 +344,13 @@ impl Descriptor {
             // The mask is copied, not shared: the ring it reads is the
             // holder's own, so a fork's copy reads the child's signals.
             Descriptor::Signal { mask, .. } => Descriptor::Signal { mask: *mask, owner },
+            // The same `Arc`, not a copy of the list: two processes on one
+            // instance share it and its key, which is what makes an interest
+            // added in one visible to a wait in the other.
+            Descriptor::Epoll { epoll, .. } => Descriptor::Epoll {
+                epoll: Arc::clone(epoll),
+                owner,
+            },
             Descriptor::UdpSocket { socket, .. } => Descriptor::UdpSocket {
                 socket: Arc::clone(socket),
                 owner,
@@ -455,6 +472,7 @@ impl SyscallTable {
             | Some(Descriptor::Event { owner, .. })
             | Some(Descriptor::Timer { owner, .. })
             | Some(Descriptor::Signal { owner, .. })
+            | Some(Descriptor::Epoll { owner, .. })
             | Some(Descriptor::LocalListener { owner, .. })
             | Some(Descriptor::Raw { owner, .. })
             | Some(Descriptor::DccpBound { owner, .. })
@@ -539,6 +557,19 @@ impl SyscallTable {
         let Ok(()) = self.check_owner(descriptor, caller) else {
             return fs_abi::POLL_ERR;
         };
+        self.readiness_of(descriptor, caller)
+    }
+
+    /// How ready a descriptor is, without the ownership check.
+    ///
+    /// The scan of an epoll instance asks this, and the scan runs with the
+    /// scheduler's lock held, which the ownership walk cannot do: the walk
+    /// takes the scheduler's lock itself, and taking it again is a spin that
+    /// never ends, measured as a boot that froze at its first parked wait.
+    /// The ownership was checked where the interest was added, which is the
+    /// check that matters; this question is only ever asked about entries
+    /// that check already admitted.
+    pub(crate) fn readiness_of(&self, descriptor: usize, caller: Option<u32>) -> u16 {
         let Some(slot) = self
             .descriptors
             .get(descriptor)
@@ -585,6 +616,14 @@ impl SyscallTable {
                     0
                 }
             }
+            // An instance's own readiness is the one question this table
+            // cannot answer: it is "does the interest list hold something
+            // ready", which is the scan's answer and not a slot's, and
+            // guessing it here would be a second scan in a second place.
+            // `POLL_ERR` is the honest answer for "this kernel cannot say",
+            // and an interest entry on an instance is refused at `epoll_ctl`
+            // for exactly this reason.
+            Descriptor::Epoll { .. } => fs_abi::POLL_ERR,
             Descriptor::Pipe { end, .. } => {
                 let pipe = end.pipe();
                 match end.kind() {
@@ -1336,6 +1375,7 @@ impl SyscallTable {
                 | Descriptor::Event { owner, .. }
                 | Descriptor::Timer { owner, .. }
                 | Descriptor::Signal { owner, .. }
+                | Descriptor::Epoll { owner, .. }
                 | Descriptor::Raw { owner, .. }
                 | Descriptor::DccpBound { owner, .. }
                 | Descriptor::DccpListener { owner, .. }
@@ -1395,6 +1435,7 @@ impl SyscallTable {
                 | Some(Descriptor::Event { owner: held, .. })
                 | Some(Descriptor::Timer { owner: held, .. })
                 | Some(Descriptor::Signal { owner: held, .. })
+                | Some(Descriptor::Epoll { owner: held, .. })
                 | Some(Descriptor::Raw { owner: held, .. })
                 | Some(Descriptor::DccpBound { owner: held, .. })
                 | Some(Descriptor::DccpListener { owner: held, .. })
@@ -1966,6 +2007,89 @@ pub fn attach_signalfd(mask: u32, owner: u32) -> Option<usize> {
         .as_mut()?
         .insert(Descriptor::Signal { mask, owner })
         .ok()
+}
+
+/// How ready a descriptor is, for the scan that asks under another lock.
+///
+/// `readiness_at`'s facade, and `POLL_ERR` when no registry is
+/// installed or the descriptor names nothing: the same honest answer the
+/// question itself gives, and the one an interest entry is dropped for.
+pub fn readiness_for(descriptor: usize, caller: Option<u32>) -> u16 {
+    REGISTRY.lock().as_ref().map_or(fs_abi::POLL_ERR, |table| {
+        table.readiness_at(descriptor, caller)
+    })
+}
+
+/// How ready a descriptor is, without the ownership walk.
+///
+/// The scan's facade, and the one the epoll wait uses: it runs with the
+/// scheduler's lock held, and the walk `readiness_for` does would take that
+/// lock again.  The ownership was the `epoll_ctl` that added the interest's
+/// check; this answers only about entries that check admitted.
+pub fn readiness_of_for(descriptor: usize, caller: Option<u32>) -> u16 {
+    REGISTRY.lock().as_ref().map_or(fs_abi::POLL_ERR, |table| {
+        table.readiness_of(descriptor, caller)
+    })
+}
+
+/// The epoll instance a descriptor names, if it names one.
+///
+/// A clone of the `Arc`, for the reason [`timer_at`] clones a timer's: the
+/// caller holds it across a wait, and the table's lock must not be.
+pub fn epoll_at(descriptor: usize, caller: Option<u32>) -> Option<Arc<crate::epoll::Epoll>> {
+    let table = REGISTRY.lock();
+    let table = table.as_ref()?;
+    let _ = caller;
+    let slot = table.descriptors.get(descriptor)?.as_ref()?;
+    match slot {
+        Descriptor::Epoll { epoll, .. } => Some(Arc::clone(epoll)),
+        _ => None,
+    }
+}
+
+/// Register an epoll instance with the installed registry, answering its
+/// descriptor.
+///
+/// The same facade as [`attach_event`], and `None` for the same reason.
+pub fn attach_epoll(epoll: Arc<crate::epoll::Epoll>, owner: u32) -> Option<usize> {
+    REGISTRY
+        .lock()
+        .as_mut()?
+        .insert(Descriptor::Epoll { epoll, owner })
+        .ok()
+}
+
+/// What an interest entry on `descriptor` may register for.
+///
+/// `Ok(Some(key))` is an object that can wake a parked waiter, and the key
+/// is what the registration is filed under.  `Ok(None)` is a descriptor
+/// whose readiness never changes, of which this table has one, the file:
+/// the scan answers it at once and no park is ever reached through it, so
+/// it may be waited on with nothing to register.  `Err` is the refusal
+/// RFC 0004 states: a descriptor whose readiness varies but whose wake
+/// names nothing could park an instance for ever, and what cannot wake a
+/// parked waiter may not be waited on.
+pub fn interest_key_at(
+    descriptor: usize,
+    caller: Option<u32>,
+) -> Result<Option<crate::scheduler::task::WaitKey>> {
+    let table = REGISTRY.lock();
+    let table = table.as_ref().ok_or(abi::Error::NotFound)?;
+    table.check_owner(descriptor, caller)?;
+    let slot = table
+        .descriptors
+        .get(descriptor)
+        .and_then(|slot| slot.as_ref())
+        .ok_or(abi::Error::InvalidArgument)?;
+    match slot {
+        Descriptor::File { .. } => Ok(None),
+        Descriptor::Pipe { end, .. } => Ok(Some(end.pipe().key())),
+        Descriptor::Event { event, .. } => Ok(Some(event.key())),
+        Descriptor::Timer { timer, .. } => Ok(Some(timer.key())),
+        // Everything else either carries no key or is an instance itself,
+        // whose readiness is the scan's own answer and not a slot's.
+        _ => Err(abi::Error::InvalidArgument),
+    }
 }
 
 /// Close a descriptor for the process that holds it.

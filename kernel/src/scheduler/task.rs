@@ -284,6 +284,17 @@ pub struct Task {
     /// original would be lost to the suspend's own.  `None` is a task not
     /// inside a suspend.
     pub(crate) suspend_restore: Option<u32>,
+    /// The absolute deadline of the blocking wait in flight, if one is.
+    ///
+    /// A wait whose answer is "zero, the wait ran out" parks the rewinding
+    /// way, and the wake **re-enters the call**.  Re-entering recomputes
+    /// what the call's arguments say, and a relative timeout recomputed is
+    /// a new wait: the first entry stores its conversion here, the re-entry
+    /// takes it and sees the clock has passed, and the wait that ran out
+    /// answers instead of re-arming.  `None` is no wait in flight, and the
+    /// task's own CPU is the only writer while the task runs, the same
+    /// single-writer rule the suspend's restore slot keeps.
+    pub(crate) wait_until: Option<u64>,
     /// The handlers a program installed, by signal number.
     ///
     /// An installed handler changes what a send **does**: the signal is
@@ -431,6 +442,7 @@ impl Task {
             signals: [const { None }; TASK_SIGNAL_QUEUE],
             signal_mask: 0,
             suspend_restore: None,
+            wait_until: None,
             signal_handlers: [const { None }; SIGNAL_COUNT],
             delivery: None,
             delivery_saved: None,
@@ -458,6 +470,7 @@ impl Task {
             signals: [const { None }; TASK_SIGNAL_QUEUE],
             signal_mask: 0,
             suspend_restore: None,
+            wait_until: None,
             signal_handlers: [const { None }; SIGNAL_COUNT],
             delivery: None,
             delivery_saved: None,

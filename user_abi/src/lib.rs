@@ -198,6 +198,11 @@ pub const SYS_ACCEPT_TCP: usize = SyscallNumber::AcceptTcp as usize;
 /// `GetPpid`, the caller's parent.
 pub const SYS_GETPPID: usize = SyscallNumber::GetPpid as usize;
 /// `SIGUSR1`, the signal a program may use for anything of its own.
+pub use abi::epoll::EPOLL_CTL_ADD;
+pub use abi::epoll::EPOLL_CTL_DEL;
+pub use abi::epoll::EPOLL_EVENT_DATA_OFFSET;
+pub use abi::epoll::EPOLL_EVENT_EVENTS_OFFSET;
+pub use abi::epoll::EPOLL_IN;
 pub use abi::process::SIGUSR1;
 /// `SetSignalMask`, the caller's block set.
 pub const SYS_SET_SIGNAL_MASK: usize = SyscallNumber::SetSignalMask as usize;
@@ -225,6 +230,8 @@ pub const SYS_SHM_CTL: usize = SyscallNumber::ShmCtl as usize;
 pub const SYS_FUTEX: usize = SyscallNumber::Futex as usize;
 /// `Sleep`, the calling task parked until a deadline.
 pub const SYS_SLEEP: usize = SyscallNumber::Sleep as usize;
+/// `Pipe`, one pipe made, the read end answered and the write end behind it.
+pub const SYS_PIPE: usize = SyscallNumber::Pipe as usize;
 /// `EventFd`, an event counter named by a descriptor.
 pub const SYS_EVENT_FD: usize = SyscallNumber::EventFd as usize;
 /// `SignalFd`, a descriptor that reads a process's signals.
@@ -239,6 +246,12 @@ pub const SYS_TIMER_SETTIME: usize = SyscallNumber::TimerSetTime as usize;
 pub const SYS_TIMER_GETTIME: usize = SyscallNumber::TimerGetTime as usize;
 /// `TimerDelete`, a timer ended.
 pub const SYS_TIMER_DELETE: usize = SyscallNumber::TimerDelete as usize;
+/// `EpollCreate`, an epoll instance.
+pub const SYS_EPOLL_CREATE: usize = SyscallNumber::EpollCreate as usize;
+/// `EpollCtl`, an instance's interest list changed.
+pub const SYS_EPOLL_CTL: usize = SyscallNumber::EpollCtl as usize;
+/// `EpollWait`, the descriptors an instance finds ready.
+pub const SYS_EPOLL_WAIT: usize = SyscallNumber::EpollWait as usize;
 /// `AbiInfo`, what this build's interface is.
 pub const SYS_ABI_INFO: usize = SyscallNumber::AbiInfo as usize;
 /// `SystemInfo`, what the machine has been doing.
@@ -1139,6 +1152,13 @@ pub fn sys_event_fd(initial: usize) -> usize {
     syscall6(SYS_EVENT_FD, initial, 0, 0, 0, 0, 0)
 }
 
+/// `pipe()`: one pipe, the read end answered and the write end the next
+/// number.
+#[cfg(target_os = "none")]
+pub fn sys_pipe() -> usize {
+    syscall6(SYS_PIPE, 0, 0, 0, 0, 0, 0)
+}
+
 /// `timer_fd(microseconds, flags)`: a descriptor naming a one-shot timer.
 ///
 /// A non-zero duration arms the timer to fire once, that long from now; zero
@@ -1180,6 +1200,60 @@ pub fn sys_timer_gettime(descriptor: usize) -> usize {
 #[cfg(target_os = "none")]
 pub fn sys_timer_delete(descriptor: usize) -> usize {
     syscall6(SYS_TIMER_DELETE, descriptor, 0, 0, 0, 0, 0)
+}
+
+/// `epoll_create(flags)`: a descriptor naming an epoll instance.
+///
+/// The flags are zero: a meaning this build has not taken up is refused
+/// rather than ignored.
+#[cfg(target_os = "none")]
+pub fn sys_epoll_create(flags: usize) -> usize {
+    syscall6(SYS_EPOLL_CREATE, flags, 0, 0, 0, 0, 0)
+}
+
+/// `epoll_ctl(epfd, operation, fd, events, data)`: the interest list changed.
+///
+/// The record the ABI carries, events and the caller's own data word, is
+/// built here, so a caller passes the two words rather than a pointer into
+/// its own memory.  A `DEL` takes no record, and the two words are ignored.
+#[cfg(target_os = "none")]
+pub fn sys_epoll_ctl(epfd: usize, operation: usize, fd: usize, events: u32, data: u64) -> usize {
+    let mut record = [0u8; abi::epoll::EPOLL_EVENT_BYTES];
+    record[abi::epoll::EPOLL_EVENT_EVENTS_OFFSET..][..4].copy_from_slice(&events.to_le_bytes());
+    record[abi::epoll::EPOLL_EVENT_DATA_OFFSET..][..8].copy_from_slice(&data.to_le_bytes());
+    syscall6(
+        SYS_EPOLL_CTL,
+        epfd,
+        operation,
+        fd,
+        record.as_ptr() as usize,
+        0,
+        0,
+    )
+}
+
+/// `epoll_wait(epfd, events, max, timeout_ms)`: the descriptors ready now.
+///
+/// `events` receives up to `max` records of the shape the record above
+/// has, and the answer is how many were written.  A timeout of
+/// `usize::MAX` waits for ever, zero does not wait at all, and any other
+/// value is a deadline in milliseconds.
+#[cfg(target_os = "none")]
+pub fn sys_epoll_wait(
+    epfd: usize,
+    events: &mut [u8],
+    max_events: usize,
+    timeout_milliseconds: usize,
+) -> usize {
+    syscall6(
+        SYS_EPOLL_WAIT,
+        epfd,
+        events.as_mut_ptr() as usize,
+        max_events,
+        timeout_milliseconds,
+        0,
+        0,
+    )
 }
 
 /// `sleep(microseconds)`: park until the deadline, answering zero.

@@ -1620,6 +1620,92 @@ pub extern "C" fn _start() -> ! {
     insist(user_abi::sys_close(signal_fd));
     user_abi::sys_write_debug(b"protofire: signalfd answered one signal by descriptor\n");
 
+    // The epoll, and the wake that fans out through a registration.
+    //
+    // Two interests, one ready and one not: the parent registers the pipe's
+    // read end and the event, both with a data word of its own choosing, and
+    // the child's wait is the assertion that the wake reached it through the
+    // registration **and** that the scan answered only what is ready.  One
+    // event, the pipe's data word, and not the event's: a scan that reported
+    // everything on the list would answer two, and the child would exit 260.
+    //
+    // The second wait is the deadline's: the child drains the pipe first, so
+    // nothing on the list is ready, and a thousand milliseconds later the
+    // answer is zero rather than a park with no end.  The clock's own pass is
+    // what releases it, the same one that ends a `Sleep`.
+    let pipe_pair = insist(user_abi::sys_pipe());
+    let pipe_read = pipe_pair & 0xFFFF;
+    let pipe_write = pipe_pair >> 16;
+    let idle_event = insist(user_abi::sys_event_fd(0));
+    let instance = insist(user_abi::sys_epoll_create(0));
+    insist(user_abi::sys_epoll_ctl(
+        instance,
+        user_abi::EPOLL_CTL_ADD,
+        pipe_read,
+        user_abi::EPOLL_IN,
+        EPOLL_PIPE_DATA,
+    ));
+    insist(user_abi::sys_epoll_ctl(
+        instance,
+        user_abi::EPOLL_CTL_ADD,
+        idle_event,
+        user_abi::EPOLL_IN,
+        EPOLL_IDLE_DATA,
+    ));
+    let epoll_reader = sys_fork();
+    if epoll_reader == 0 {
+        let mut events = [0u8; 16];
+        let answer = user_abi::sys_epoll_wait(instance, &mut events, 8, 5_000);
+        if answer != 1 {
+            sys_exit(259);
+        }
+        let reported = u32::from_le_bytes(
+            events[user_abi::EPOLL_EVENT_EVENTS_OFFSET..][..4]
+                .try_into()
+                .expect("four bytes"),
+        );
+        let data = u64::from_le_bytes(
+            events[user_abi::EPOLL_EVENT_DATA_OFFSET..][..8]
+                .try_into()
+                .expect("eight bytes"),
+        );
+        if reported != user_abi::EPOLL_IN || data != EPOLL_PIPE_DATA {
+            sys_exit(260);
+        }
+        // Take the pipe's entry out, so the second wait's list holds only
+        // the idle event and the deadline is the only thing that can end
+        // it.  This is the removal the list exists for, exercised on the
+        // list the reader is parked through.
+        insist(user_abi::sys_epoll_ctl(
+            instance,
+            user_abi::EPOLL_CTL_DEL,
+            pipe_read,
+            0,
+            0,
+        ));
+        let answer = user_abi::sys_epoll_wait(instance, &mut events, 8, 1_000);
+        sys_exit(if answer == 0 { EPOLL_WAITED } else { 262 });
+    }
+    // Let the reader reach its park, then write what it is registered for.
+    // The write's wake is the fan-out: nothing is parked on the pipe's key,
+    // so the keyed half releases nobody and the fan-out is the whole of what
+    // moves the reader.
+    user_abi::sys_sleep(20_000);
+    let mark = EPOLL_PIPE_MARK.to_le_bytes();
+    let written = user_abi::sys_write(pipe_write, &mark);
+    if written != 8 {
+        sys_exit(263);
+    }
+    let epoll_status = insist(sys_wait_process_of(epoll_reader));
+    if epoll_status != EPOLL_WAITED {
+        sys_exit(264);
+    }
+    insist(user_abi::sys_close(pipe_write));
+    insist(user_abi::sys_close(pipe_read));
+    insist(user_abi::sys_close(idle_event));
+    insist(user_abi::sys_close(instance));
+    user_abi::sys_write_debug(b"protofire: epoll woke one reader through its registration\n");
+
     sys_exit(first)
 }
 
@@ -1658,6 +1744,28 @@ const TIMER_WOKE: usize = 0x59;
 /// answered anything but a record exits 256.
 #[cfg(target_os = "none")]
 const SIGNALFD_READ: usize = 0x5B;
+
+/// What the epoll exercise's pipe entry is registered under, and what its
+/// mark is.
+///
+/// Two data words, `0x11` for the pipe and `0x22` for the event: the child's
+/// assertion is that the event the wake produced is the pipe's, named by the
+/// word the parent chose, and a scan that answered the list instead of the
+/// readiness would hand it the event's word.
+#[cfg(target_os = "none")]
+const EPOLL_PIPE_DATA: u64 = 0x11;
+
+#[cfg(target_os = "none")]
+const EPOLL_IDLE_DATA: u64 = 0x22;
+
+/// The bytes the epoll exercise's parent writes into the pipe.
+#[cfg(target_os = "none")]
+const EPOLL_PIPE_MARK: u64 = 0x0000_4550_4950;
+
+/// What the epoll exercise's reader exits with: one ready descriptor named
+/// by its data word, then a deadline answered with zero.
+#[cfg(target_os = "none")]
+const EPOLL_WAITED: usize = 0x5C;
 
 /// What the signalfd exercise's send carries as its payload.
 ///

@@ -140,6 +140,9 @@ pub fn serve(call: arch::CallFrame, frame: &mut arch::Context) -> arch::CallOutc
     if let Some(outcome) = serve_timer(call, frame, number, caller) {
         return outcome;
     }
+    if let Some(outcome) = serve_epoll(call, frame, number, caller) {
+        return outcome;
+    }
 
     // Everything else is a call this boot does not serve.  `encode_error` is
     // the ABI's own encoding, so the program reads the same word it would from
@@ -149,6 +152,8 @@ pub fn serve(call: arch::CallFrame, frame: &mut arch::Context) -> arch::CallOutc
 
 // The families, each in a file of its own.  `serve` is the list; a family is
 // the branches, and the split is by what a call does rather than by length.
+#[cfg(target_os = "none")]
+mod epoll;
 #[cfg(target_os = "none")]
 mod futex;
 #[cfg(target_os = "none")]
@@ -164,6 +169,8 @@ mod signals;
 #[cfg(target_os = "none")]
 mod timer;
 
+#[cfg(target_os = "none")]
+use epoll::serve_epoll;
 #[cfg(target_os = "none")]
 use futex::serve as serve_futex;
 #[cfg(target_os = "none")]

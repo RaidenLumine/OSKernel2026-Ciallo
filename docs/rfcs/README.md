@@ -120,7 +120,8 @@ its status says which of the two happened.
 |-----|--------|---------|
 | [0001](0001-name-a-memory-region-two-processes-both-map.md) | Implemented | Name a memory region two processes both map |
 | [0002](0002-wake-the-waiters-a-futex-word-names.md) | Accepted | Wake the waiters a futex word names, not every blocked task |
-| [0003](0003-name-the-object-a-waiter-waits-on.md) | Proposed | Name the object a waiter waits on |
+| [0003](0003-name-the-object-a-waiter-waits-on.md) | Implemented | Name the object a waiter waits on |
+| [0004](0004-fan-a-wake-out-to-registered-waiters.md) | Implemented | Fan a wake out to the instances that registered |
 <!-- rfcs-table:end -->
 
 The table is generated from the documents between the two markers above.  Each

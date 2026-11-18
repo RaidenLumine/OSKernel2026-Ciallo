@@ -27,6 +27,7 @@
 #![no_std]
 
 pub mod boot;
+pub mod epoll;
 pub mod error;
 pub mod exception;
 pub mod fs;

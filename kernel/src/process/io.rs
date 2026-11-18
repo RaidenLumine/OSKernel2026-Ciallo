@@ -62,7 +62,11 @@ pub(crate) fn serve_io(
                     // because both kinds of waiter exist: a broadcast is
                     // correct where the waiter re-checks, a key where it
                     // cannot, and a pipe's reader can be either.
-                    let keyed = crate::scheduler::wake_object(pipe.key(), usize::MAX);
+                    // The one call: the keyed wake and the fan-out to the
+                    // instances registered on this pipe together, the fold
+                    // RFC 0004 states, because either half alone would leave
+                    // a reader or a waiter asleep through the write.
+                    let keyed = crate::epoll::notify(pipe.key());
                     arch::serial::write_str("protofire: a local write woke ");
                     arch::serial::write_u32(woken as u32);
                     arch::serial::write_str(" blocked and ");
@@ -145,7 +149,10 @@ pub(crate) fn serve_io(
                     // rather than in a broadcast re-check.  Both are kept: a
                     // pipe's reader can be either kind, and releasing only one
                     // would leave the other parked with the bytes in the ring.
-                    let keyed = crate::scheduler::wake_object(pipe.key(), usize::MAX);
+                    // The one call, for the reason the local write's gives:
+                    // the keyed wake and the fan-out together, or the half
+                    // forgotten is a reader or a waiter asleep.
+                    let keyed = crate::epoll::notify(pipe.key());
                     // Reported **whether or not a task was blocked**.  The
                     // count is the fact, and zero is a fact: the reader was
                     // already awake, or had not yet reached its wait, and the
@@ -375,7 +382,7 @@ pub(crate) fn serve_io(
             )));
         }
         let key = event.key();
-        let woken = crate::scheduler::wake_object(key, usize::MAX);
+        let woken = crate::epoll::notify(key);
         if woken > 0 {
             // SAFETY: the boot's own IPI path, installed before any program
             // ran.
@@ -1200,34 +1207,52 @@ pub(crate) fn serve_io(
         // The key has to be taken **before** the close, for the reason the
         // comment above gives about the end itself: afterwards the descriptor
         // is gone and nothing can tell one pipe from a file.
+        // The keys have to be taken **before** the close, for the reason the
+        // comment above gives about the end itself: afterwards the descriptor
+        // is gone and nothing can tell one pipe from a file, or an event from
+        // nothing.  Three kinds carry a key, and a close of any of them is
+        // the fact a parked waiter on its key is waiting to learn.
         let closing_end = crate::pipe::lookup_for(call.arguments[0], caller);
         let closes_a_write_end = closing_end
             .as_ref()
             .is_some_and(|end| end.kind() == crate::pipe::Kind::Write);
-        let closing_key = closing_end.as_ref().map(|end| end.pipe().key());
+        let closing_keys = [
+            closing_end.as_ref().map(|end| end.pipe().key()),
+            crate::syscall::table::event_at(call.arguments[0], caller).map(|event| event.key()),
+            crate::syscall::table::timer_at(call.arguments[0], caller).map(|timer| timer.key()),
+        ];
         let mut context = syscall::SyscallContext::new(number, [call.arguments[0], 0, 0, 0, 0, 0])
             .with_identity(security::mac::MAC_TYPE_SYSTEM)
             .with_caller(crate::scheduler::current_pid().unwrap_or(crate::programs::BOOT_PROCESS));
         let outcome = through_registry(&mut context, None, None, None);
-        if closes_a_write_end && matches!(outcome, CallOutcome::Return(0)) {
-            let woken = crate::scheduler::wake_blocked();
-            // The same fact through the second wake, for a reader parked on
-            // the pipe's key.  A reader that cannot re-check is released by
-            // this and by nothing else.
-            let keyed = closing_key
-                .map(|key| crate::scheduler::wake_object(key, usize::MAX))
-                .unwrap_or(0);
+        if matches!(outcome, CallOutcome::Return(0)) {
+            // The keyed wake is now the fan-out too: the instances registered
+            // on what closed wake once, re-scan, and the one whose descriptor
+            // answers `POLL_ERR` drops its entry itself, which is the wake
+            // that means **gone**.  The write end keeps its broadcast, for
+            // the reader whose re-check is the EOF fact.
+            let woken = if closes_a_write_end {
+                crate::scheduler::wake_blocked()
+            } else {
+                0
+            };
+            let mut keyed = 0;
+            for key in closing_keys.into_iter().flatten() {
+                keyed += crate::epoll::notify(key);
+            }
             // Reported whether or not anyone was blocked, for the reason the
             // write's wake is: the count is the fact, and a zero means the
             // reader was already awake.  A line printed only on the non-zero
             // case would depend on an interleaving rather than on the close
             // having happened.
-            arch::serial::write_str("protofire: a close woke ");
-            arch::serial::write_u32(woken as u32);
-            arch::serial::write_str(" blocked and ");
-            arch::serial::write_u32(keyed as u32);
-            arch::serial::write_str(" keyed task(s)\n");
-            if woken > 0 {
+            if closes_a_write_end {
+                arch::serial::write_str("protofire: a close woke ");
+                arch::serial::write_u32(woken as u32);
+                arch::serial::write_str(" blocked and ");
+                arch::serial::write_u32(keyed as u32);
+                arch::serial::write_str(" keyed task(s)\n");
+            }
+            if woken + keyed > 0 {
                 // The task that woke may be held by another CPU parked in a
                 // wait, and only the IPI ends that wait.
                 // SAFETY: the boot's own IPI path, installed before any

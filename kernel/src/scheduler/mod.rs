@@ -1452,6 +1452,60 @@ pub fn set_signal_mask(_mask: u32) -> u32 {
     0
 }
 
+/// Take the running task's wait deadline, answering what was stored.
+///
+/// The deadline of the blocking wait in flight, and the re-entry's way to
+/// find it: a wait that answers "zero, the wait ran out" parks the
+/// rewinding way, and the wake re-enters the call, which would recompute a
+/// relative timeout into a new wait.  The first entry stores; this is the
+/// re-entry's take, and the answer is `None` for a first entry and for a
+/// wait that carries no deadline.
+#[cfg(target_os = "none")]
+pub fn take_wait_deadline() -> Option<u64> {
+    let cpu = this_cpu();
+    with_scheduler(|scheduler| {
+        scheduler
+            .as_mut()
+            .and_then(|s| s.take_wait_deadline_current(cpu))
+    })
+}
+
+/// A host has no waits in flight.
+#[cfg(not(target_os = "none"))]
+pub fn take_wait_deadline() -> Option<u64> {
+    None
+}
+
+/// Store the running task's wait deadline, the first entry's conversion.
+#[cfg(target_os = "none")]
+pub fn store_wait_deadline(until: u64) {
+    let cpu = this_cpu();
+    with_scheduler(|scheduler| {
+        if let Some(s) = scheduler.as_mut() {
+            s.store_wait_deadline_current(cpu, until);
+        }
+    })
+}
+
+/// A host stores nothing.
+#[cfg(not(target_os = "none"))]
+pub fn store_wait_deadline(_until: u64) {}
+
+/// Clear the running task's wait deadline, the answering path's take.
+#[cfg(target_os = "none")]
+pub fn clear_wait_deadline() {
+    let cpu = this_cpu();
+    with_scheduler(|scheduler| {
+        if let Some(s) = scheduler.as_mut() {
+            s.clear_wait_deadline_current(cpu);
+        }
+    })
+}
+
+/// A host clears nothing.
+#[cfg(not(target_os = "none"))]
+pub fn clear_wait_deadline() {}
+
 /// Run the calling process's ring under `mask` and answer an unblocked
 /// signal with the previous mask put back.
 #[cfg(target_os = "none")]

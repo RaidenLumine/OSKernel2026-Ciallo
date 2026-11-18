@@ -109,7 +109,10 @@ fn set_time(call: arch::CallFrame, caller: Option<u32>) -> CallOutcome {
             None => return CallOutcome::Return(encode_error(Error::NotImplemented)),
         }
     };
-    let woken = crate::scheduler::wake_object(timer.key(), usize::MAX);
+    // The one call: the keyed wake and the fan-out together, so an instance
+    // registered on this timer also re-scans, and a reader parked on the old
+    // deadline and a waiter on the instance's key both get the news.
+    let woken = crate::epoll::notify(timer.key());
     if woken > 0 {
         // SAFETY: the boot's inter-processor interrupt path, installed
         // before any program ran.  A reader parked on another CPU is

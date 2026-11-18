@@ -58,23 +58,44 @@ impl Scheduler {
     /// work left.
     pub fn wake_expired(&mut self, now: u64) -> usize {
         let mut woken = 0;
-        for task in &mut self.tasks {
+        for index in 0..self.tasks.len() {
             // One walk for both states.  A `Waiting` task with no deadline is
             // not expired by anything the clock says, and a `Waiting` one with
             // a deadline is the same comparison a `Sleeping` one gets: the
             // timer does not care which kind of wait it ended, and giving it a
             // second walk or a second state would be the same answer written
             // twice.
-            let deadline = match task.state {
+            let deadline = match self.tasks[index].state {
                 State::Sleeping { until } => Some(until),
                 State::Waiting { deadline, .. } => deadline,
                 _ => None,
             };
-            if let Some(until) = deadline
-                && now >= until
-            {
-                task.state = State::Runnable;
-                woken += 1;
+            let Some(until) = deadline else {
+                continue;
+            };
+            if now < until {
+                continue;
+            }
+            // The expiry is the object's state change too, when the wait was
+            // parked on one: a timer's deadline passing is the fact an
+            // instance registered on it is waiting to learn, so the fan-out
+            // runs from here.  The instances are taken **without** waking
+            // them through `fire`, because this pass holds the scheduler's
+            // lock and `fire`'s wake would take it again; the wake is
+            // `wake_key` on the scheduler this pass already holds.
+            let object = match self.tasks[index].state {
+                State::Waiting {
+                    key: WaitKeyKind::Object(object),
+                    ..
+                } => Some(object),
+                _ => None,
+            };
+            self.tasks[index].state = State::Runnable;
+            woken += 1;
+            if let Some(object) = object {
+                for instance in crate::epoll::registered(object) {
+                    self.wake_key(WaitKeyKind::Object(instance), usize::MAX);
+                }
             }
         }
         woken
@@ -351,6 +372,35 @@ impl Scheduler {
             task.signal_mask = mask;
         }
         previous
+    }
+
+    /// Take the running task's wait deadline, answering what was stored.
+    ///
+    /// The re-entry's half of the wait-deadline slot: the call that parked
+    /// stored its conversion, and this is it coming back.  Taking clears,
+    /// because a deadline answered once is a deadline answered.
+    pub fn take_wait_deadline_current(&mut self, cpu: usize) -> Option<u64> {
+        let index = self.running.get(cpu).copied().flatten()?;
+        let task = self.tasks.get_mut(index)?;
+        task.wait_until.take()
+    }
+
+    /// Store the running task's wait deadline, the first entry's conversion.
+    pub fn store_wait_deadline_current(&mut self, cpu: usize, until: u64) {
+        if let Some(index) = self.running.get(cpu).copied().flatten()
+            && let Some(task) = self.tasks.get_mut(index)
+        {
+            task.wait_until = Some(until);
+        }
+    }
+
+    /// Clear the running task's wait deadline, the answering path's take.
+    pub fn clear_wait_deadline_current(&mut self, cpu: usize) {
+        if let Some(index) = self.running.get(cpu).copied().flatten()
+            && let Some(task) = self.tasks.get_mut(index)
+        {
+            task.wait_until = None;
+        }
     }
 
     /// Run the calling task's ring under `mask`, and answer an unblocked

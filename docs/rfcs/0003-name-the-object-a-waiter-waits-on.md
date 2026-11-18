@@ -1,6 +1,6 @@
 # RFC 0003: Name the object a waiter waits on
 
-- **Status:** Proposed
+- **Status:** Implemented
 - **Author(s):** Raiden Lumine <2557597107@qq.com>
 - **Date:** 2026-11-18
 - **Supersedes:** none

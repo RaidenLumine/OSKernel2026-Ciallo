@@ -125,9 +125,8 @@ ring-3 programs: one that sleeps and maps memory, one blocked on a pipe, and one
 writing to it.  The sleeping one is `/bin/init`, which then does the rest of the
 boot's demonstration itself, it forks, spawns `/bin/shell` twice, exchanges
 signals with each child, and reads the clock and two ABI records, so the boot's
-`every program exited` counts **fifteen** exits from the three tasks it
-started: each fork adds a child, and the last one is the signalfd
-exercise's.
+`every program exited` counts **sixteen** exits from the three tasks it
+started: each fork adds a child, and the last one is the epoll exercise's.
 The four parts below are the same on all three machines, so they are stated
 once.  A machine's own section carries only what differs.
 
@@ -499,6 +498,39 @@ rejects.  Required on all four machines:
 
 ```
 protofire: signalfd answered one signal by descriptor
+```
+
+**Readiness by registration.**  `EpollCreate`, `EpollCtl` and `EpollWait`
+are one instance and one table.  The instance is a descriptor object with
+its own key, and its interest list is the descriptors it was told to ask
+about, each with the events it asks for and one word of the caller's own.
+The table, `kernel/src/epoll.rs`, is keyed by object key and answers which
+instances care about one object; every wake site is now the keyed wake and
+the fan-out in one call, `notify`, because a site that called one half
+would leave a reader or a waiter asleep through the state change it was
+waiting for.  `epoll_wait` parks the rewinding way on the instance's key,
+and the retried call is the scan that answers what is ready, level
+triggered, `EPOLLET` refused by flag.  The scan runs inside the park's
+recheck, which holds the scheduler's lock while it asks the tables' -- the
+order the futex already keeps -- and it asks through `readiness_of`,
+without the ownership walk, because the walk takes the scheduler's lock
+itself and a lock it holds taken again is a boot frozen at its first
+parked wait, measured.  An entry whose descriptor answers `POLL_ERR` is
+dropped by the wait that sees it, and its registration goes with it.  A
+timeout is the one wait whose answer the rewind cannot carry: a relative
+timeout recomputed by the re-entry is a new wait, so the first entry
+stores its conversion in the task's wait slot and the re-entry takes it
+and answers zero.  Measured, without the slot: park, wake and park
+cycled for the whole of the machine's patience, each park one fresh
+deadline long.  The boot registers a pipe and an idle event on one
+instance, forks a reader, and writes the pipe: one event, the pipe's own
+data word, and not the event's, then the entry is taken out and a
+thousand-millisecond wait answers zero.  Required on all four machines:
+
+```
+protofire: epoll wait answered 1 descriptor(s)
+protofire: epoll wait answered nothing on its deadline
+protofire: epoll woke one reader through its registration
 ```
 
 **Faults.**  A fault reaches the kernel with its direction and with the
@@ -2788,7 +2820,7 @@ protofire: process 1 spawned /bin/shell as pid 5
 protofire: process 5 sent signal 10 to process 1
 protofire: a signal wait answered signal 10 from process 5
 protofire: a suspend answered signal 10 from process 6, mask put back
-protofire: every program exited, 15 exit(s), 3392 tick(s), 75 switch(es), 2 signal delivery(ies)
+protofire: every program exited, 16 exit(s), 3867 tick(s), 73 switch(es), 2 signal delivery(ies)
 ```
 
 The spawn shares one image construction with `exec`, read, parse, map,

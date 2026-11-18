@@ -44,6 +44,16 @@ pub struct Interest {
     pub events: u32,
     /// One word the caller chose, and the kernel never reads.
     pub data: u64,
+    /// The key of the object the descriptor names, taken at `epoll_ctl`.
+    ///
+    /// The registration is keyed by the object, and the scan is the one
+    /// moment that learns the object is gone: a descriptor answering
+    /// `POLL_ERR` has its entry dropped here and its registration taken
+    /// back through this key, because a descriptor number a later open
+    /// reuses is a stranger and must not inherit it.  `None` is a
+    /// descriptor whose readiness never changes, which is registered under
+    /// no key because there is nothing to fan out to.
+    pub object: Option<WaitKey>,
 }
 
 /// An epoll instance: an interest list and the key its waits park on.
@@ -98,12 +108,15 @@ impl Epoll {
         true
     }
 
-    /// Take one interest out, answering whether it was there.
-    pub fn remove(&self, descriptor: usize) -> bool {
+    /// Take one interest out, answering the entry that went.
+    ///
+    /// The whole entry, and not a `bool`, because the caller that removes
+    /// it owes the registration table the same removal, and the object key
+    /// the registration is filed under travels with the entry.
+    pub fn remove(&self, descriptor: usize) -> Option<Interest> {
         let mut list = self.interest.lock();
-        let before = list.len();
-        list.retain(|held| held.descriptor != descriptor);
-        list.len() != before
+        let position = list.iter().position(|held| held.descriptor == descriptor)?;
+        Some(list.remove(position))
     }
 
     /// A copy of the interest list, for a scan that must not hold this lock.
@@ -202,16 +215,26 @@ pub fn unregister_instance(instance: WaitKey) {
 /// parked on another CPU is woken in the table but that CPU has to be told
 /// to look.
 pub fn fire(object: WaitKey) -> usize {
-    let instances = REGISTRATIONS
-        .lock()
-        .iter()
-        .find(|(held, _)| *held == object)
-        .map(|(_, instances)| instances.clone())
-        .unwrap_or_default();
+    let instances = registered(object);
     for instance in instances.iter() {
         crate::scheduler::wake_object(*instance, usize::MAX);
     }
     instances.len()
+}
+
+/// Which instances are registered on `object`, without waking any.
+///
+/// The lookup [`fire`] is built on, named for the one caller that must not
+/// use `fire`: the expiry pass runs with the scheduler's lock already held,
+/// and `fire`'s wake would take that lock again.  It takes the instance
+/// list and wakes them itself, on the scheduler it already holds.
+pub fn registered(object: WaitKey) -> Vec<WaitKey> {
+    REGISTRATIONS
+        .lock()
+        .iter()
+        .find(|(held, _)| *held == object)
+        .map(|(_, instances)| instances.clone())
+        .unwrap_or_default()
 }
 
 /// Wake what parks on `object`, and fan the wake out to its instances.
@@ -315,11 +338,13 @@ mod tests {
             descriptor: 3,
             events: 1,
             data: 0x41,
+            object: None,
         };
         let second = Interest {
             descriptor: 4,
             events: 4,
             data: 0x42,
+            object: None,
         };
         assert!(instance.add(first), "the first add lands");
         assert!(!instance.add(first), "a second add for one fd is a refusal");
@@ -334,6 +359,7 @@ mod tests {
             descriptor: 3,
             events: 4,
             data: 0x43,
+            object: None,
         };
         assert!(instance.modify(changed));
         assert!(instance.modify(first), "a modify names the descriptor");
@@ -347,8 +373,11 @@ mod tests {
             "a modify of a descriptor the list does not hold refuses"
         );
 
-        assert!(instance.remove(3));
-        assert!(!instance.remove(3), "a second remove finds nothing");
+        assert!(instance.remove(3).is_some());
+        assert!(
+            instance.remove(3).is_none(),
+            "a second remove finds nothing"
+        );
         assert_eq!(instance.interest(), vec![second]);
     }
 
