@@ -177,6 +177,8 @@ The hook checks, in order:
    chars`.
 10. `Signed-off-by:` appears somewhere in the message, otherwise `missing
     Signed-off-by trailer`.
+11. The recognised trailers appear in the order §6 states, otherwise `trailers
+    must be Signed-off-by, then Co-authored-by, then Assisted-by`.
 
 ### The traps
 
@@ -226,10 +228,14 @@ important to get right, because nothing will remind you:
   trailer policy and the fixed roles, people sign and co-author, tools assist.
 - **Whether `Assisted-by:` is present** when a tool was involved, or whether its
   `AGENT:MODEL [TOOLS]` shape is right.
-- **Trailer order.** `Signed-off-by:` comes first, then `Co-authored-by:` and
-  `Assisted-by:`, the order the example in §6 uses, the order the trailer
-  table in [`CONTRIBUTING.md`](../../CONTRIBUTING.md)
-  lists, and the order every AI-assisted commit in this history carries.
+- **Trailer order is checked, but only within the trailer block.** Step 11
+  compares the recognised keys and nothing else: `Signed-off-by:` before
+  `Co-authored-by:` before `Assisted-by:`, which is the order the example in §6
+  uses and the order the trailer table in
+  [`CONTRIBUTING.md`](../../CONTRIBUTING.md) lists.  A body that mentions the
+  words in prose is not a trailer and is not compared.  The check exists
+  because the order is a claim about who takes responsibility: a message that
+  puts a tool above the person who signed reads as though the tool did.
 
 Attribution trailers are exempt from the 72-character body wrap. Keep each on a
 single line.
