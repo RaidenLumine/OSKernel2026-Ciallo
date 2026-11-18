@@ -41,9 +41,9 @@
 #
 # An entry is added in the same commit as the contribution that needs it.
 #
-# This history carries one address, so there is nothing to normalize yet.  What
-# is here is that address in its canonical form — the same line `AUTHORS`
-# carries — so the file has a real entry to be checked against rather than a
-# shape to be trusted.
+# Each line here is the canonical form of one contributor, the same line
+# `AUTHORS` carries, so the history agrees with the record rather than a shape
+# being trusted.  An entry is added in the commit that first carries the name.
 
 Raiden Lumine <2557597107@qq.com>
+comyugetsu <475567850@qq.com>
