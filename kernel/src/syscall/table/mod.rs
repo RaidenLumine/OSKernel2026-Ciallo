@@ -447,6 +447,13 @@ impl SyscallTable {
         };
         match self.owner_of(descriptor) {
             Some(owner) if owner == caller => Ok(()),
+            // A **child** may name a descriptor its ancestor opened, by the
+            // number the ancestor held.  `fork` copies the descriptor so the
+            // reference counts are right, and copies it into a free slot, so
+            // the copy is not at the number the parent had: without this the
+            // child would hold a descriptor it could not name, which is what a
+            // boot measured before this was added.
+            Some(owner) if crate::scheduler::is_ancestor_of(owner, caller) => Ok(()),
             _ => Err(Error::InvalidArgument),
         }
     }
@@ -1826,7 +1833,8 @@ pub fn event_at(descriptor: usize, caller: Option<u32>) -> Option<Arc<crate::eve
     let table = REGISTRY.lock();
     let table = table.as_ref()?;
     let _ = caller;
-    match table.descriptors.get(descriptor)?.as_ref()? {
+    let slot = table.descriptors.get(descriptor)?.as_ref()?;
+    match slot {
         Descriptor::Event { event, .. } => Some(Arc::clone(event)),
         _ => None,
     }

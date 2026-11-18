@@ -1293,3 +1293,47 @@ fn a_broadcast_does_not_reach_a_waiter_on_an_object_key() {
         "a different object is a different key"
     );
 }
+
+/// A parent is an ancestor of what it started, and not of a sibling.
+///
+/// The descriptor table asks this so a child can name what it inherited under
+/// the number its parent held.  A rule that answered "yes" for a stranger would
+/// let one process read another's descriptor, so the negative case is the one
+/// that matters.
+#[test]
+fn ancestry_follows_forks_and_nothing_else() {
+    let mut scheduler = Scheduler::new();
+    // A task's parent is set when it is admitted; `without_space` takes the
+    // parent it was given, so the chain is built by naming it.
+    scheduler.add(Task::without_space("root"));
+    let root = scheduler.tasks[0].pid();
+
+    let mut child = Task::without_space("child");
+    child.parent = root;
+    child.pid = 100;
+    scheduler.add(child);
+
+    let mut grandchild = Task::without_space("grandchild");
+    grandchild.parent = 100;
+    grandchild.pid = 101;
+    scheduler.add(grandchild);
+
+    let mut stranger = Task::without_space("stranger");
+    stranger.parent = root;
+    stranger.pid = 200;
+    scheduler.add(stranger);
+
+    assert!(scheduler.is_ancestor_of(root, 100), "a child");
+    assert!(scheduler.is_ancestor_of(root, 101), "through the child");
+    assert!(scheduler.is_ancestor_of(100, 101), "the nearer one");
+    assert!(
+        !scheduler.is_ancestor_of(100, 200),
+        "a sibling is not a child"
+    );
+    assert!(!scheduler.is_ancestor_of(101, root), "not the other way");
+    assert!(
+        !scheduler.is_ancestor_of(root, root),
+        "a task is not its own ancestor"
+    );
+    assert!(!scheduler.is_ancestor_of(999, 100), "a pid nothing has");
+}

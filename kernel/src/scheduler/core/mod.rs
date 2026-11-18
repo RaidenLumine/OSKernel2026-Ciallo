@@ -461,6 +461,42 @@ impl Scheduler {
         })
     }
 
+    /// Whether `ancestor` started `descendant`, directly or through more
+    /// forks.
+    ///
+    /// Used by the descriptor table, and the rule it serves is `fork`'s: a
+    /// child inherits its parent's descriptors, so a descriptor the parent
+    /// opened is one the child may name **by the number the parent was
+    /// given**.  The child also gets its own copy under a free number, which
+    /// is what keeps the reference counts right; this is what lets it name the
+    /// original, and a child that could not would be a child holding a
+    /// descriptor it cannot use.
+    ///
+    /// A process is not its own ancestor: a task cannot use another task's
+    /// descriptor by being itself.
+    pub fn is_ancestor_of(&self, ancestor: u32, descendant: u32) -> bool {
+        if ancestor == descendant {
+            return false;
+        }
+        let mut current = descendant;
+        // Bounded by the number of tasks: a cycle would be a parent chain that
+        // loops, which the scheduler never builds, and a bound keeps a corrupt
+        // one from spinning here.
+        for _ in 0..=self.tasks.len() {
+            let Some(task) = self.tasks.iter().find(|task| task.pid == current) else {
+                return false;
+            };
+            if task.parent == ancestor {
+                return true;
+            }
+            if task.parent == current || task.parent == 0 {
+                return false;
+            }
+            current = task.parent;
+        }
+        false
+    }
+
     /// Whether a CPU other than `cpu` is running `task`.
     pub(super) fn is_running_elsewhere(&self, cpu: usize, task: usize) -> bool {
         self.running

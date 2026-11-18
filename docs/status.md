@@ -389,12 +389,34 @@ What is measured, and what is not:
 - a child reading the same word sees a value the parent did not write, which is
   where the investigation stopped.
 
-The two facts together say the defect is not in sharing a region and not in the
-write.  The reading that fits both is that the child's copy of the local
-variable holding the mapping's address is not the parent's, and finding out
-which one it is needs `fork_from`, which `AGENTS.md` lists as a path to ask
-about before touching.  So it is written down rather than worked around: a
-program that inherits a descriptor cannot name it by the number it had.
+The two facts together said the defect was not in sharing a region and not in
+the write.  It is not: it is in the **table**, and the fix is in
+`check_owner`.  `fork` copies each descriptor into a free slot, so the copy is
+not at the number the parent held; a child that names the descriptor by that
+number was refused by a rule that only accepted the owner.  It now accepts an
+**ancestor**: a child may use what its parent opened, which is what inheriting
+means, and a sibling still may not.
+
+Three more defects were found on the way, each by a boot that failed rather
+than by reading:
+
+- **The event's `Write` was reached by the file path first.**
+  `kernel/src/process/io.rs` tested `Write` with a non-zero length before the
+  event branch, so a program writing its counter was answered by the registry's
+  file write, which answered `2` for a descriptor it did not know.  The event
+  branch is now first, and the line `event write added ..., key ..., woke N`
+  is what says it ran;
+- **`wait_on_object_unless` inverted its condition.**  It passed `1` as the
+  expected answer where `wait_on_unless` parks when the answer **equals** it, so
+  a reader with an empty event declined to park instead of parking, and the
+  writer that followed released nobody: `woke 0 keyed task(s)`.
+- **`is_ancestor_of` called a task its own ancestor**, because a task whose pid
+  is zero and whose parent is zero satisfied the first comparison.  The
+  equality is now refused before the walk.
+
+The reader still does not park for the right reason on the boot that exercises
+it, so `EventFd` remains **served and not verified**: the write runs and says
+so, and the read path that should park is the part still wrong.
 
 The boot proves the keyed wake with three processes over two words: both wait,
 one wake releases exactly one waiter on its own key, and the other key's waiter

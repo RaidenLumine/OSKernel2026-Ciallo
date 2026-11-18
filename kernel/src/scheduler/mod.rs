@@ -888,7 +888,13 @@ pub fn wait_on_object_unless(
     let cpu = this_cpu();
     with_scheduler(|scheduler| {
         scheduler.as_mut().and_then(|s| {
-            s.wait_on_unless(cpu, WaitKeyKind::Object(key), 1, deadline, frame, || {
+            // `wait_on_unless` parks when the answer **equals** the expected
+            // one, so the expected answer here is `0`: the task parks when the
+            // object has nothing, and declines when it has something.  Passing
+            // `1` was the first version and it inverted the wait, measured: a
+            // read that should have parked returned at once and the writer it
+            // was waiting for released nobody.
+            s.wait_on_unless(cpu, WaitKeyKind::Object(key), 0, deadline, frame, || {
                 u32::from(settled())
             })
         })
@@ -1404,6 +1410,19 @@ pub fn signal_return(_frame: &mut arch::Context, _resume: usize) -> bool {
 }
 
 /// The process id of the running task, if a scheduler is installed.
+/// Whether `ancestor` started `descendant`, directly or through more forks.
+///
+/// The descriptor table asks this so a child can name what it inherited by the
+/// number its parent held.
+pub fn is_ancestor_of(ancestor: u32, descendant: u32) -> bool {
+    with_scheduler(|scheduler| {
+        scheduler
+            .as_ref()
+            .is_some_and(|s| s.is_ancestor_of(ancestor, descendant))
+    })
+}
+
+/// The boot's own pid, for the scheduler calls that run before any program.
 pub fn current_pid() -> Option<u32> {
     let cpu = this_cpu();
     with_scheduler(|scheduler| scheduler.as_ref()?.current_pid(cpu))

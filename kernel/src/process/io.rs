@@ -333,6 +333,64 @@ pub(crate) fn serve_io(
             Some(destination),
         ));
     }
+    if number == SyscallNumber::Write as usize
+        && crate::syscall::table::event_at(call.arguments[0], caller).is_some()
+    {
+        // `Write(descriptor, buffer, length)`: eight little-endian bytes added
+        // to the counter.
+        //
+        // The wake is the whole point: a reader parked on this event's key is
+        // released by name.  It fires **after** the addition, so a reader that
+        // takes the lock in between sees the value rather than a wake for
+        // something it cannot see.
+        let descriptor = call.arguments[0];
+        let buffer = call.arguments[1];
+        let length = call.arguments[2];
+        if length != 8 {
+            // A write of anything but one `u64` is a caller whose shape does
+            // not fit the object, and accepting a shorter one would have to
+            // decide what the missing bytes mean.
+            return Some(CallOutcome::Return(abi::syscall::encode_error(
+                abi::Error::InvalidArgument,
+            )));
+        }
+        if !crate::address_space::user_range(buffer, 8, false) {
+            return Some(CallOutcome::Return(abi::syscall::encode_error(
+                abi::Error::InvalidArgument,
+            )));
+        }
+        let Some(event) = crate::syscall::table::event_at(descriptor, caller) else {
+            return Some(CallOutcome::Return(abi::syscall::encode_error(
+                abi::Error::InvalidArgument,
+            )));
+        };
+        // SAFETY: eight readable bytes were admitted above.
+        let amount = u64::from_le(unsafe { core::ptr::read_volatile(buffer as *const u64) });
+        if event.add(amount).is_none() {
+            // The counter would pass its maximum, and a wrapped counter is a
+            // value the reader was waiting for arriving again from a direction
+            // nobody expected.
+            return Some(CallOutcome::Return(abi::syscall::encode_error(
+                abi::Error::InvalidArgument,
+            )));
+        }
+        let key = event.key();
+        let woken = crate::scheduler::wake_object(key, usize::MAX);
+        if woken > 0 {
+            // SAFETY: the boot's own IPI path, installed before any program
+            // ran.
+            unsafe { arch::send_ipi_to_others() };
+        }
+        arch::serial::write_str("protofire: event write added ");
+        arch::serial::write_u32(amount as u32);
+        arch::serial::write_str(", key ");
+        arch::serial::write_hex(key.value());
+        arch::serial::write_str(", woke ");
+        arch::serial::write_u32(woken as u32);
+        arch::serial::write_str(" keyed task(s)\n");
+        return Some(CallOutcome::Return(8));
+    }
+
     if number == SyscallNumber::Write as usize && call.arguments[2] != 0 {
         // `Write(descriptor, buffer, length)` to a file, through the registry.
         //
@@ -508,64 +566,6 @@ pub(crate) fn serve_io(
         }
         return Some(outcome);
     }
-    if number == SyscallNumber::Write as usize
-        && crate::syscall::table::event_at(call.arguments[0], caller).is_some()
-    {
-        // `Write(descriptor, buffer, length)`: eight little-endian bytes added
-        // to the counter.
-        //
-        // The wake is the whole point: a reader parked on this event's key is
-        // released by name.  It fires **after** the addition, so a reader that
-        // takes the lock in between sees the value rather than a wake for
-        // something it cannot see.
-        let descriptor = call.arguments[0];
-        let buffer = call.arguments[1];
-        let length = call.arguments[2];
-        if length != 8 {
-            // A write of anything but one `u64` is a caller whose shape does
-            // not fit the object, and accepting a shorter one would have to
-            // decide what the missing bytes mean.
-            return Some(CallOutcome::Return(abi::syscall::encode_error(
-                abi::Error::InvalidArgument,
-            )));
-        }
-        if !crate::address_space::user_range(buffer, 8, false) {
-            return Some(CallOutcome::Return(abi::syscall::encode_error(
-                abi::Error::InvalidArgument,
-            )));
-        }
-        let Some(event) = crate::syscall::table::event_at(descriptor, caller) else {
-            return Some(CallOutcome::Return(abi::syscall::encode_error(
-                abi::Error::InvalidArgument,
-            )));
-        };
-        // SAFETY: eight readable bytes were admitted above.
-        let amount = u64::from_le(unsafe { core::ptr::read_volatile(buffer as *const u64) });
-        if event.add(amount).is_none() {
-            // The counter would pass its maximum, and a wrapped counter is a
-            // value the reader was waiting for arriving again from a direction
-            // nobody expected.
-            return Some(CallOutcome::Return(abi::syscall::encode_error(
-                abi::Error::InvalidArgument,
-            )));
-        }
-        let key = event.key();
-        let woken = crate::scheduler::wake_object(key, usize::MAX);
-        if woken > 0 {
-            // SAFETY: the boot's own IPI path, installed before any program
-            // ran.
-            unsafe { arch::send_ipi_to_others() };
-        }
-        arch::serial::write_str("protofire: event write added ");
-        arch::serial::write_u32(amount as u32);
-        arch::serial::write_str(", key ");
-        arch::serial::write_hex(key.value());
-        arch::serial::write_str(", woke ");
-        arch::serial::write_u32(woken as u32);
-        arch::serial::write_str(" keyed task(s)\n");
-        return Some(CallOutcome::Return(8));
-    }
-
     if number == SyscallNumber::Write as usize {
         // The no-length case: a `Write` whose third argument is zero names no
         // bytes, so it is not a write, and it is the announcement.
