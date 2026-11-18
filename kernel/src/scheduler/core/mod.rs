@@ -461,6 +461,17 @@ impl Scheduler {
         })
     }
 
+    /// Whether `pid` holds a pending signal the mask names.
+    ///
+    /// The walk is the ring's own: a delivery to a handler is not here, and
+    /// it should not be, because a signal a handler owns is not one a
+    /// descriptor's reader takes.
+    pub fn pending_signal_in(&self, pid: u32, mask: u32) -> bool {
+        self.tasks
+            .iter()
+            .any(|task| task.pid == pid && task.pending_signal_in(mask))
+    }
+
     /// Whether `ancestor` started `descendant`, directly or through more
     /// forks.
     ///

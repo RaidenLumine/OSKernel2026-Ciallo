@@ -302,6 +302,35 @@ impl Scheduler {
         answer
     }
 
+    /// Take this task's oldest pending signal the mask names, or park it
+    /// until one arrives.
+    ///
+    /// [`Self::wait_signal_current`]'s shape with the reader's own selection
+    /// in place of the task's mask, for the reason `take_signal_in` gives.
+    /// The park is `block`'s, so the wake that ends it is a send's broadcast,
+    /// and a signal outside the mask that woke the task is a retry that finds
+    /// nothing and parks again: the wake says *something arrived*, the mask
+    /// says whether this reader takes it.
+    pub fn wait_signal_in_current(
+        &mut self,
+        cpu: usize,
+        frame: &Context,
+        mask: u32,
+    ) -> Option<(usize, u32, usize)> {
+        let answer = self
+            .running
+            .get(cpu)
+            .copied()
+            .flatten()
+            .and_then(|index| self.tasks.get_mut(index))
+            .and_then(|task| task.take_signal_in(mask))
+            .map(|pending| (pending.signal, pending.sender_pid, pending.payload));
+        if answer.is_none() {
+            self.block(cpu, frame);
+        }
+        answer
+    }
+
     /// Set the running task's signal mask, answering what it was.
     ///
     /// A mask bit is a signal's number: bit 10 blocks `SIGUSR1`.  The

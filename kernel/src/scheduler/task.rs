@@ -369,6 +369,29 @@ impl Task {
         taken.and_then(|slot| slot.take())
     }
 
+    /// Whether a pending signal the mask names is queued.
+    pub(crate) fn pending_signal_in(&self, mask: u32) -> bool {
+        self.signals
+            .iter()
+            .any(|slot| matches!(slot, Some(pending) if mask & (1 << pending.signal) != 0))
+    }
+
+    /// Take the oldest pending signal the mask names.
+    ///
+    /// The mask is the reader's own selection, a signalfd's, and not the
+    /// task's: the point of taking a signal through a descriptor is that the
+    /// program held it back from delivery and reads it by fd instead, so the
+    /// task's own mask does not filter here.  A signal outside the mask stays
+    /// queued, the same "not yet" a masked wait leaves, and the day a
+    /// descriptor naming it reads, the ring answers.
+    pub(crate) fn take_signal_in(&mut self, mask: u32) -> Option<PendingSignal> {
+        let taken = self.signals.iter_mut().find(|slot| match slot {
+            Some(pending) => mask & (1 << pending.signal) != 0,
+            None => false,
+        });
+        taken.and_then(|slot| slot.take())
+    }
+
     /// Queue a signal another process sent, or refuse when the ring is full.
     pub(crate) fn queue_signal(
         &mut self,

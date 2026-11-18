@@ -1393,6 +1393,48 @@ pub fn wait_signal(_frame: &arch::Context) -> Option<(usize, u32, usize)> {
     None
 }
 
+/// Take the running process's oldest pending signal the mask names, or park
+/// it until one arrives.
+///
+/// [`wait_signal`] with the reader's own selection in place of the task's
+/// mask: a signalfd's reader names the signals it takes, and the task's own
+/// mask does not filter for it, because holding a signal back from delivery
+/// is why the program reads it through a descriptor at all.
+///
+/// The record is `(signal, sender_pid, payload)`; `None` is a parked task,
+/// whose wake resumes the call for a retry.
+#[cfg(target_os = "none")]
+pub fn wait_signal_in(frame: &arch::Context, mask: u32) -> Option<(usize, u32, usize)> {
+    let cpu = this_cpu();
+    with_scheduler(|scheduler| scheduler.as_mut()?.wait_signal_in_current(cpu, frame, mask))
+}
+
+/// A host has no signals to wait for.
+#[cfg(not(target_os = "none"))]
+pub fn wait_signal_in(_frame: &arch::Context, _mask: u32) -> Option<(usize, u32, usize)> {
+    None
+}
+
+/// Whether `pid` holds a pending signal the mask names.
+///
+/// The question a poll of a signalfd asks, and the one `readiness_at` needs:
+/// reporting a signalfd ready with nothing matching queued would make a
+/// caller loop on a read that parks.
+#[cfg(target_os = "none")]
+pub fn pending_signal_in(pid: u32, mask: u32) -> bool {
+    with_scheduler(|scheduler| {
+        scheduler
+            .as_ref()
+            .is_some_and(|s| s.pending_signal_in(pid, mask))
+    })
+}
+
+/// A host has no signals pending.
+#[cfg(not(target_os = "none"))]
+pub fn pending_signal_in(_pid: u32, _mask: u32) -> bool {
+    false
+}
+
 /// Set the running process's signal mask, answering what it was.
 #[cfg(target_os = "none")]
 pub fn set_signal_mask(mask: u32) -> u32 {

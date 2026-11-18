@@ -670,6 +670,53 @@ fn a_masked_signal_stays_queued_and_a_clear_bit_answers_it() {
     );
 }
 
+/// A signalfd's take takes what the reader's own mask names and leaves the
+/// rest, whatever the task's mask holds.
+///
+/// The distinction is the whole point of reading signals through a
+/// descriptor: the program blocked a signal from delivery and takes it by fd
+/// instead, so the take must not inherit the task's mask.  The negative
+/// control is the design's assertion: a signal outside the fd's mask is
+/// untouched by a take that named everything else, the poll's question still
+/// sees it, and a take naming only that signal reads what delivery may not.
+#[test]
+fn a_masked_take_takes_what_the_mask_names_and_leaves_the_rest() {
+    let mut scheduler = Scheduler::new();
+    scheduler.add(Task::without_space("target"));
+    scheduler.tasks[0].identify(1, 7);
+    assert_eq!(scheduler.claim(0), Claim::Took(0));
+
+    scheduler
+        .send_signal_to(7, 1, 12, 0xbeef)
+        .expect("the send succeeds whatever any mask says");
+    scheduler
+        .send_signal_to(7, 1, 10, 0xfeed)
+        .expect("a second signal queues beside the first");
+    // The task's own mask blocks signal 10 from delivery, which is exactly
+    // the state a signalfd's reader is in.
+    scheduler.set_signal_mask_current(0, 1 << 10);
+
+    // The fd's mask names both: the oldest the mask names comes out, and the
+    // task's mask never filtered it.
+    let both = (1 << 10) | (1 << 12);
+    let taken = scheduler.wait_signal_in_current(0, &starting_context(0, 0), both);
+    assert_eq!(taken, Some((12, 7, 0xbeef)), "the oldest the mask names");
+    assert!(
+        scheduler.pending_signal_in(1, 1 << 10),
+        "the poll sees what the take left"
+    );
+    // A take naming only the blocked-out signal reads what delivery may not.
+    let taken = scheduler.wait_signal_in_current(0, &starting_context(0, 0), 1 << 10);
+    assert_eq!(taken, Some((10, 7, 0xfeed)));
+    // Nothing matches now: the third wait parks the task, and the wake that
+    // ends it is a send's broadcast retrying the call.
+    assert_eq!(
+        scheduler.wait_signal_in_current(0, &starting_context(0, 0), both),
+        None
+    );
+    assert_eq!(scheduler.blocked(), 1, "parked, waiting for a send");
+}
+
 /// A suspend answers an unblocked signal and puts the caller's own mask
 /// back, the mask the suspend found, not the one it was told to run
 /// under.
