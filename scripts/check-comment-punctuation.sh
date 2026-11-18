@@ -59,7 +59,19 @@ report() {
     offences=$((offences + 1))
 }
 
-for file in $(git ls-files '*.rs' '*.md'); do
+# Tracked **and untracked**, which is the whole of the difference this check
+# needs to make: `git ls-files` alone is a set that a file joins only at
+# `git add`, so a document written and not yet staged was invisible.  Measured:
+# a new RFC carried three em dashes and this gate printed `passed`, because the
+# file was untracked at the time.
+#
+# `--others --exclude-standard` is the untracked half, and it applies the ignore
+# rules a clone would, so a build product or an editor's droppings are not
+# checked.  `--directory` is deliberately absent: it collapses an untracked tree
+# into one name, which `-f` would then skip.
+for file in $(git ls-files '*.rs' '*.md') \
+    $(git ls-files --others --exclude-standard '*.rs' '*.md'); do
+    [ -f "$file" ] || continue
     files=$((files + 1))
     case "$file" in
         # The style document quotes the characters it forbids.  A gate that
