@@ -1359,7 +1359,7 @@ fn an_object_waiter_resumes_at_its_call_when_its_key_fires() {
     let frame = starting_context(0x80_0000_1000, 0x80_0000_2000);
 
     // Nothing ready: the task parks, and the frame is rewound to the call.
-    let answer = scheduler.block_on_object(0, pipe.key(), &frame, || None::<u32>);
+    let answer = scheduler.block_on_object(0, pipe.key(), None, &frame, || None::<u32>);
     assert_eq!(answer, None, "nothing ready, so the task parked");
     assert_eq!(scheduler.waiting(), 1);
     assert!(
@@ -1390,4 +1390,47 @@ fn an_object_waiter_resumes_at_its_call_when_its_key_fires() {
     assert_eq!(scheduler.wake_key(key, usize::MAX), 1);
     assert_eq!(scheduler.waiting(), 0);
     assert!(scheduler.has_selectable(0), "runnable again");
+}
+
+/// An object waiter parked with a deadline is expired by the clock's pass.
+///
+/// A timer's reader parks with the timer's expiry in its `Waiting` state, and
+/// the wake that ends the wait is `wake_expired`'s, the same pass that ends a
+/// `Sleep`.  A wait that carried its deadline into a place that pass does not
+/// look would be a timer whose reader slept for ever, so the assertion is that
+/// the pass finds it: one with a deadline moves, one without is untouched.
+#[test]
+fn an_object_waiter_with_a_deadline_is_expired_like_a_sleeper() {
+    let pipe = crate::pipe::Pipe::new(64);
+
+    let mut scheduler = Scheduler::new();
+    scheduler.add(Task::without_space("timed"));
+    scheduler.add(Task::without_space("untimed"));
+    assert_eq!(scheduler.claim(0), Claim::Took(0));
+    let frame = starting_context(0x80_0000_1000, 0x80_0000_2000);
+
+    // One waiter carries the timer's expiry; the other waits for a wake and
+    // nothing else.  Both park the same way, so the only difference the pass
+    // can see is the deadline itself.
+    let answer = scheduler.block_on_object(0, pipe.key(), Some(500), &frame, || None::<u32>);
+    assert_eq!(answer, None, "nothing ready, so the timed task parked");
+    assert_eq!(scheduler.claim(1), Claim::Took(1));
+    let answer = scheduler.block_on_object(1, pipe.key(), None, &frame, || None::<u32>);
+    assert_eq!(answer, None, "nothing ready, so the untimed task parked");
+    assert_eq!(scheduler.waiting(), 2);
+
+    // Before the deadline neither moves: an early pass must not answer a wait
+    // the clock has not ended.
+    assert_eq!(scheduler.wake_expired(499), 0);
+    assert_eq!(scheduler.waiting(), 2);
+
+    // At the deadline the timed one moves and the untimed one stays, the same
+    // answer a `Sleeping` task beside it would get from the same pass.
+    assert_eq!(scheduler.wake_expired(500), 1);
+    assert_eq!(scheduler.waiting(), 1);
+    assert!(scheduler.has_selectable(0), "the timed waiter is runnable");
+    assert!(
+        !scheduler.has_selectable(1),
+        "the untimed waiter still waits for a wake"
+    );
 }

@@ -497,10 +497,18 @@ impl Scheduler {
     /// This is `block_unless`'s shape with `Waiting { key }` instead of
     /// `Blocked`, which is what makes the wake name the object rather than
     /// broadcast: a wake for one event must not release a waiter on another.
+    ///
+    /// `deadline` is the clock value at which the wait ends on its own, the
+    /// same comparison a `Sleeping` task gets, and `wake_expired` walks it in
+    /// the same pass.  A timer's reader parks here with the timer's expiry,
+    /// which is what makes the clock itself the wake: nothing has to watch the
+    /// timer, because the pass that wakes every sleeper already runs.  `None`
+    /// is the ordinary wait, ended by a wake and nothing else.
     pub fn block_on_object<T>(
         &mut self,
         cpu: usize,
         key: WaitKey,
+        deadline: Option<u64>,
         frame: &Context,
         recheck: impl FnOnce() -> Option<T>,
     ) -> Option<T> {
@@ -518,7 +526,7 @@ impl Scheduler {
             arch::restart_the_call(&mut task.context);
             task.state = State::Waiting {
                 key: WaitKeyKind::Object(key),
-                deadline: None,
+                deadline,
             };
         }
         None

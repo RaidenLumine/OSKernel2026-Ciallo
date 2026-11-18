@@ -881,8 +881,14 @@ pub fn wake_futex(key: FutexKey, count: usize) -> usize {
 /// is the pipe's shape with a named wake, and it is the shape an event's read
 /// takes: the counter is kernel memory, so the retry can read it, which a
 /// futex word's cannot.
+///
+/// `deadline` is the clock value at which the wait ends on its own, walked by
+/// the same `wake_expired` pass that ends a `Sleep`.  A timer's read passes its
+/// expiry, which is what makes the clock the wake; every other caller passes
+/// `None`.
 pub fn block_on_object<T>(
     key: WaitKey,
+    deadline: Option<u64>,
     frame: &arch::Context,
     recheck: impl FnOnce() -> Option<T>,
 ) -> Option<T> {
@@ -890,7 +896,7 @@ pub fn block_on_object<T>(
     with_scheduler(|scheduler| {
         scheduler
             .as_mut()
-            .and_then(|s| s.block_on_object(cpu, key, frame, recheck))
+            .and_then(|s| s.block_on_object(cpu, key, deadline, frame, recheck))
     })
 }
 

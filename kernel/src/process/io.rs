@@ -860,7 +860,8 @@ pub(crate) fn serve_io(
         // `take` below is the one that succeeds.  That is the pipe's shape
         // with a named wake, and it is why the counter can be re-read where a
         // futex word's cannot: the counter is kernel memory.
-        let Some(value) = crate::scheduler::block_on_object(key, frame, || event.take()) else {
+        let Some(value) = crate::scheduler::block_on_object(key, None, frame, || event.take())
+        else {
             // Parked, and the pipe's shape from here: **switch without
             // saving**.  `advance` would save the frame it is given into the
             // task that just parked, over the rewound copy `block_on_object`
