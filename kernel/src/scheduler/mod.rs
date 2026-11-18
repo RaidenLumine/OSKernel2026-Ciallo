@@ -858,6 +858,48 @@ pub fn deadline_in_microseconds(microseconds: u64) -> Option<u64> {
     }
 }
 
+/// The clock the scheduler compares deadlines against, as it stands now.
+///
+/// The value a `Sleep`'s conversion produces and `wake_expired` compares
+/// against, named so a caller asks the clock rather than reconstructing it:
+/// a caller that added its own ticks to a remembered now would be a second
+/// definition of "now" running beside the scheduler's.
+///
+/// `None` on a build with no clock, which is a host.
+pub fn clock_now() -> Option<u64> {
+    #[cfg(target_os = "none")]
+    {
+        // SAFETY: read-only.
+        Some(unsafe { arch::timer_counter() })
+    }
+    #[cfg(not(target_os = "none"))]
+    {
+        None
+    }
+}
+
+/// How many microseconds stand between the clock and `deadline`.
+///
+/// Zero once the clock has passed it, which is the answer "expired now" and
+/// the one a caller that asked a moment late still wants.  `None` on a build
+/// with no clock, for the reason [`deadline_in_microseconds`] gives.
+pub fn remaining_microseconds(deadline: u64) -> Option<u64> {
+    #[cfg(target_os = "none")]
+    {
+        // SAFETY: read-only.
+        let frequency = unsafe { arch::clock_frequency() }?;
+        // SAFETY: read-only.
+        let now = unsafe { arch::timer_counter() };
+        let left = deadline.saturating_sub(now);
+        Some(left.saturating_mul(1_000_000) / frequency)
+    }
+    #[cfg(not(target_os = "none"))]
+    {
+        let _ = deadline;
+        None
+    }
+}
+
 /// Release up to `count` tasks parked on `key`, answering how many woke.
 ///
 /// The caller sends an inter-processor interrupt after this when the answer is

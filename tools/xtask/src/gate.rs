@@ -53,7 +53,17 @@ impl Machine {
                 // that answered about another process prints a different
                 // number here, which is what the unnamed `WaitProcess` could
                 // do, answering with the forked child's `139`.
-                &["exit statuses 1 -> 116,", "2 -> 0,", "3 -> 0,", "4 -> 139"],
+                // The fourteenth process is the timer exercise's reader, and
+                // `89` is the mark it exits with when its read answered: one
+                // expiry, taken once.  A boot where the reader never woke
+                // prints a different fourteenth status or none at all.
+                &[
+                    "exit statuses 1 -> 116,",
+                    "2 -> 0,",
+                    "3 -> 0,",
+                    "4 -> 139,",
+                    "14 -> 89",
+                ],
                 // A task was placed on a CPU other than the one it last ran
                 // on.  The line names the move when there was one, and **there
                 // is not always one**: placement depends on which CPU reaches
@@ -69,7 +79,17 @@ impl Machine {
                 // that answered about another process prints a different
                 // number here, which is what the unnamed `WaitProcess` could
                 // do, answering with the forked child's `139`.
-                &["exit statuses 1 -> 116,", "2 -> 0,", "3 -> 0,", "4 -> 139"],
+                // The fourteenth process is the timer exercise's reader, and
+                // `89` is the mark it exits with when its read answered: one
+                // expiry, taken once.  A boot where the reader never woke
+                // prints a different fourteenth status or none at all.
+                &[
+                    "exit statuses 1 -> 116,",
+                    "2 -> 0,",
+                    "3 -> 0,",
+                    "4 -> 139,",
+                    "14 -> 89",
+                ],
                 // The second CPU, on one line: the slot the kernel numbered it
                 // with, the hart the machine named, that it takes its own
                 // interrupts, and the interrupt this boot aimed at it.
@@ -107,7 +127,13 @@ impl Machine {
             // PLIC machine's, the programs, the second CPU and the hart, and
             // the rest is what only this machine prints.
             Self::Riscv64Aia => &[
-                &["exit statuses 1 -> 116,", "2 -> 0,", "3 -> 0,", "4 -> 139"],
+                &[
+                    "exit statuses 1 -> 116,",
+                    "2 -> 0,",
+                    "3 -> 0,",
+                    "4 -> 139,",
+                    "14 -> 89",
+                ],
                 &["cpu 1 id ", ", ticking, "],
                 &["hart ", " online"],
                 // The controller is the **IMSIC**, because that is what claims
@@ -1086,22 +1112,24 @@ impl Machine {
                 // count is the pool's whole size.  A release that leaks even
                 // the walk's scaffolding, three tables per space, fifteen on
                 // this boot, prints a smaller number and fails here.
-                // Ten and not nine: the shared-memory exercise forks one more
-                // child, so the boot runs ten programs.  The free-frame count
-                // is unchanged, which is the half of this line that matters:
-                // the region's frame went back to the pool when the last
-                // detach took its mapping away and `IPC_RMID` found nothing
-                // attached.  A region that leaked printed 131071 here, and one
-                // did before `mark` learned to free an unattached region.
+                // Eleven and not ten: the shared-memory exercise and the timer
+                // exercise each fork one more child, so the boot runs eleven
+                // programs.  The free-frame count is unchanged, which is the
+                // half of this line that matters: the region's frame went back
+                // to the pool when the last detach took its mapping away and
+                // `IPC_RMID` found nothing attached.  A region that leaked
+                // printed 131071 here, and one did before `mark` learned to
+                // free an unattached region.
                 (
-                    "protofire: address spaces reaped 13, 131072 frame(s) free",
+                    "protofire: address spaces reaped 14, 131072 frame(s) free",
                     true,
                 ),
-                ("protofire: address spaces reaped at switch = 13", true),
-                // Ten and not nine: the local-domain exchange forks once more
-                // than the stream exchange did, and the shared-memory exercise
-                // once more again, so the boot runs ten programs.  The number
-                // is the programs, which is why it is exact.
+                ("protofire: address spaces reaped at switch = 14", true),
+                // Eleven and not ten: the local-domain exchange forks once more
+                // than the stream exchange did, the shared-memory exercise
+                // once more again, and the timer exercise once more again, so
+                // the boot runs eleven programs.  The number is the programs,
+                // which is why it is exact.
                 //
                 // The invalidation's own account, and **the count is not
                 // asserted**.
@@ -1271,6 +1299,16 @@ impl Machine {
                 // Measured: with the rewind removed the wake still fires and
                 // the read never completes, and this line never prints.
                 ("protofire: event woke one reader on its key", true),
+                // The timer exercise: a reader parks on a disarmed timer, the
+                // re-arm wakes it by key, and the expiry is released by the
+                // same pass that ends a `Sleep`.  The fired line is the retried
+                // read having taken its expiry; the gettime line is the four
+                // POSIX calls having run with the ask between arm and expiry.
+                // Measured: with the deadline dropped from the park the reader
+                // waits for a wake nothing sends, and the fired line never
+                // prints.
+                ("protofire: timer fired, its reader took one expiry", true),
+                ("protofire: timer gettime answered a remaining time", true),
                 // The child's death, as the kernel reports it: which process,
                 // the address its write named, and the status the pair reads.
                 // A prefix, because the address is the program's own code page
@@ -1343,14 +1381,14 @@ impl Machine {
                     ("protofire: parallel, programs ended on ", false),
                     // Every finished program's address space went back, and the
                     // pool it returned to is reported beside it.  The second
-                    // line is the stronger claim: all ten were released by the
-                    // switch that left them after installing the next or kernel
-                    // root, not by the final fallback sweep.
+                    // line is the stronger claim: all eleven were released by
+                    // the switch that left them after installing the next or
+                    // kernel root, not by the final fallback sweep.
                     (
-                        "protofire: address spaces reaped 13, 16384 frame(s) free",
+                        "protofire: address spaces reaped 14, 16384 frame(s) free",
                         true,
                     ),
-                    ("protofire: address spaces reaped at switch = 13", true),
+                    ("protofire: address spaces reaped at switch = 14", true),
                     // One invalidation, acknowledged, and no wait ran out.
                     // This core's ECAM window is past the identity map, so the
                     // boot creates a mapping for it after the second core is
@@ -1508,6 +1546,16 @@ impl Machine {
                     // wake still fires and the read never completes, and this
                     // line never prints.
                     ("protofire: event woke one reader on its key", true),
+                    // The timer exercise: a reader parks on a disarmed timer,
+                    // the re-arm wakes it by key, and the expiry is released by
+                    // the same pass that ends a `Sleep`.  The fired line is the
+                    // retried read having taken its expiry; the gettime line is
+                    // the four POSIX calls having run with the ask between arm
+                    // and expiry. Measured: with the deadline dropped from the
+                    // park the reader waits for a wake nothing sends, and the
+                    // fired line never prints.
+                    ("protofire: timer fired, its reader took one expiry", true),
+                    ("protofire: timer gettime answered a remaining time", true),
                     // The child's death, as the kernel reports it: which
                     // process, the address its write named, and the status
                     // the pair reads.  A prefix, because the address is the
@@ -2681,6 +2729,16 @@ impl Machine {
                 // Measured: with the rewind removed the wake still fires and
                 // the read never completes, and this line never prints.
                 ("protofire: event woke one reader on its key", true),
+                // The timer exercise: a reader parks on a disarmed timer, the
+                // re-arm wakes it by key, and the expiry is released by the
+                // same pass that ends a `Sleep`.  The fired line is the retried
+                // read having taken its expiry; the gettime line is the four
+                // POSIX calls having run with the ask between arm and expiry.
+                // Measured: with the deadline dropped from the park the reader
+                // waits for a wake nothing sends, and the fired line never
+                // prints.
+                ("protofire: timer fired, its reader took one expiry", true),
+                ("protofire: timer gettime answered a remaining time", true),
                 // The child's death, as the kernel reports it: which process,
                 // the address its write named, and the status the pair reads.
                 // A prefix, because the address is the program's own code page
@@ -2701,10 +2759,10 @@ impl Machine {
                 // Every finished program's address space went back, as on the
                 // other two machines.
                 (
-                    "protofire: address spaces reaped 13, 16384 frame(s) free",
+                    "protofire: address spaces reaped 14, 16384 frame(s) free",
                     true,
                 ),
-                ("protofire: address spaces reaped at switch = 13", true),
+                ("protofire: address spaces reaped at switch = 14", true),
                 // No invalidation, and that is this machine's fact rather than
                 // a gap.  Its ECAM window is at `0x3000_0000`, inside the four
                 // gigabyte identity map, so the boot finds it already mapped

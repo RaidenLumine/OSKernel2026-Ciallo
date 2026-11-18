@@ -137,6 +137,9 @@ pub fn serve(call: arch::CallFrame, frame: &mut arch::Context) -> arch::CallOutc
     if let Some(outcome) = serve_network(call, frame, number, caller) {
         return outcome;
     }
+    if let Some(outcome) = serve_timer(call, frame, number, caller) {
+        return outcome;
+    }
 
     // Everything else is a call this boot does not serve.  `encode_error` is
     // the ABI's own encoding, so the program reads the same word it would from
@@ -158,6 +161,8 @@ mod memory;
 mod network;
 #[cfg(target_os = "none")]
 mod signals;
+#[cfg(target_os = "none")]
+mod timer;
 
 #[cfg(target_os = "none")]
 use futex::serve as serve_futex;
@@ -171,6 +176,8 @@ use memory::serve_memory;
 use network::serve_network;
 #[cfg(target_os = "none")]
 use signals::serve_signals;
+#[cfg(target_os = "none")]
+use timer::serve_timer;
 
 /// The mask bits the ABI defines: one per signal, `1..=31`.  Bit 0 and
 /// everything above are signals this ABI does not define, and a mask word

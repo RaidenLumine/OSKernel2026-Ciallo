@@ -887,6 +887,110 @@ pub(crate) fn serve_io(
         return Some(CallOutcome::Return(8));
     }
 
+    if number == SyscallNumber::TimerFd as usize {
+        // `TimerFd(microseconds, flags)`: a timer and a descriptor that names
+        // it, armed once when a duration came with the call and left disarmed
+        // when the duration was zero, for the caller that means to arm it
+        // through `TimerSetTime`.  The flags must be zero: a non-blocking
+        // timer and a close-on-exec one are meanings this ABI has not taken
+        // up, and a flag word that meant nothing would be a caller whose
+        // request was ignored rather than served.
+        let microseconds = call.arguments[0] as u64;
+        let flags = call.arguments[1];
+        if flags != 0 {
+            return Some(CallOutcome::Return(abi::syscall::encode_error(
+                abi::Error::InvalidArgument,
+            )));
+        }
+        let owner = crate::scheduler::current_pid().unwrap_or(crate::programs::BOOT_PROCESS);
+        let timer = alloc::sync::Arc::new(crate::timer::Timer::new());
+        if microseconds != 0 {
+            match crate::scheduler::deadline_in_microseconds(microseconds) {
+                Some(until) => timer.arm(until),
+                // A build with no clock cannot honour a duration, the answer
+                // `Sleep` gives on the same build.
+                None => {
+                    return Some(CallOutcome::Return(abi::syscall::encode_error(
+                        abi::Error::NotImplemented,
+                    )));
+                }
+            }
+        }
+        let Some(descriptor) = crate::syscall::table::attach_timer(timer.clone(), owner) else {
+            return Some(CallOutcome::Return(abi::syscall::encode_error(
+                abi::Error::OutOfMemory,
+            )));
+        };
+        arch::serial::write_str("protofire: timer made, descriptor ");
+        arch::serial::write_u32(descriptor as u32);
+        arch::serial::write_str(", key ");
+        arch::serial::write_hex(timer.key().value());
+        arch::serial::write_str("\n");
+        return Some(CallOutcome::Return(descriptor));
+    }
+
+    if number == SyscallNumber::Read as usize
+        && crate::syscall::table::timer_at(call.arguments[0], caller).is_some()
+    {
+        // `Read(descriptor, offset, buffer, length)`: the expiry count, one,
+        // moved into the buffer as eight little-endian bytes.
+        //
+        // The read **parks** until the deadline, and this is the wait whose
+        // wake is the clock: the deadline rides the park, and `wake_expired`,
+        // the pass that ends every `Sleep`, ends this one in the same walk.
+        // The park is still the rewinding kind, so a re-arm that lands between
+        // the park and the deadline wakes the key and the retried read parks
+        // on the new deadline instead of sleeping to the old one.
+        let descriptor = call.arguments[0];
+        let buffer = call.arguments[2];
+        let length = call.arguments[3];
+        if length < 8 {
+            // A timer answers one `u64`, and a buffer too small to hold it
+            // would be a read that took the expiry and lost part of it.
+            return Some(CallOutcome::Return(abi::syscall::encode_error(
+                abi::Error::InvalidArgument,
+            )));
+        }
+        if !crate::address_space::user_range(buffer, 8, true) {
+            return Some(CallOutcome::Return(abi::syscall::encode_error(
+                abi::Error::InvalidArgument,
+            )));
+        }
+        let Some(timer) = crate::syscall::table::timer_at(descriptor, caller) else {
+            return Some(CallOutcome::Return(abi::syscall::encode_error(
+                abi::Error::InvalidArgument,
+            )));
+        };
+        let key = timer.key();
+        let deadline = timer.deadline();
+        // A disarmed timer parks with no deadline and waits for the arming; an
+        // armed one parks with its deadline and waits for the clock.
+        let wait_until = if deadline == 0 { None } else { Some(deadline) };
+        // The question runs inside the scheduler's lock, so a re-arm cannot
+        // land between the answer and the park.
+        let Some(count) = crate::scheduler::block_on_object(key, wait_until, frame, || {
+            crate::scheduler::clock_now().and_then(|now| timer.take_expired(now))
+        }) else {
+            arch::serial::write_str("protofire: timer parked one reader until counter ");
+            arch::serial::write_u32(deadline as u32);
+            arch::serial::write_str("\n");
+            // The pipe's shape from here: **switch without saving**.  The
+            // rewound copy `block_on_object` made is the only resume the wake
+            // can retry, and `advance` would overwrite it with the frame as
+            // it stands, which resumes after the call and loses the read.
+            if !crate::scheduler::has_selectable() {
+                crate::scheduler::idle_until_woken();
+            }
+            return Some(crate::scheduler::switch_without_saving(frame));
+        };
+        // SAFETY: eight bytes were admitted writable above.
+        unsafe {
+            core::ptr::write_volatile(buffer as *mut u64, count.to_le());
+        }
+        arch::serial::write_str("protofire: timer fired, its reader took one expiry\n");
+        return Some(CallOutcome::Return(8));
+    }
+
     // The registry's calls, from a program that has no borrow to hand anyone.
     //
     // The registry's handlers take `Arguments`, whose address-shaped fields are

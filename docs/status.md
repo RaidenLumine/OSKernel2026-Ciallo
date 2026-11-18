@@ -125,8 +125,8 @@ ring-3 programs: one that sleeps and maps memory, one blocked on a pipe, and one
 writing to it.  The sleeping one is `/bin/init`, which then does the rest of the
 boot's demonstration itself, it forks, spawns `/bin/shell` twice, exchanges
 signals with each child, and reads the clock and two ABI records, so the boot's
-`every program exited` counts **ten** exits from the three tasks it started:
-each fork adds a child, and the last one is the shared-memory exercise's.
+`every program exited` counts **fourteen** exits from the three tasks it
+started: each fork adds a child, and the last one is the timer exercise's.
 The four parts below are the same on all three machines, so they are stated
 once.  A machine's own section carries only what differs.
 
@@ -454,6 +454,31 @@ the program asserts before printing: a wake of one on the first key, then a wake
 of one on the second, and the boot fails if the first had already reached the
 second.  Measured: with `wake_key` replaced by a broadcast, the boot exits 242
 and never prints the line.
+
+**Timers.**  `TimerFd` and the four POSIX timer calls are one object,
+`kernel/src/timer.rs`: a one-shot timer whose deadline is the counter `Sleep`
+is converted into.  The read parks the rewinding way with the expiry riding
+the park's own deadline, so the wake that ends it is `wake_expired`, the same
+pass that ends every `Sleep`; nothing watches the timer.  A re-arm wakes the
+object's key, so a reader parked on the old deadline looks again and parks on
+the new one rather than sleeping to a moment the timer no longer names.
+`TimerCreate` makes a timer that is not armed, and it refuses a named clock
+and a `sigevent` pointer rather than ignoring them: one clock exists on this
+machine, and an expiry reaches its owner by read or by `TimerGetTime`, not by
+a signal.  `TimerSetTime` arms or disarms, `TimerGetTime` answers the
+microseconds left, `TimerDelete` closes the descriptor on the terms every
+close keeps.  The boot forks a reader onto a disarmed timer, arms it, and the
+reader answers one expiry; a POSIX timer is then armed and asked what is
+left.  The arm is half a second long, and that is emulation's doing rather
+than the call's: on the machine this was measured on, the interrupt handling
+between two adjacent calls consumed twenty milliseconds of the counter, and a
+five-millisecond arm expired before the ask landed.  Required on all four
+machines:
+
+```
+protofire: timer fired, its reader took one expiry
+protofire: timer gettime answered a remaining time
+```
 
 **Faults.**  A fault reaches the kernel with its direction and with the
 faulting CPU's own table asked what the address is mapped as.  A write to a
@@ -2742,7 +2767,7 @@ protofire: process 1 spawned /bin/shell as pid 5
 protofire: process 5 sent signal 10 to process 1
 protofire: a signal wait answered signal 10 from process 5
 protofire: a suspend answered signal 10 from process 6, mask put back
-protofire: every program exited, 10 exit(s), 2870 tick(s), 47 switch(es), 2 signal delivery(ies)
+protofire: every program exited, 14 exit(s), 2977 tick(s), 64 switch(es), 2 signal delivery(ies)
 ```
 
 The spawn shares one image construction with `exec`, read, parse, map,

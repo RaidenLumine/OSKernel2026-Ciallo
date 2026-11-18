@@ -1522,6 +1522,68 @@ pub extern "C" fn _start() -> ! {
     insist(user_abi::sys_close(event));
     user_abi::sys_write_debug(b"protofire: event woke one reader on its key\n");
 
+    // The timer, and the two wakes a wait on it receives.
+    //
+    // The reader is forked before the timer is armed, so its first park has no
+    // deadline: the re-arm's key wake is what makes it look again, and the
+    // retried read parks with the deadline.  The expiry itself is released by
+    // the pass that ends every `Sleep`, which is the reuse this row of the
+    // roadmap promised: the clock is the wake, and nothing else watches the
+    // timer.  A second wake mechanism, or a parked reader the re-arm missed,
+    // would leave this child at 250 with its park never answered.
+    let timer = insist(user_abi::sys_timer_fd(0, 0));
+    let timer_reader = sys_fork();
+    if timer_reader == 0 {
+        let mut word = [0u8; 8];
+        let answer = user_abi::sys_read(timer, &mut word);
+        if answer != 8 {
+            sys_exit(248);
+        }
+        // SAFETY: the read wrote the eight bytes it answered, into a buffer
+        // this frame owns.
+        let value = u64::from_le_bytes(word);
+        // One shot, one expiry: a count other than one would be a timer that
+        // answered more than it fired.
+        sys_exit(if value == 1 { TIMER_WOKE } else { 249 });
+    }
+    // Let the reader reach its park, then arm what it is parked on.  The
+    // arming's key wake is the first of the two wakes; the deadline's is the
+    // second, and the read that answers is the retried one.
+    user_abi::sys_sleep(20_000);
+    insist(user_abi::sys_timer_settime(timer, 5_000));
+    let timer_status = insist(sys_wait_process_of(timer_reader));
+    if timer_status != TIMER_WOKE {
+        sys_exit(250);
+    }
+    insist(user_abi::sys_close(timer));
+
+    // The POSIX timer's four calls, on one timer: made disarmed, armed, asked
+    // what is left, and ended.  The ask runs between the arm and the expiry,
+    // so the answer is the assertion the clock and the conversion back to
+    // microseconds agree: not yet zero, and no more than the duration named.
+    //
+    // The duration is long, and that is the machine's doing rather than the
+    // call's: under emulation the interrupt handling between two adjacent
+    // calls consumed twenty milliseconds of the counter on the machine this
+    // was measured on, and a five-millisecond arm expired before the ask
+    // landed.  Half a second gives that cost room without making the boot
+    // wait for it.
+    let posix = insist(user_abi::sys_timer_create(0, 0));
+    insist(user_abi::sys_timer_settime(posix, 500_000));
+    let remaining = insist(user_abi::sys_timer_gettime(posix));
+    // Two distinct refusals rather than one: zero says the clock had already
+    // passed the deadline when the ask landed, and a number past the duration
+    // says the conversion back disagreed with the conversion out.  One exit
+    // code would name neither.
+    if remaining == 0 {
+        sys_exit(251);
+    }
+    if remaining > 500_000 {
+        sys_exit(252);
+    }
+    insist(user_abi::sys_timer_delete(posix));
+    user_abi::sys_write_debug(b"protofire: timer gettime answered a remaining time\n");
+
     sys_exit(first)
 }
 
@@ -1543,6 +1605,15 @@ const FUTEX_WOKE: usize = 0x57;
 
 #[cfg(target_os = "none")]
 const FUTEX_NOT_WOKE: usize = 0x58;
+
+/// What the timer exercise's reader exits with when its read answered.
+///
+/// The read answers eight bytes holding the expiry count, and one is the only
+/// count a one-shot timer can honestly say: the child exits with this mark
+/// when the value was one and with 249 when it was not, so the parent can
+/// tell "fired once" from "answered something".
+#[cfg(target_os = "none")]
+const TIMER_WOKE: usize = 0x59;
 
 /// What the event exercise adds to the counter.
 ///

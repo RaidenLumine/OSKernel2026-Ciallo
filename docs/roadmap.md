@@ -33,7 +33,7 @@ echo "missing  $(comm -13 /tmp/served.txt /tmp/declared.txt | wc -l)"
 grep -E '^[0-9]+ ' scripts/layering.txt
 ```
 
-Four machines boot, and **123 of the 196 numbers are served**, after the memory,
+Four machines boot, and **128 of the 196 numbers are served**, after the memory,
 filesystem, process, time, network and driver levels.  That is the number the
 census command above answers, and it is the one to re-take rather than trust:
 it was 109 before shared memory landed and 102 before that, and the drift is
@@ -159,7 +159,7 @@ whose "reachable" column used to say no, which is why this table is now short.
 
 ### The syscall census, by family
 
-Of 196 numbers, **123 are served**.  The 73 that are not fall into these
+Of 196 numbers, **128 are served**.  The 68 that are not fall into these
 groups; the count is the number of numbers in the group, not the work involved.
 The network has no row, and neither do the filesystem interface, the
 descriptors, shared memory or the extended attributes: every number in those
@@ -169,7 +169,7 @@ and the rows below are what it printed on the day this paragraph was written.
 
 | family | numbers | in the kernel today |
 |---|---|---|
-| timers, multiplexing and queues (`TimerFd`, `SignalFd`, `Epoll*`, `Mq*`, `Timer*`) | 15 | none.  Each is one mechanism; `Futex` was the first and `docs/rfcs/0002` is the argument it took.  `EventFd` is served and its read parks on the object's key, proved by a boot on all four machines |
+| timers, multiplexing and queues (`TimerFd`, `SignalFd`, `Epoll*`, `Mq*`, `Timer*`) | 10 | `TimerFd` and the four `Timer*` calls are served on one object, and a timer's read parks with the expiry in its deadline, released by the same pass that ends a `Sleep`, proved by a boot on all four machines.  `SignalFd`, `Epoll*` and `Mq*` remain, each one mechanism; `Futex` was the first and `docs/rfcs/0002` is the argument it took.  `EventFd` is served and its read parks on the object's key, proved by a boot on all four machines |
 | identity (`GetUid`, `GetGid`, `AddUser`, `RemoveUser`, `SetUserPassword`, `SetSecurityDescriptor`) | 6 | `security` has the types and nothing has asked them |
 | introspection and scheduling (`ListProcesses`, `ListThreads`, `ListProcessFaults`, `KernelLog`, `Prctl`, `Ptrace`, `Seccomp`, `SchedSetAffinity`, `SchedGetAffinity`) | 9 | the scheduler exists; these report on it or move a task |
 | the app and the machine (`ArgCount`, `ArgValue`, `EnvCount`, `EnvValue`, `CurrentDir`, `SetCurrentDir`, `AppId`, `AppVersion`, `ImagePath`, `ManifestPath`, `Yield`, `RestartSyscall`, `CompactMemory`, `Mlock`, `Munlock`, `Madvise`) | 16 | assorted, and most are a record a program reads |
@@ -710,7 +710,7 @@ The measurements, taken from `16b5ef8` (the previous kernel's last commit):
 | `network` | 39,240 | **done**, the stack is one tenth of it: IPv4, IPv6, ICMP, ICMPv6, NDP, UDP, TCP, DHCP, DNS, SLAAC and the six protocols below it, with all 43 calls a program reaches |
 | `drivers` | 18,828 | **partial**, virtio-blk, virtio-net, the display, the NVMe controller and the AHCI controller; Level 7 states the order, and its first three items have landed |
 | `user` | 19,145 | **partial**, three programs; the old shell's body and command set are not here |
-| `syscall` | 15,647 | **partial**, 123 of 196 numbers |
+| `syscall` | 15,647 | **partial**, 128 of 196 numbers |
 | `abi` | 4,725 | **done**, the numbering, the records, the boot information |
 | `util` | 574 | folded into the crates that use it |
 

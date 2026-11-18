@@ -227,6 +227,16 @@ pub const SYS_FUTEX: usize = SyscallNumber::Futex as usize;
 pub const SYS_SLEEP: usize = SyscallNumber::Sleep as usize;
 /// `EventFd`, an event counter named by a descriptor.
 pub const SYS_EVENT_FD: usize = SyscallNumber::EventFd as usize;
+/// `TimerFd`, a timer named by a descriptor.
+pub const SYS_TIMER_FD: usize = SyscallNumber::TimerFd as usize;
+/// `TimerCreate`, a timer that is not armed.
+pub const SYS_TIMER_CREATE: usize = SyscallNumber::TimerCreate as usize;
+/// `TimerSetTime`, a timer armed or disarmed.
+pub const SYS_TIMER_SETTIME: usize = SyscallNumber::TimerSetTime as usize;
+/// `TimerGetTime`, the time a timer has left.
+pub const SYS_TIMER_GETTIME: usize = SyscallNumber::TimerGetTime as usize;
+/// `TimerDelete`, a timer ended.
+pub const SYS_TIMER_DELETE: usize = SyscallNumber::TimerDelete as usize;
 /// `AbiInfo`, what this build's interface is.
 pub const SYS_ABI_INFO: usize = SyscallNumber::AbiInfo as usize;
 /// `SystemInfo`, what the machine has been doing.
@@ -1114,6 +1124,49 @@ pub fn sys_shm_get(key: i32, bytes: usize, flags: usize) -> usize {
 #[cfg(target_os = "none")]
 pub fn sys_event_fd(initial: usize) -> usize {
     syscall6(SYS_EVENT_FD, initial, 0, 0, 0, 0, 0)
+}
+
+/// `timer_fd(microseconds, flags)`: a descriptor naming a one-shot timer.
+///
+/// A non-zero duration arms the timer to fire once, that long from now; zero
+/// makes a disarmed one for a caller that means to arm it through
+/// `timer_settime`.  A read parks until the timer fires and answers the
+/// expiry count as eight bytes.
+#[cfg(target_os = "none")]
+pub fn sys_timer_fd(microseconds: usize, flags: usize) -> usize {
+    syscall6(SYS_TIMER_FD, microseconds, flags, 0, 0, 0, 0)
+}
+
+/// `timer_create(clock, sigevent)`: a timer that is not armed.
+///
+/// The clock is zero, this machine's only one, and so is the `sigevent`: an
+/// expiry here is observed by reading the descriptor or by `timer_gettime`,
+/// not by a signal.
+#[cfg(target_os = "none")]
+pub fn sys_timer_create(clock: usize, sigevent: usize) -> usize {
+    syscall6(SYS_TIMER_CREATE, clock, sigevent, 0, 0, 0, 0)
+}
+
+/// `timer_settime(descriptor, microseconds, flags)`: arm, or disarm with zero.
+///
+/// Arming an already-armed timer replaces its deadline.  A read parked on the
+/// old one looks again and parks on the new.
+#[cfg(target_os = "none")]
+pub fn sys_timer_settime(descriptor: usize, microseconds: usize) -> usize {
+    syscall6(SYS_TIMER_SETTIME, descriptor, microseconds, 0, 0, 0, 0)
+}
+
+/// `timer_gettime(descriptor)`: the microseconds left, or zero when there is
+/// nothing left to wait for.
+#[cfg(target_os = "none")]
+pub fn sys_timer_gettime(descriptor: usize) -> usize {
+    syscall6(SYS_TIMER_GETTIME, descriptor, 0, 0, 0, 0, 0)
+}
+
+/// `timer_delete(descriptor)`: the timer ends and its descriptor is returned.
+#[cfg(target_os = "none")]
+pub fn sys_timer_delete(descriptor: usize) -> usize {
+    syscall6(SYS_TIMER_DELETE, descriptor, 0, 0, 0, 0, 0)
 }
 
 /// `sleep(microseconds)`: park until the deadline, answering zero.

@@ -204,6 +204,16 @@ pub(crate) enum Descriptor {
         /// The process that holds it, so its exit can release it.
         owner: u32,
     },
+    /// A one-shot timer.
+    ///
+    /// Behind an `Arc` for the reason an event is: `fork` clones the
+    /// descriptor's object, so two processes must share one deadline and one
+    /// key, or a re-arm in one would be invisible to a wait in the other.
+    Timer {
+        timer: Arc<crate::timer::Timer>,
+        /// The process that holds it, so its exit can release it.
+        owner: u32,
+    },
     /// A DCCP port a connection is to be made from.
     ///
     /// The bound end of a connection, which is what `DccpBind` answers: a
@@ -300,6 +310,13 @@ impl Descriptor {
             // visible to a wait in the other.
             Descriptor::Event { event, .. } => Descriptor::Event {
                 event: Arc::clone(event),
+                owner,
+            },
+            // The same `Arc`, not a copy of the deadline: two processes on one
+            // timer share it and its key, which is what makes a re-arm in one
+            // visible to a wait in the other.
+            Descriptor::Timer { timer, .. } => Descriptor::Timer {
+                timer: Arc::clone(timer),
                 owner,
             },
             Descriptor::UdpSocket { socket, .. } => Descriptor::UdpSocket {
@@ -421,6 +438,7 @@ impl SyscallTable {
             | Some(Descriptor::TcpStream { owner, .. })
             | Some(Descriptor::Local { owner, .. })
             | Some(Descriptor::Event { owner, .. })
+            | Some(Descriptor::Timer { owner, .. })
             | Some(Descriptor::LocalListener { owner, .. })
             | Some(Descriptor::Raw { owner, .. })
             | Some(Descriptor::DccpBound { owner, .. })
@@ -520,6 +538,20 @@ impl SyscallTable {
             // `POLL_IN`: the same rule `take` follows when it answers `None`.
             Descriptor::Event { event, .. } => {
                 if event.value() > 0 {
+                    fs_abi::POLL_IN | fs_abi::POLL_OUT
+                } else {
+                    fs_abi::POLL_OUT
+                }
+            }
+            // A timer is readable once its deadline has passed and writable
+            // always, because re-arming cannot fail for lack of room.  A
+            // disarmed one is not readable, which is the state a reader waits
+            // out: the same rule the counter at zero follows.
+            Descriptor::Timer { timer, .. } => {
+                let deadline = timer.deadline();
+                let expired = deadline != 0
+                    && crate::scheduler::clock_now().is_some_and(|now| now >= deadline);
+                if expired {
                     fs_abi::POLL_IN | fs_abi::POLL_OUT
                 } else {
                     fs_abi::POLL_OUT
@@ -1274,6 +1306,7 @@ impl SyscallTable {
                 | Descriptor::Local { owner, .. }
                 | Descriptor::LocalListener { owner, .. }
                 | Descriptor::Event { owner, .. }
+                | Descriptor::Timer { owner, .. }
                 | Descriptor::Raw { owner, .. }
                 | Descriptor::DccpBound { owner, .. }
                 | Descriptor::DccpListener { owner, .. }
@@ -1331,6 +1364,7 @@ impl SyscallTable {
                 | Some(Descriptor::Local { owner: held, .. })
                 | Some(Descriptor::LocalListener { owner: held, .. })
                 | Some(Descriptor::Event { owner: held, .. })
+                | Some(Descriptor::Timer { owner: held, .. })
                 | Some(Descriptor::Raw { owner: held, .. })
                 | Some(Descriptor::DccpBound { owner: held, .. })
                 | Some(Descriptor::DccpListener { owner: held, .. })
@@ -1850,6 +1884,46 @@ pub fn attach_event(event: Arc<crate::eventfd::EventFd>, owner: u32) -> Option<u
         .as_mut()?
         .insert(Descriptor::Event { event, owner })
         .ok()
+}
+
+/// The timer a descriptor names, if it names one.
+///
+/// A clone of the `Arc`, for the reason [`event_at`] clones an event's: the
+/// caller holds it across a wait, and the table's lock must not be.
+pub fn timer_at(descriptor: usize, caller: Option<u32>) -> Option<Arc<crate::timer::Timer>> {
+    let table = REGISTRY.lock();
+    let table = table.as_ref()?;
+    let _ = caller;
+    let slot = table.descriptors.get(descriptor)?.as_ref()?;
+    match slot {
+        Descriptor::Timer { timer, .. } => Some(Arc::clone(timer)),
+        _ => None,
+    }
+}
+
+/// Register a timer with the installed registry, answering its descriptor.
+///
+/// The same facade as [`attach_event`], and `None` for the same reason.
+pub fn attach_timer(timer: Arc<crate::timer::Timer>, owner: u32) -> Option<usize> {
+    REGISTRY
+        .lock()
+        .as_mut()?
+        .insert(Descriptor::Timer { timer, owner })
+        .ok()
+}
+
+/// Close a descriptor for the process that holds it.
+///
+/// `TimerDelete`'s way out: a POSIX timer ends by its holder's word, and the
+/// close is the table's own accounting for that.  Refused on the same terms
+/// the table's `close_for` states: a descriptor another process opened is not
+/// this caller's to close.
+pub fn close_descriptor_for(descriptor: usize, caller: Option<u32>) -> Result<()> {
+    REGISTRY
+        .lock()
+        .as_mut()
+        .ok_or(abi::Error::NotFound)?
+        .close_for(descriptor, caller)
 }
 
 /// Copy every descriptor `parent` holds to `child`, answering how many.

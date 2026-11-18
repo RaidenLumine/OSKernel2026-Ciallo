@@ -88,6 +88,7 @@ pub mod shootdown;
 pub mod syscall;
 pub mod tick;
 pub mod time;
+pub mod timer;
 pub mod usb_hid;
 pub mod usb_mouse;
 pub mod usb_msd;
