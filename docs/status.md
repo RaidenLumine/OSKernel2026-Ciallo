@@ -125,8 +125,9 @@ ring-3 programs: one that sleeps and maps memory, one blocked on a pipe, and one
 writing to it.  The sleeping one is `/bin/init`, which then does the rest of the
 boot's demonstration itself, it forks, spawns `/bin/shell` twice, exchanges
 signals with each child, and reads the clock and two ABI records, so the boot's
-`every program exited` counts **fourteen** exits from the three tasks it
-started: each fork adds a child, and the last one is the timer exercise's.
+`every program exited` counts **fifteen** exits from the three tasks it
+started: each fork adds a child, and the last one is the signalfd
+exercise's.
 The four parts below are the same on all three machines, so they are stated
 once.  A machine's own section carries only what differs.
 
@@ -478,6 +479,26 @@ machines:
 ```
 protofire: timer fired, its reader took one expiry
 protofire: timer gettime answered a remaining time
+```
+
+**Signals by descriptor.**  `SignalFd(mask, flags)` makes a descriptor
+whose read takes this process's oldest pending signal under the
+descriptor's mask and answers the same record `WaitSignal` writes, and
+whose read parks, on `block`, when the ring holds nothing the mask
+names.  The mask is the reader's own selection and the task's own mask
+does not filter it: holding a signal back from delivery is why the
+program reads it through a descriptor at all, and `take_signal_in` is
+the take that does not inherit the mask.  A mask naming a signal the
+ABI does not define, and a mask of zero, are refused rather than
+accepted, because a read that could never answer is a park with no wake
+behind it.  The boot forks a reader that blocks `SIGUSR1` from delivery
+and reads it by descriptor while the parent sends it; the child's exit
+status is what says the record's content was checked, and the kernel's
+own answered line would print even for a record the program then
+rejects.  Required on all four machines:
+
+```
+protofire: signalfd answered one signal by descriptor
 ```
 
 **Faults.**  A fault reaches the kernel with its direction and with the
@@ -2767,7 +2788,7 @@ protofire: process 1 spawned /bin/shell as pid 5
 protofire: process 5 sent signal 10 to process 1
 protofire: a signal wait answered signal 10 from process 5
 protofire: a suspend answered signal 10 from process 6, mask put back
-protofire: every program exited, 14 exit(s), 2977 tick(s), 64 switch(es), 2 signal delivery(ies)
+protofire: every program exited, 15 exit(s), 3392 tick(s), 75 switch(es), 2 signal delivery(ies)
 ```
 
 The spawn shares one image construction with `exec`, read, parse, map,

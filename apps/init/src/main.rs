@@ -1584,6 +1584,42 @@ pub extern "C" fn _start() -> ! {
     insist(user_abi::sys_timer_delete(posix));
     user_abi::sys_write_debug(b"protofire: timer gettime answered a remaining time\n");
 
+    // The signalfd, and the take that reads what delivery may not.
+    //
+    // The child holds the signal back from delivery with its own mask, which
+    // is the state a signalfd exists for, and reads it through the
+    // descriptor instead: the read parks, the send's wake releases it, and
+    // the retried read is the one that takes the record.  The descriptor's
+    // mask selects, not the task's, so a blocked signal answering through an
+    // fd is the proof the take does not inherit the task's mask.
+    let signal_fd = insist(user_abi::sys_signalfd(1 << SIGUSR1, 0));
+    let signal_reader = sys_fork();
+    if signal_reader == 0 {
+        insist(sys_set_signal_mask(1 << SIGUSR1));
+        let mut record = [0u8; 24];
+        let answer = user_abi::sys_read(signal_fd, &mut record);
+        if answer != 24 {
+            sys_exit(256);
+        }
+        let (signal, _sender, payload) = user_abi::signal_words(&record);
+        sys_exit(if signal == SIGUSR1 && payload == SIGNALFD_MARK {
+            SIGNALFD_READ
+        } else {
+            257
+        });
+    }
+    // Let the reader reach its park, then send what it is waiting for.  The
+    // child's mask holds the signal back from delivery, so the send queues
+    // it, and the queue is what the descriptor's read takes.
+    user_abi::sys_sleep(20_000);
+    insist(sys_send_signal(signal_reader, SIGUSR1, SIGNALFD_MARK));
+    let signal_status = insist(sys_wait_process_of(signal_reader));
+    if signal_status != SIGNALFD_READ {
+        sys_exit(258);
+    }
+    insist(user_abi::sys_close(signal_fd));
+    user_abi::sys_write_debug(b"protofire: signalfd answered one signal by descriptor\n");
+
     sys_exit(first)
 }
 
@@ -1614,6 +1650,21 @@ const FUTEX_NOT_WOKE: usize = 0x58;
 /// tell "fired once" from "answered something".
 #[cfg(target_os = "none")]
 const TIMER_WOKE: usize = 0x59;
+
+/// What the signalfd exercise's reader exits with when its read answered.
+///
+/// The record it took must name the signal that was sent and carry the
+/// payload it was sent with; anything else exits 257, and a read that
+/// answered anything but a record exits 256.
+#[cfg(target_os = "none")]
+const SIGNALFD_READ: usize = 0x5B;
+
+/// What the signalfd exercise's send carries as its payload.
+///
+/// The ASCII of "SFD": a value a zero payload cannot be mistaken for, the
+/// same way the event's mark is not a zero counter.
+#[cfg(target_os = "none")]
+const SIGNALFD_MARK: usize = 0x0053_4644;
 
 /// What the event exercise adds to the counter.
 ///

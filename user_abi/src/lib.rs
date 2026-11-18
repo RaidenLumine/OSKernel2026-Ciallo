@@ -227,6 +227,8 @@ pub const SYS_FUTEX: usize = SyscallNumber::Futex as usize;
 pub const SYS_SLEEP: usize = SyscallNumber::Sleep as usize;
 /// `EventFd`, an event counter named by a descriptor.
 pub const SYS_EVENT_FD: usize = SyscallNumber::EventFd as usize;
+/// `SignalFd`, a descriptor that reads a process's signals.
+pub const SYS_SIGNAL_FD: usize = SyscallNumber::SignalFd as usize;
 /// `TimerFd`, a timer named by a descriptor.
 pub const SYS_TIMER_FD: usize = SyscallNumber::TimerFd as usize;
 /// `TimerCreate`, a timer that is not armed.
@@ -1007,6 +1009,17 @@ pub fn sys_remove_path_at(dirfd: usize, path: usize) -> usize {
 #[cfg(target_os = "none")]
 pub fn sys_send_signal(pid: usize, signal: usize, payload: usize) -> usize {
     syscall6(SYS_SEND_SIGNAL, pid, signal, payload, 0, 0, 0)
+}
+
+/// `signalfd(mask, flags)`: a descriptor that reads this process's signals.
+///
+/// The mask is one bit per signal and this reader's own selection; a read
+/// parks until a signal it names is queued and answers the record.  Holding
+/// a signal back from delivery with the task's own mask is what the
+/// descriptor is for, and the mask there does not filter this read.
+#[cfg(target_os = "none")]
+pub fn sys_signalfd(mask: usize, flags: usize) -> usize {
+    syscall6(SYS_SIGNAL_FD, mask, flags, 0, 0, 0, 0)
 }
 
 /// `wait_signal(record)`: zero, with the record filled, the signal, its

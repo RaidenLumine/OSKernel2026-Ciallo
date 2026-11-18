@@ -214,6 +214,18 @@ pub(crate) enum Descriptor {
         /// The process that holds it, so its exit can release it.
         owner: u32,
     },
+    /// A signalfd: a descriptor that reads a process's signals.
+    ///
+    /// The mask is the reader's selection and the state is the task's own
+    /// ring, so there is no object to share behind an `Arc`: a fork copies
+    /// the mask, and the child's reads take the child's own signals, which
+    /// is what "this process's signals" means.
+    Signal {
+        /// The signals this descriptor takes, one bit per signal.
+        mask: u32,
+        /// The process that holds it, so its exit can release it.
+        owner: u32,
+    },
     /// A DCCP port a connection is to be made from.
     ///
     /// The bound end of a connection, which is what `DccpBind` answers: a
@@ -319,6 +331,9 @@ impl Descriptor {
                 timer: Arc::clone(timer),
                 owner,
             },
+            // The mask is copied, not shared: the ring it reads is the
+            // holder's own, so a fork's copy reads the child's signals.
+            Descriptor::Signal { mask, .. } => Descriptor::Signal { mask: *mask, owner },
             Descriptor::UdpSocket { socket, .. } => Descriptor::UdpSocket {
                 socket: Arc::clone(socket),
                 owner,
@@ -439,6 +454,7 @@ impl SyscallTable {
             | Some(Descriptor::Local { owner, .. })
             | Some(Descriptor::Event { owner, .. })
             | Some(Descriptor::Timer { owner, .. })
+            | Some(Descriptor::Signal { owner, .. })
             | Some(Descriptor::LocalListener { owner, .. })
             | Some(Descriptor::Raw { owner, .. })
             | Some(Descriptor::DccpBound { owner, .. })
@@ -555,6 +571,18 @@ impl SyscallTable {
                     fs_abi::POLL_IN | fs_abi::POLL_OUT
                 } else {
                     fs_abi::POLL_OUT
+                }
+            }
+            // A signalfd is readable when a signal its mask names is queued
+            // for the caller, and never writable: nothing a program does
+            // through it fills a ring only a send fills.  The mask, not the
+            // task's, decides readiness, for the reason `take_signal_in`
+            // gives.
+            Descriptor::Signal { mask, .. } => {
+                if caller.is_some_and(|pid| crate::scheduler::pending_signal_in(pid, *mask)) {
+                    fs_abi::POLL_IN
+                } else {
+                    0
                 }
             }
             Descriptor::Pipe { end, .. } => {
@@ -1307,6 +1335,7 @@ impl SyscallTable {
                 | Descriptor::LocalListener { owner, .. }
                 | Descriptor::Event { owner, .. }
                 | Descriptor::Timer { owner, .. }
+                | Descriptor::Signal { owner, .. }
                 | Descriptor::Raw { owner, .. }
                 | Descriptor::DccpBound { owner, .. }
                 | Descriptor::DccpListener { owner, .. }
@@ -1365,6 +1394,7 @@ impl SyscallTable {
                 | Some(Descriptor::LocalListener { owner: held, .. })
                 | Some(Descriptor::Event { owner: held, .. })
                 | Some(Descriptor::Timer { owner: held, .. })
+                | Some(Descriptor::Signal { owner: held, .. })
                 | Some(Descriptor::Raw { owner: held, .. })
                 | Some(Descriptor::DccpBound { owner: held, .. })
                 | Some(Descriptor::DccpListener { owner: held, .. })
@@ -1909,6 +1939,32 @@ pub fn attach_timer(timer: Arc<crate::timer::Timer>, owner: u32) -> Option<usize
         .lock()
         .as_mut()?
         .insert(Descriptor::Timer { timer, owner })
+        .ok()
+}
+
+/// The mask a signalfd descriptor reads with, if the descriptor names one.
+///
+/// The caller's own selection, carried out of the table so the read branch
+/// can hand it to the scheduler with the table's lock not held.
+pub fn signalfd_mask_at(descriptor: usize, caller: Option<u32>) -> Option<u32> {
+    let table = REGISTRY.lock();
+    let table = table.as_ref()?;
+    let _ = caller;
+    let slot = table.descriptors.get(descriptor)?.as_ref()?;
+    match slot {
+        Descriptor::Signal { mask, .. } => Some(*mask),
+        _ => None,
+    }
+}
+
+/// Register a signalfd with the installed registry, answering its descriptor.
+///
+/// The same facade as [`attach_timer`], and `None` for the same reason.
+pub fn attach_signalfd(mask: u32, owner: u32) -> Option<usize> {
+    REGISTRY
+        .lock()
+        .as_mut()?
+        .insert(Descriptor::Signal { mask, owner })
         .ok()
 }
 

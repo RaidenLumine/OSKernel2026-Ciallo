@@ -929,6 +929,40 @@ pub(crate) fn serve_io(
         return Some(CallOutcome::Return(descriptor));
     }
 
+    if number == SyscallNumber::SignalFd as usize {
+        // `SignalFd(mask, flags)`: a descriptor that reads this process's
+        // signals, the mask one bit per signal and the reader's own
+        // selection.  A bit outside the signals the ABI defines names a
+        // signal no send can carry, and a mask of zero names none, so a read
+        // through it could never answer: both are refused rather than
+        // accepted, the rule a futex operation nobody defines follows.  The
+        // flags must be zero, a meaning this ABI has not taken up.
+        let mask = call.arguments[0];
+        let flags = call.arguments[1];
+        if flags != 0
+            || mask == 0
+            || mask & !super::SIGNAL_KNOWN_MASK != 0
+            || syscall::validate_known_flags(flags, abi::process::PROCESS_SIGNAL_KNOWN_FLAGS)
+                .is_err()
+        {
+            return Some(CallOutcome::Return(abi::syscall::encode_error(
+                abi::Error::InvalidArgument,
+            )));
+        }
+        let owner = crate::scheduler::current_pid().unwrap_or(crate::programs::BOOT_PROCESS);
+        let Some(descriptor) = crate::syscall::table::attach_signalfd(mask as u32, owner) else {
+            return Some(CallOutcome::Return(abi::syscall::encode_error(
+                abi::Error::OutOfMemory,
+            )));
+        };
+        arch::serial::write_str("protofire: signalfd made, descriptor ");
+        arch::serial::write_u32(descriptor as u32);
+        arch::serial::write_str(", mask ");
+        arch::serial::write_hex(mask as u64);
+        arch::serial::write_str("\n");
+        return Some(CallOutcome::Return(descriptor));
+    }
+
     if number == SyscallNumber::Read as usize
         && crate::syscall::table::timer_at(call.arguments[0], caller).is_some()
     {
@@ -989,6 +1023,67 @@ pub(crate) fn serve_io(
         }
         arch::serial::write_str("protofire: timer fired, its reader took one expiry\n");
         return Some(CallOutcome::Return(8));
+    }
+
+    if number == SyscallNumber::Read as usize
+        && crate::syscall::table::signalfd_mask_at(call.arguments[0], caller).is_some()
+    {
+        // `Read(descriptor, offset, buffer, length)`: the ABI's
+        // `ProcessSignalRecord`, signal, sender, payload, taken from this
+        // process's ring under the descriptor's mask.
+        //
+        // The read **parks** when the ring holds nothing the mask names, and
+        // this is `WaitSignal`'s shape, not the event's: the state is the
+        // task's own ring, the wake that fills it is a send's broadcast, and
+        // the park rewinds so the retried read is the one that takes the
+        // record.  The mask is the descriptor's, not the task's, for the
+        // reason `take_signal_in` gives: holding a signal back from delivery
+        // is why the program reads it through a descriptor at all.
+        let descriptor = call.arguments[0];
+        let buffer = call.arguments[2];
+        let length = call.arguments[3];
+        let Some(mask) = crate::syscall::table::signalfd_mask_at(descriptor, caller) else {
+            return Some(CallOutcome::Return(abi::syscall::encode_error(
+                abi::Error::InvalidArgument,
+            )));
+        };
+        if length < super::SIGNAL_RECORD_BYTES {
+            // A record shorter than the record is a take that loses its tail,
+            // the refusal `WaitSignal` makes for the same reason.
+            return Some(CallOutcome::Return(abi::syscall::encode_error(
+                abi::Error::InvalidArgument,
+            )));
+        }
+        if !crate::address_space::user_range(buffer, length, true) {
+            return Some(CallOutcome::Return(abi::syscall::encode_error(
+                abi::Error::InvalidArgument,
+            )));
+        }
+        // SAFETY: the range is inside the user window and not empty, which
+        // `user_range` checked, and the pages behind it are mapped in the
+        // calling task's own root.  The write puts the record and nothing
+        // past it.
+        let destination = unsafe { core::slice::from_raw_parts_mut(buffer as *mut u8, length) };
+        match crate::scheduler::wait_signal_in(frame, mask) {
+            Some((signal, sender_pid, payload)) => {
+                super::write_signal_record(destination, signal, sender_pid, payload);
+                arch::serial::write_str("protofire: signalfd answered signal ");
+                arch::serial::write_u32(signal as u32);
+                arch::serial::write_str(" from process ");
+                arch::serial::write_u32(sender_pid);
+                arch::serial::write_str("\n");
+                return Some(CallOutcome::Return(super::SIGNAL_RECORD_BYTES));
+            }
+            // Parked: the send's wake resumes the call for a retry, the
+            // `WaitSignal` shape from here too, a switch **without** saving
+            // because the frame `block` saved is the one the retry lands on.
+            None => {
+                if !crate::scheduler::has_selectable() {
+                    crate::scheduler::idle_until_woken();
+                }
+                return Some(crate::scheduler::switch_without_saving(frame));
+            }
+        }
     }
 
     // The registry's calls, from a program that has no borrow to hand anyone.
