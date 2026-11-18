@@ -70,7 +70,9 @@ impl Machine {
                     "4 -> 139,",
                     "14 -> 89,",
                     "15 -> 91,",
-                    "16 -> 92",
+                    "16 -> 92,",
+                    "17 -> 93,",
+                    "18 -> 94",
                 ],
                 // A task was placed on a CPU other than the one it last ran
                 // on.  The line names the move when there was one, and **there
@@ -104,7 +106,9 @@ impl Machine {
                     "4 -> 139,",
                     "14 -> 89,",
                     "15 -> 91,",
-                    "16 -> 92",
+                    "16 -> 92,",
+                    "17 -> 93,",
+                    "18 -> 94",
                 ],
                 // The second CPU, on one line: the slot the kernel numbered it
                 // with, the hart the machine named, that it takes its own
@@ -150,7 +154,9 @@ impl Machine {
                     "4 -> 139,",
                     "14 -> 89,",
                     "15 -> 91,",
-                    "16 -> 92",
+                    "16 -> 92,",
+                    "17 -> 93,",
+                    "18 -> 94",
                 ],
                 &["cpu 1 id ", ", ticking, "],
                 &["hart ", " online"],
@@ -1130,24 +1136,26 @@ impl Machine {
                 // count is the pool's whole size.  A release that leaks even
                 // the walk's scaffolding, three tables per space, fifteen on
                 // this boot, prints a smaller number and fails here.
-                // Thirteen and not twelve: the shared-memory, timer,
-                // signalfd and epoll exercises each fork one more child, so
-                // the boot runs thirteen programs.  The free-frame count is
+                // Eighteen and not sixteen: the shared-memory, timer,
+                // signalfd and epoll exercises each fork one more child,
+                // and the mq exercise two, so the boot runs eighteen
+                // programs.  The free-frame count is
                 // unchanged, which is the half of this line that matters: the
                 // region's frame went back to the pool when the last detach
                 // took its mapping away and `IPC_RMID` found nothing attached.
                 // A region that leaked printed 131071 here, and one did before
                 // `mark` learned to free an unattached region.
                 (
-                    "protofire: address spaces reaped 16, 131072 frame(s) free",
+                    "protofire: address spaces reaped 18, 131072 frame(s) free",
                     true,
                 ),
-                ("protofire: address spaces reaped at switch = 16", true),
-                // Thirteen and not twelve: the local-domain exchange forks
-                // once more than the stream exchange did, and the
-                // shared-memory, timer, signalfd and epoll exercises once
-                // more again each, so the boot runs thirteen programs.  The
-                // number is the programs, which is why it is exact.
+                ("protofire: address spaces reaped at switch = 18", true),
+                // Eighteen and not sixteen: the local-domain exchange forks
+                // once more than the stream exchange did, the shared-memory,
+                // timer, signalfd and epoll exercises once more again each,
+                // and the mq exercise twice, so the boot runs eighteen
+                // programs.  The number is the programs, which is why it is
+                // exact.
                 //
                 // The invalidation's own account, and **the count is not
                 // asserted**.
@@ -1339,6 +1347,15 @@ impl Machine {
                     "protofire: signalfd answered one signal by descriptor",
                     true,
                 ),
+                // The mq exercise: a reader parks on the queue's key, the
+                // send ends the park, and the message arrives whole; then a
+                // send from empty queues the registered signal for the
+                // owner's own ring.  The lines are the two facts a queue
+                // carries that a pipe does not, and the children's exits are
+                // pinned in the statuses pair below, because a message half
+                // delivered would still wake a reader.
+                ("protofire: mq carried one message to its reader", true),
+                ("protofire: mq told its owner by signal", true),
                 // The child's death, as the kernel reports it: which process,
                 // the address its write named, and the status the pair reads.
                 // A prefix, because the address is the program's own code page
@@ -1411,14 +1428,14 @@ impl Machine {
                     ("protofire: parallel, programs ended on ", false),
                     // Every finished program's address space went back, and the
                     // pool it returned to is reported beside it.  The second
-                    // line is the stronger claim: all thirteen were released
+                    // line is the stronger claim: all eighteen were released
                     // by the switch that left them after installing the next
                     // or kernel root, not by the final fallback sweep.
                     (
-                        "protofire: address spaces reaped 16, 16384 frame(s) free",
+                        "protofire: address spaces reaped 18, 16384 frame(s) free",
                         true,
                     ),
-                    ("protofire: address spaces reaped at switch = 16", true),
+                    ("protofire: address spaces reaped at switch = 18", true),
                     // One invalidation, acknowledged, and no wait ran out.
                     // This core's ECAM window is past the identity map, so the
                     // boot creates a mapping for it after the second core is
@@ -1598,6 +1615,15 @@ impl Machine {
                         "protofire: signalfd answered one signal by descriptor",
                         true,
                     ),
+                    // The mq exercise: a reader parks on the queue's key, the
+                    // send ends the park, and the message arrives whole; then
+                    // a send from empty queues the registered signal for the
+                    // owner's own ring.  The lines are the two facts a queue
+                    // carries that a pipe does not, and the children's exits
+                    // are pinned in the statuses pair below, because a
+                    // message half delivered would still wake a reader.
+                    ("protofire: mq carried one message to its reader", true),
+                    ("protofire: mq told its owner by signal", true),
                     // The child's death, as the kernel reports it: which
                     // process, the address its write named, and the status
                     // the pair reads.  A prefix, because the address is the
@@ -2793,6 +2819,15 @@ impl Machine {
                     "protofire: signalfd answered one signal by descriptor",
                     true,
                 ),
+                // The mq exercise: a reader parks on the queue's key, the
+                // send ends the park, and the message arrives whole; then a
+                // send from empty queues the registered signal for the
+                // owner's own ring.  The lines are the two facts a queue
+                // carries that a pipe does not, and the children's exits are
+                // pinned in the statuses pair below, because a message half
+                // delivered would still wake a reader.
+                ("protofire: mq carried one message to its reader", true),
+                ("protofire: mq told its owner by signal", true),
                 // The child's death, as the kernel reports it: which process,
                 // the address its write named, and the status the pair reads.
                 // A prefix, because the address is the program's own code page
@@ -2813,10 +2848,10 @@ impl Machine {
                 // Every finished program's address space went back, as on the
                 // other two machines.
                 (
-                    "protofire: address spaces reaped 16, 16384 frame(s) free",
+                    "protofire: address spaces reaped 18, 16384 frame(s) free",
                     true,
                 ),
-                ("protofire: address spaces reaped at switch = 16", true),
+                ("protofire: address spaces reaped at switch = 18", true),
                 // No invalidation, and that is this machine's fact rather than
                 // a gap.  Its ECAM window is at `0x3000_0000`, inside the four
                 // gigabyte identity map, so the boot finds it already mapped

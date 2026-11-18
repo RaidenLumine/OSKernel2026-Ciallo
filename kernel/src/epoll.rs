@@ -369,6 +369,7 @@ mod tests {
                 descriptor: 9,
                 events: 1,
                 data: 0,
+                object: None,
             }),
             "a modify of a descriptor the list does not hold refuses"
         );

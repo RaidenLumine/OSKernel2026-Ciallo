@@ -143,6 +143,9 @@ pub fn serve(call: arch::CallFrame, frame: &mut arch::Context) -> arch::CallOutc
     if let Some(outcome) = serve_epoll(call, frame, number, caller) {
         return outcome;
     }
+    if let Some(outcome) = serve_mq(call, frame, number, caller) {
+        return outcome;
+    }
 
     // Everything else is a call this boot does not serve.  `encode_error` is
     // the ABI's own encoding, so the program reads the same word it would from
@@ -163,6 +166,8 @@ mod lifecycle;
 #[cfg(target_os = "none")]
 mod memory;
 #[cfg(target_os = "none")]
+mod mq;
+#[cfg(target_os = "none")]
 mod network;
 #[cfg(target_os = "none")]
 mod signals;
@@ -179,6 +184,8 @@ use io::serve_io;
 use lifecycle::serve_lifecycle;
 #[cfg(target_os = "none")]
 use memory::serve_memory;
+#[cfg(target_os = "none")]
+use mq::serve_mq;
 #[cfg(target_os = "none")]
 use network::serve_network;
 #[cfg(target_os = "none")]

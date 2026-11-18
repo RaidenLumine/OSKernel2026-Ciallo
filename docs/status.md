@@ -125,8 +125,8 @@ ring-3 programs: one that sleeps and maps memory, one blocked on a pipe, and one
 writing to it.  The sleeping one is `/bin/init`, which then does the rest of the
 boot's demonstration itself, it forks, spawns `/bin/shell` twice, exchanges
 signals with each child, and reads the clock and two ABI records, so the boot's
-`every program exited` counts **sixteen** exits from the three tasks it
-started: each fork adds a child, and the last one is the epoll exercise's.
+`every program exited` counts **eighteen** exits from the three tasks it
+started: each fork adds a child, and the last ones are the mq exercise's.
 The four parts below are the same on all three machines, so they are stated
 once.  A machine's own section carries only what differs.
 
@@ -531,6 +531,34 @@ thousand-millisecond wait answers zero.  Required on all four machines:
 protofire: epoll wait answered 1 descriptor(s)
 protofire: epoll wait answered nothing on its deadline
 protofire: epoll woke one reader through its registration
+```
+
+**Messages by name.**  `MqOpen`, `MqClose`, `MqSend`, `MqReceive`,
+`MqNotify` and `MqUnlink` are one queue and its table.  The queue is
+named the way a shared region is, `IPC_CREAT` to create and
+`IPC_PRIVATE` for one nobody else can find, marked for destruction by
+`MqUnlink` and freed by the last descriptor rather than by the word that
+marked it.  A sender parks when the queue is full and a receiver when it
+is empty, both the rewinding way on the queue's one key, and the retried
+try is the one that lands.  A message longer than the bound is refused
+before fullness matters, and a buffer smaller than the message leaves it
+where it was, because a take that truncated would consume a message and
+deliver part of it.  The notification is the question
+`docs/rfcs/0004` left open, answered in the queue: one per queue, its
+subscriber a process rather than a parked task, so a send that moves the
+queue from empty to not-empty queues the registered signal for the
+registered process and the registration is taken when it fires, because
+a notification left in place is a fire alarm that never stops.
+Priorities are absent, a send's priority word must be zero; timeouts are
+absent, a full send and an empty receive block.  The boot makes a named
+queue, forks a reader whose receive parks, and sends one message; then a
+private queue, registers itself for a send from empty, and forks a
+sender, whose send is what fills this process's own ring.  Required on
+all four machines:
+
+```
+protofire: mq carried one message to its reader
+protofire: mq told its owner by signal
 ```
 
 **Faults.**  A fault reaches the kernel with its direction and with the
@@ -2820,7 +2848,7 @@ protofire: process 1 spawned /bin/shell as pid 5
 protofire: process 5 sent signal 10 to process 1
 protofire: a signal wait answered signal 10 from process 5
 protofire: a suspend answered signal 10 from process 6, mask put back
-protofire: every program exited, 16 exit(s), 3867 tick(s), 73 switch(es), 2 signal delivery(ies)
+protofire: every program exited, 18 exit(s), 3484 tick(s), 80 switch(es), 2 signal delivery(ies)
 ```
 
 The spawn shares one image construction with `exec`, read, parse, map,

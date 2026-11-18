@@ -236,6 +236,18 @@ pub(crate) enum Descriptor {
         /// The process that holds it, so its exit can release it.
         owner: u32,
     },
+    /// A message queue's end.
+    ///
+    /// Behind an `Arc` for the reason an event is: `fork` clones the
+    /// descriptor, so two processes must share one queue and one key, or a
+    /// send in one would be invisible to a wait in the other.  The queue
+    /// outlives any one descriptor: its name is the table's, and the mark
+    /// an `MqUnlink` leaves is taken by the last close.
+    Mq {
+        queue: Arc<crate::mq::Queue>,
+        /// The process that holds it, so its exit can release it.
+        owner: u32,
+    },
     /// A DCCP port a connection is to be made from.
     ///
     /// The bound end of a connection, which is what `DccpBind` answers: a
@@ -349,6 +361,13 @@ impl Descriptor {
             // added in one visible to a wait in the other.
             Descriptor::Epoll { epoll, .. } => Descriptor::Epoll {
                 epoll: Arc::clone(epoll),
+                owner,
+            },
+            // The same `Arc`, not a copy of the messages: two processes on
+            // one queue share it and its key, which is what makes a send in
+            // one visible to a wait in the other.
+            Descriptor::Mq { queue, .. } => Descriptor::Mq {
+                queue: Arc::clone(queue),
                 owner,
             },
             Descriptor::UdpSocket { socket, .. } => Descriptor::UdpSocket {
@@ -473,6 +492,7 @@ impl SyscallTable {
             | Some(Descriptor::Timer { owner, .. })
             | Some(Descriptor::Signal { owner, .. })
             | Some(Descriptor::Epoll { owner, .. })
+            | Some(Descriptor::Mq { owner, .. })
             | Some(Descriptor::LocalListener { owner, .. })
             | Some(Descriptor::Raw { owner, .. })
             | Some(Descriptor::DccpBound { owner, .. })
@@ -624,6 +644,19 @@ impl SyscallTable {
             // and an interest entry on an instance is refused at `epoll_ctl`
             // for exactly this reason.
             Descriptor::Epoll { .. } => fs_abi::POLL_ERR,
+            // A queue is readable while it holds a message and writable
+            // while it holds room: the two facts a send and a receive park
+            // on, and the same honesty an event's counter keeps.
+            Descriptor::Mq { queue, .. } => {
+                let mut ready = 0;
+                if !queue.empty() {
+                    ready |= fs_abi::POLL_IN;
+                }
+                if !queue.full() {
+                    ready |= fs_abi::POLL_OUT;
+                }
+                ready
+            }
             Descriptor::Pipe { end, .. } => {
                 let pipe = end.pipe();
                 match end.kind() {
@@ -1376,6 +1409,7 @@ impl SyscallTable {
                 | Descriptor::Timer { owner, .. }
                 | Descriptor::Signal { owner, .. }
                 | Descriptor::Epoll { owner, .. }
+                | Descriptor::Mq { owner, .. }
                 | Descriptor::Raw { owner, .. }
                 | Descriptor::DccpBound { owner, .. }
                 | Descriptor::DccpListener { owner, .. }
@@ -1436,6 +1470,7 @@ impl SyscallTable {
                 | Some(Descriptor::Timer { owner: held, .. })
                 | Some(Descriptor::Signal { owner: held, .. })
                 | Some(Descriptor::Epoll { owner: held, .. })
+                | Some(Descriptor::Mq { owner: held, .. })
                 | Some(Descriptor::Raw { owner: held, .. })
                 | Some(Descriptor::DccpBound { owner: held, .. })
                 | Some(Descriptor::DccpListener { owner: held, .. })
@@ -1983,6 +2018,33 @@ pub fn attach_timer(timer: Arc<crate::timer::Timer>, owner: u32) -> Option<usize
         .ok()
 }
 
+/// The message queue a descriptor names, if it names one.
+///
+/// A clone of the `Arc`, for the reason [`epoll_at`] clones an instance's:
+/// the caller holds it across a wait, and the table's lock must not be.
+pub fn mq_at(descriptor: usize, caller: Option<u32>) -> Option<Arc<crate::mq::Queue>> {
+    let table = REGISTRY.lock();
+    let table = table.as_ref()?;
+    let _ = caller;
+    let slot = table.descriptors.get(descriptor)?.as_ref()?;
+    match slot {
+        Descriptor::Mq { queue, .. } => Some(Arc::clone(queue)),
+        _ => None,
+    }
+}
+
+/// Register a message queue with the installed registry, answering its
+/// descriptor.
+///
+/// The same facade as [`attach_event`], and `None` for the same reason.
+pub fn attach_mq(queue: Arc<crate::mq::Queue>, owner: u32) -> Option<usize> {
+    REGISTRY
+        .lock()
+        .as_mut()?
+        .insert(Descriptor::Mq { queue, owner })
+        .ok()
+}
+
 /// The mask a signalfd descriptor reads with, if the descriptor names one.
 ///
 /// The caller's own selection, carried out of the table so the read branch
@@ -2086,6 +2148,7 @@ pub fn interest_key_at(
         Descriptor::Pipe { end, .. } => Ok(Some(end.pipe().key())),
         Descriptor::Event { event, .. } => Ok(Some(event.key())),
         Descriptor::Timer { timer, .. } => Ok(Some(timer.key())),
+        Descriptor::Mq { queue, .. } => Ok(Some(queue.key())),
         // Everything else either carries no key or is an instance itself,
         // whose readiness is the scan's own answer and not a slot's.
         _ => Err(abi::Error::InvalidArgument),

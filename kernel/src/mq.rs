@@ -182,6 +182,16 @@ impl Queue {
             .map(|replaced| (replaced.pid, replaced.signal, replaced.payload))
     }
 
+    /// Withdraw the registration, answering whether there was one.
+    ///
+    /// The caller that no longer wants the news asks for this, and a
+    /// withdrawn notification is one a send cannot fire: a cleared slot
+    /// and not a zeroed one, because a zeroed slot would fire a signal
+    /// nobody asked for at a process nobody named.
+    pub fn withdraw_notify(&self) -> bool {
+        self.notify.lock().take().is_some()
+    }
+
     /// Take the registration, answering what a send should now notify.
     ///
     /// Taken rather than read so a notification is sent once: a send that
@@ -191,6 +201,20 @@ impl Queue {
         let notify = self.notify.lock().take()?;
         Some((notify.pid, notify.signal, notify.payload))
     }
+}
+
+/// The next identifier a private queue will take.
+///
+/// Negative and counting down, the way a shared region's is, so a private
+/// identifier can never be mistaken for a named key a program chose.
+#[cfg(target_os = "none")]
+static NEXT_PRIVATE: core::sync::atomic::AtomicI32 = core::sync::atomic::AtomicI32::new(-1);
+
+/// Which identifier the next private queue takes.
+#[cfg(target_os = "none")]
+pub fn next_private() -> i32 {
+    use core::sync::atomic::Ordering;
+    NEXT_PRIVATE.fetch_sub(1, Ordering::Relaxed)
 }
 
 /// The table of named queues, keyed by the key each answers to.

@@ -252,6 +252,18 @@ pub const SYS_EPOLL_CREATE: usize = SyscallNumber::EpollCreate as usize;
 pub const SYS_EPOLL_CTL: usize = SyscallNumber::EpollCtl as usize;
 /// `EpollWait`, the descriptors an instance finds ready.
 pub const SYS_EPOLL_WAIT: usize = SyscallNumber::EpollWait as usize;
+/// `MqOpen`, a message queue made or found.
+pub const SYS_MQ_OPEN: usize = SyscallNumber::MqOpen as usize;
+/// `MqClose`, a queue descriptor returned.
+pub const SYS_MQ_CLOSE: usize = SyscallNumber::MqClose as usize;
+/// `MqSend`, one message sent.
+pub const SYS_MQ_SEND: usize = SyscallNumber::MqSend as usize;
+/// `MqReceive`, the oldest message taken.
+pub const SYS_MQ_RECEIVE: usize = SyscallNumber::MqReceive as usize;
+/// `MqNotify`, a send-from-empty's registration.
+pub const SYS_MQ_NOTIFY: usize = SyscallNumber::MqNotify as usize;
+/// `MqUnlink`, a queue's name removed.
+pub const SYS_MQ_UNLINK: usize = SyscallNumber::MqUnlink as usize;
 /// `AbiInfo`, what this build's interface is.
 pub const SYS_ABI_INFO: usize = SyscallNumber::AbiInfo as usize;
 /// `SystemInfo`, what the machine has been doing.
@@ -1159,6 +1171,86 @@ pub fn sys_pipe() -> usize {
     syscall6(SYS_PIPE, 0, 0, 0, 0, 0, 0)
 }
 
+/// `mq_open(key, capacity, max_message, flags)`: a descriptor naming a
+/// message queue.
+///
+/// The flags are the shared-memory call's own: `IPC_CREAT` to create when
+/// the key names none, and `IPC_PRIVATE` for a queue nobody else can find.
+#[cfg(target_os = "none")]
+pub fn sys_mq_open(key: i32, capacity: usize, max_message: usize, flags: usize) -> usize {
+    syscall6(
+        SYS_MQ_OPEN,
+        key as u32 as usize,
+        capacity,
+        max_message,
+        flags,
+        0,
+        0,
+    )
+}
+
+/// `mq_close(descriptor)`: the descriptor returned, the queue shared on.
+#[cfg(target_os = "none")]
+pub fn sys_mq_close(descriptor: usize) -> usize {
+    syscall6(SYS_MQ_CLOSE, descriptor, 0, 0, 0, 0, 0)
+}
+
+/// `mq_send(descriptor, message, priority)`: one message, at the back.
+///
+/// A full queue parks the caller until a receive makes room.  The priority
+/// is zero: priorities are a meaning this queue has not taken up.
+#[cfg(target_os = "none")]
+pub fn sys_mq_send(descriptor: usize, message: &[u8]) -> usize {
+    syscall6(
+        SYS_MQ_SEND,
+        descriptor,
+        message.as_ptr() as usize,
+        message.len(),
+        0,
+        0,
+        0,
+    )
+}
+
+/// `mq_receive(descriptor, buffer)`: the oldest message's length.
+///
+/// An empty queue parks the caller until a send fills it.  A buffer smaller
+/// than the message is a refusal that leaves the message where it was.
+#[cfg(target_os = "none")]
+pub fn sys_mq_receive(descriptor: usize, buffer: &mut [u8]) -> usize {
+    syscall6(
+        SYS_MQ_RECEIVE,
+        descriptor,
+        buffer.as_mut_ptr() as usize,
+        buffer.len(),
+        0,
+        0,
+        0,
+    )
+}
+
+/// `mq_notify(descriptor, signal, payload)`: who a send from empty tells.
+///
+/// A signal of zero withdraws the registration.
+#[cfg(target_os = "none")]
+pub fn sys_mq_notify(descriptor: usize, signal: usize, payload: usize) -> usize {
+    syscall6(SYS_MQ_NOTIFY, descriptor, signal, payload, 0, 0, 0)
+}
+
+/// `mq_unlink(key, flags)`: the name removed, `IPC_RMID` the flag.
+#[cfg(target_os = "none")]
+pub fn sys_mq_unlink(key: i32) -> usize {
+    syscall6(
+        SYS_MQ_UNLINK,
+        key as u32 as usize,
+        abi::memory::IPC_RMID,
+        0,
+        0,
+        0,
+        0,
+    )
+}
+
 /// `timer_fd(microseconds, flags)`: a descriptor naming a one-shot timer.
 ///
 /// A non-zero duration arms the timer to fire once, that long from now; zero
@@ -1330,6 +1422,8 @@ pub fn sys_shm_remove(identifier: usize) -> usize {
 pub const SYS_SHM_COMMAND_REMOVE: usize = abi::memory::IPC_RMID;
 /// `IPC_CREAT`, the flag a `ShmGet` needs to make a named region.
 pub const IPC_CREAT: usize = abi::memory::IPC_CREAT;
+/// Unix's `IPC_PRIVATE`: a queue or a region nobody else can find by name.
+pub const IPC_PRIVATE: i32 = abi::memory::IPC_PRIVATE;
 /// The read protection bit, as `ShmAt` and `Mmap` take it.
 pub const PROT_READ: usize = abi::memory::PROT_READ;
 /// The write protection bit, as `ShmAt` and `Mmap` take it.

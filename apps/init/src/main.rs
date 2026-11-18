@@ -1706,6 +1706,69 @@ pub extern "C" fn _start() -> ! {
     insist(user_abi::sys_close(instance));
     user_abi::sys_write_debug(b"protofire: epoll woke one reader through its registration\n");
 
+    // The message queue, and the two facts it carries that a pipe does not.
+    //
+    // The parent makes a named queue and forks a receiver, whose receive
+    // parks on the queue's key; the send that follows is what ends the
+    // park, and the child's exit is what says the message arrived whole.
+    // Then the notification: the parent registers itself for a send from
+    // empty, forks a sender, and the signal that arrives in this process's
+    // own ring is what says the queue told its owner without being asked
+    // twice.
+    let queue = insist(user_abi::sys_mq_open(MQ_KEY, 8, 64, user_abi::IPC_CREAT));
+    let mq_reader = sys_fork();
+    if mq_reader == 0 {
+        let mut message = [0u8; 64];
+        let answer = user_abi::sys_mq_receive(queue, &mut message);
+        if answer != MQ_MESSAGE.len() {
+            sys_exit(265);
+        }
+        sys_exit(if &message[..MQ_MESSAGE.len()] == MQ_MESSAGE {
+            MQ_RECEIVED
+        } else {
+            266
+        });
+    }
+    // Let the reader reach its park, then send what it waits for.  The
+    // send's wake is the keyed half and the fan-out together; nothing is
+    // parked on the queue's key from this process's side, so the reader is
+    // what moves.
+    user_abi::sys_sleep(20_000);
+    let written = user_abi::sys_mq_send(queue, MQ_MESSAGE);
+    if written != MQ_MESSAGE.len() {
+        sys_exit(267);
+    }
+    let mq_status = insist(sys_wait_process_of(mq_reader));
+    if mq_status != MQ_RECEIVED {
+        sys_exit(268);
+    }
+    insist(user_abi::sys_mq_close(queue));
+    insist(user_abi::sys_mq_unlink(MQ_KEY));
+    user_abi::sys_write_debug(b"protofire: mq carried one message to its reader\n");
+
+    // The notification, on a private queue this process holds alone: the
+    // registration is this process's, the sender is a child of it, and the
+    // ring this process waits on is the one the send filled.
+    let private = insist(user_abi::sys_mq_open(user_abi::IPC_PRIVATE, 8, 64, 0));
+    insist(user_abi::sys_mq_notify(private, SIGUSR1, MQ_NOTIFY_MARK));
+    let mq_sender = sys_fork();
+    if mq_sender == 0 {
+        insist(user_abi::sys_mq_send(private, MQ_MESSAGE));
+        sys_exit(MQ_SENT);
+    }
+    let mut record = [0u8; 24];
+    insist(sys_wait_signal(&mut record));
+    let (signal, _sender, payload) = user_abi::signal_words(&record);
+    if signal != SIGUSR1 || payload != MQ_NOTIFY_MARK {
+        sys_exit(269);
+    }
+    let mq_status = insist(sys_wait_process_of(mq_sender));
+    if mq_status != MQ_SENT {
+        sys_exit(270);
+    }
+    insist(user_abi::sys_mq_close(private));
+    user_abi::sys_write_debug(b"protofire: mq told its owner by signal\n");
+
     sys_exit(first)
 }
 
@@ -1766,6 +1829,29 @@ const EPOLL_PIPE_MARK: u64 = 0x0000_4550_4950;
 /// by its data word, then a deadline answered with zero.
 #[cfg(target_os = "none")]
 const EPOLL_WAITED: usize = 0x5C;
+
+/// The key the mq exercise's queue is made under, and the message it
+/// carries.
+///
+/// A number this program chose and nothing else knows, the way the shared
+/// region's key is; the message is the bytes "MQ!", and the child's
+/// assertion is that these exact bytes arrived in order.
+#[cfg(target_os = "none")]
+const MQ_KEY: i32 = 0x4D51;
+
+#[cfg(target_os = "none")]
+const MQ_MESSAGE: &[u8] = b"MQ!";
+
+/// What the mq exercise's children exit with when their parts answered.
+#[cfg(target_os = "none")]
+const MQ_RECEIVED: usize = 0x5D;
+
+#[cfg(target_os = "none")]
+const MQ_SENT: usize = 0x5E;
+
+/// What the mq notification carries as its payload.
+#[cfg(target_os = "none")]
+const MQ_NOTIFY_MARK: usize = 0x004D_514E;
 
 /// What the signalfd exercise's send carries as its payload.
 ///
