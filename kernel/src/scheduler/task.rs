@@ -66,7 +66,7 @@ pub(crate) enum State {
     /// timeout, and `Some(until)` when the caller passed one, which is the same
     /// clock `Sleeping` compares against.
     Waiting {
-        key: FutexKey,
+        key: WaitKeyKind,
         deadline: Option<u64>,
     },
     /// It exited, and is never selected again.
@@ -96,6 +96,57 @@ pub struct FutexKey {
     pub frame: usize,
     /// The word's offset inside that frame.
     pub offset: usize,
+}
+
+/// What a wait on a **kernel object** is filed under.
+///
+/// The second naming rule, beside [`FutexKey`], and they differ for a reason
+/// that is not a detail: a futex word is named by **where it is**, so its key
+/// is a physical frame and an offset; a pipe, a socket or a timer is named by
+/// **which object it is**, and an object has an identity the kernel issues
+/// rather than an address it happens to occupy.
+///
+/// ## Why a counter and not the object's address
+///
+/// An address is unique while the object lives and is reused when it is freed.
+/// A task parked on a key made from an address would be woken by the next
+/// object allocated there, which is a wake it cannot tell from a real one.  A
+/// counter that is never reissued cannot do that, and a `u64` of them is not a
+/// resource this tree can exhaust.
+///
+/// ## Where the counter has to live
+///
+/// In the **object**, not in the table that hands out descriptors.  `fork`
+/// clones a descriptor's object, so two processes hold one pipe; a per-process
+/// counter would give them two keys and they would never wake each other.  That
+/// is the same defect as keying on a descriptor number, which is per process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WaitKey(u64);
+
+/// Which naming rule a parked task's key follows.
+///
+/// Two rules rather than one widened key type, because the two name different
+/// things: a futex word is a place in physical memory and a kernel object is an
+/// identity the kernel issued.  Folding them into one `u64` would make a futex
+/// key and an object key comparable, and nothing should ever compare them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitKeyKind {
+    /// A futex word, named by its frame and offset.
+    Word(FutexKey),
+    /// A kernel object, named by the number the kernel issued it.
+    Object(WaitKey),
+}
+
+impl WaitKey {
+    /// The key a counter's next value names.
+    pub const fn from_counter(value: u64) -> WaitKey {
+        WaitKey(value)
+    }
+
+    /// The number this key carries, for a boot line that reports it.
+    pub const fn value(self) -> u64 {
+        self.0
+    }
 }
 
 impl FutexKey {

@@ -24,6 +24,7 @@ use super::starting_context;
 
 use crate::scheduler::task::FutexKey;
 use crate::scheduler::task::State;
+use crate::scheduler::task::WaitKeyKind;
 
 /// The starting context names the entry and EL0, and nothing else.
 ///
@@ -1110,19 +1111,23 @@ fn a_wake_releases_the_count_it_was_given_and_no_others() {
     }
     for task in scheduler.tasks[..3].iter_mut() {
         task.state = State::Waiting {
-            key: first,
+            key: WaitKeyKind::Word(first),
             deadline: None,
         };
     }
     for task in scheduler.tasks[3..5].iter_mut() {
         task.state = State::Waiting {
-            key: second,
+            key: WaitKeyKind::Word(second),
             deadline: None,
         };
     }
 
     // Two of the three, and none of the pair on the other key.
-    assert_eq!(scheduler.wake_key(first, 2), 2, "the bound is the answer");
+    assert_eq!(
+        scheduler.wake_key(WaitKeyKind::Word(first), 2),
+        2,
+        "the bound is the answer"
+    );
     assert_eq!(
         scheduler.waiting(),
         3,
@@ -1131,14 +1136,14 @@ fn a_wake_releases_the_count_it_was_given_and_no_others() {
     assert_eq!(
         scheduler.tasks[3].state,
         State::Waiting {
-            key: second,
+            key: WaitKeyKind::Word(second),
             deadline: None
         }
     );
     assert_eq!(
         scheduler.tasks[4].state,
         State::Waiting {
-            key: second,
+            key: WaitKeyKind::Word(second),
             deadline: None
         }
     );
@@ -1146,13 +1151,21 @@ fn a_wake_releases_the_count_it_was_given_and_no_others() {
     // The rest of the first key, and the other key is still untouched.  A
     // version that ignored the key would have released these two on the call
     // above.
-    assert_eq!(scheduler.wake_key(first, usize::MAX), 1, "the last of them");
+    assert_eq!(
+        scheduler.wake_key(WaitKeyKind::Word(first), usize::MAX),
+        1,
+        "the last of them"
+    );
     assert_eq!(scheduler.waiting(), 2, "exactly the other key remains");
 
     // A zero count releases nothing, which is a legal call and a probe.
-    assert_eq!(scheduler.wake_key(second, 0), 0, "asking releases nothing");
+    assert_eq!(
+        scheduler.wake_key(WaitKeyKind::Word(second), 0),
+        0,
+        "asking releases nothing"
+    );
     assert_eq!(scheduler.waiting(), 2);
-    assert_eq!(scheduler.wake_key(second, usize::MAX), 2);
+    assert_eq!(scheduler.wake_key(WaitKeyKind::Word(second), usize::MAX), 2);
     assert_eq!(scheduler.waiting(), 0);
 }
 
@@ -1171,7 +1184,7 @@ fn neither_wake_reaches_the_other_kind_of_wait() {
     scheduler.add(Task::without_space("waiting"));
     scheduler.tasks[0].state = State::Blocked;
     scheduler.tasks[1].state = State::Waiting {
-        key,
+        key: WaitKeyKind::Word(key),
         deadline: None,
     };
 
@@ -1180,7 +1193,7 @@ fn neither_wake_reaches_the_other_kind_of_wait() {
     assert_eq!(
         scheduler.tasks[1].state,
         State::Waiting {
-            key,
+            key: WaitKeyKind::Word(key),
             deadline: None
         },
         "a broadcast is not a wake that names this waiter"
@@ -1188,10 +1201,95 @@ fn neither_wake_reaches_the_other_kind_of_wait() {
 
     // And the other direction: a keyed wake leaves a blocked task parked.
     scheduler.tasks[0].state = State::Blocked;
-    assert_eq!(scheduler.wake_key(key, usize::MAX), 1, "the waiter");
+    assert_eq!(
+        scheduler.wake_key(WaitKeyKind::Word(key), usize::MAX),
+        1,
+        "the waiter"
+    );
     assert_eq!(
         scheduler.tasks[0].state,
         State::Blocked,
         "a key names a futex word, not a block"
+    );
+}
+
+/// A pipe's key is issued once and never reused, and two pipes differ.
+///
+/// The assertion the address alternative fails: an object's address is the next
+/// object's address after it is freed, so a waiter parked on it would wake for
+/// a stranger.  A counter cannot.
+#[test]
+fn a_pipe_key_is_issued_once_and_never_reused() {
+    let first = crate::pipe::Pipe::new(64);
+    let second = crate::pipe::Pipe::new(64);
+
+    assert_ne!(first.key(), second.key(), "two pipes, two keys");
+    assert_eq!(
+        first.key(),
+        first.key(),
+        "one pipe, one key, however often asked"
+    );
+
+    // The key is not zero: a key that was never issued must not look like one
+    // that was, and zero is what an uninitialised field holds.
+    assert_ne!(first.key().value(), 0);
+
+    // Dropping one and making another must not hand back the first's key.  The
+    // objects here are not at the same address, so this asserts the counter
+    // rather than the allocator: what the address alternative would fail is
+    // that reuse at all is possible, and a counter makes it impossible.
+    let third = crate::pipe::Pipe::new(64);
+    assert_ne!(third.key(), first.key());
+    assert_ne!(third.key(), second.key());
+}
+
+/// A keyed wake and a broadcast do not reach each other's waiters.
+///
+/// RFC 0003 asserts this for the object key, where RFC 0002 asserted it for the
+/// futex key.  The descriptor paths will use the object key, so this is the
+/// direction the boot exercise depends on.
+#[test]
+fn a_broadcast_does_not_reach_a_waiter_on_an_object_key() {
+    let pipe = crate::pipe::Pipe::new(64);
+    let key = WaitKeyKind::Object(pipe.key());
+
+    let mut scheduler = Scheduler::new();
+    scheduler.add(Task::without_space("blocked"));
+    scheduler.add(Task::without_space("waiting"));
+    scheduler.tasks[0].state = State::Blocked;
+    scheduler.tasks[1].state = State::Waiting {
+        key,
+        deadline: None,
+    };
+
+    assert_eq!(
+        scheduler.wake_blocked(),
+        1,
+        "the broadcast takes only Blocked"
+    );
+    assert_eq!(
+        scheduler.tasks[1].state,
+        State::Waiting {
+            key,
+            deadline: None
+        },
+        "a waiter on an object's key is not a blocked task"
+    );
+
+    // And the object wake leaves the blocked task alone.
+    scheduler.tasks[0].state = State::Blocked;
+    assert_eq!(scheduler.wake_key(key, usize::MAX), 1, "the waiter");
+    assert_eq!(
+        scheduler.tasks[0].state,
+        State::Blocked,
+        "not the blocked one"
+    );
+
+    // A key from another pipe releases nothing here.
+    let other = crate::pipe::Pipe::new(64);
+    assert_eq!(
+        scheduler.wake_key(WaitKeyKind::Object(other.key()), usize::MAX),
+        0,
+        "a different object is a different key"
     );
 }

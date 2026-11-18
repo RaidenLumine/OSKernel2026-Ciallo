@@ -16,8 +16,8 @@
 use arch::Context;
 
 use super::Scheduler;
-use crate::scheduler::task::FutexKey;
 use crate::scheduler::task::State;
+use crate::scheduler::task::WaitKeyKind;
 
 impl Scheduler {
     /// Put the current task to sleep until the machine's counter reads `until`.
@@ -426,7 +426,13 @@ impl Scheduler {
     /// A blocked call was left unanswered so its wake retries it; a futex wait
     /// returns to the program, which re-reads the word itself.  That is futex's
     /// contract and the reason the kernel never looks at the word again.
-    pub fn wait_on(&mut self, cpu: usize, key: FutexKey, deadline: Option<u64>, frame: &Context) {
+    pub fn wait_on(
+        &mut self,
+        cpu: usize,
+        key: WaitKeyKind,
+        deadline: Option<u64>,
+        frame: &Context,
+    ) {
         if let Some(task) = self.running.get(cpu).copied().flatten()
             && let Some(task) = self.tasks.get_mut(task)
         {
@@ -449,7 +455,7 @@ impl Scheduler {
     pub fn wait_on_unless(
         &mut self,
         cpu: usize,
-        key: FutexKey,
+        key: WaitKeyKind,
         expected: u32,
         deadline: Option<u64>,
         frame: &Context,
@@ -489,7 +495,7 @@ impl Scheduler {
     /// is not fair in any scheduling sense and it is not meant to be: a bound
     /// needs *some* deterministic order, and a caller that wants fairness asks
     /// for more waiters rather than for a different selection rule.
-    pub fn wake_key(&mut self, key: FutexKey, count: usize) -> usize {
+    pub fn wake_key(&mut self, key: WaitKeyKind, count: usize) -> usize {
         let mut woken = 0;
         for task in &mut self.tasks {
             if woken >= count {

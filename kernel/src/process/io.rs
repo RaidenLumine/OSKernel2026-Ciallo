@@ -57,10 +57,18 @@ pub(crate) fn serve_io(
             crate::pipe::Progress::Done(count) => {
                 if count > 0 {
                     let woken = crate::scheduler::wake_blocked();
+                    // The same event through the second wake, so a task parked
+                    // on the pipe's own key is released too.  Both are kept
+                    // because both kinds of waiter exist: a broadcast is
+                    // correct where the waiter re-checks, a key where it
+                    // cannot, and a pipe's reader can be either.
+                    let keyed = crate::scheduler::wake_object(pipe.key(), usize::MAX);
                     arch::serial::write_str("protofire: a local write woke ");
                     arch::serial::write_u32(woken as u32);
-                    arch::serial::write_str(" blocked task(s)\n");
-                    if woken > 0 {
+                    arch::serial::write_str(" blocked and ");
+                    arch::serial::write_u32(keyed as u32);
+                    arch::serial::write_str(" keyed task(s)\n");
+                    if woken + keyed > 0 {
                         // SAFETY: the boot's own IPI path, installed before
                         // any program ran.
                         // SAFETY: the boot's own IPI path, installed before
@@ -133,6 +141,11 @@ pub(crate) fn serve_io(
                 // the next scheduling decision looks.
                 if count > 0 {
                     let woken = crate::scheduler::wake_blocked();
+                    // The second wake, for a reader parked on the pipe's key
+                    // rather than in a broadcast re-check.  Both are kept: a
+                    // pipe's reader can be either kind, and releasing only one
+                    // would leave the other parked with the bytes in the ring.
+                    let keyed = crate::scheduler::wake_object(pipe.key(), usize::MAX);
                     // Reported **whether or not a task was blocked**.  The
                     // count is the fact, and zero is a fact: the reader was
                     // already awake, or had not yet reached its wait, and the
@@ -143,8 +156,10 @@ pub(crate) fn serve_io(
                     // a boot that did everything right.
                     arch::serial::write_str("protofire: a write woke ");
                     arch::serial::write_u32(woken as u32);
-                    arch::serial::write_str(" blocked task(s)\n");
-                    if woken > 0 {
+                    arch::serial::write_str(" blocked and ");
+                    arch::serial::write_u32(keyed as u32);
+                    arch::serial::write_str(" keyed task(s)\n");
+                    if woken + keyed > 0 {
                         // The task that woke may be held by another CPU, and
                         // that CPU is parked in a wait whose own clock may not
                         // move: without this, the woken task stays Runnable
@@ -829,14 +844,26 @@ pub(crate) fn serve_io(
         // write would have woken.  Waking a reader whose pipe still has
         // another write handle is harmless: it retries its read, sees a
         // writer, and parks again.
-        let closes_a_write_end = crate::pipe::lookup_for(call.arguments[0], caller)
+        // The key has to be taken **before** the close, for the reason the
+        // comment above gives about the end itself: afterwards the descriptor
+        // is gone and nothing can tell one pipe from a file.
+        let closing_end = crate::pipe::lookup_for(call.arguments[0], caller);
+        let closes_a_write_end = closing_end
+            .as_ref()
             .is_some_and(|end| end.kind() == crate::pipe::Kind::Write);
+        let closing_key = closing_end.as_ref().map(|end| end.pipe().key());
         let mut context = syscall::SyscallContext::new(number, [call.arguments[0], 0, 0, 0, 0, 0])
             .with_identity(security::mac::MAC_TYPE_SYSTEM)
             .with_caller(crate::scheduler::current_pid().unwrap_or(crate::programs::BOOT_PROCESS));
         let outcome = through_registry(&mut context, None, None, None);
         if closes_a_write_end && matches!(outcome, CallOutcome::Return(0)) {
             let woken = crate::scheduler::wake_blocked();
+            // The same fact through the second wake, for a reader parked on
+            // the pipe's key.  A reader that cannot re-check is released by
+            // this and by nothing else.
+            let keyed = closing_key
+                .map(|key| crate::scheduler::wake_object(key, usize::MAX))
+                .unwrap_or(0);
             // Reported whether or not anyone was blocked, for the reason the
             // write's wake is: the count is the fact, and a zero means the
             // reader was already awake.  A line printed only on the non-zero
@@ -844,7 +871,9 @@ pub(crate) fn serve_io(
             // having happened.
             arch::serial::write_str("protofire: a close woke ");
             arch::serial::write_u32(woken as u32);
-            arch::serial::write_str(" blocked task(s)\n");
+            arch::serial::write_str(" blocked and ");
+            arch::serial::write_u32(keyed as u32);
+            arch::serial::write_str(" keyed task(s)\n");
             if woken > 0 {
                 // The task that woke may be held by another CPU parked in a
                 // wait, and only the IPI ends that wait.

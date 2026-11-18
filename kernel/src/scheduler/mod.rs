@@ -68,6 +68,8 @@ use arch::CallFrame;
 #[cfg(target_os = "none")]
 use crate::address_space::AddressSpace;
 use crate::scheduler::task::FutexKey;
+use crate::scheduler::task::WaitKey;
+use crate::scheduler::task::WaitKeyKind;
 
 /// The scheduler the boot installed, behind the lock every CPU takes.
 ///
@@ -829,9 +831,9 @@ pub fn wait_on_futex_unless(
 ) -> Option<bool> {
     let cpu = this_cpu();
     with_scheduler(|scheduler| {
-        scheduler
-            .as_mut()
-            .and_then(|s| s.wait_on_unless(cpu, key, expected, deadline, frame, read))
+        scheduler.as_mut().and_then(|s| {
+            s.wait_on_unless(cpu, WaitKeyKind::Word(key), expected, deadline, frame, read)
+        })
     })
 }
 
@@ -862,7 +864,44 @@ pub fn deadline_in_microseconds(microseconds: u64) -> Option<u64> {
 /// non-zero, for the reason `wake_blocked`'s callers do: a task parked on
 /// another CPU is woken in the table but that CPU has to be told to look.
 pub fn wake_futex(key: FutexKey, count: usize) -> usize {
-    with_scheduler(|scheduler| scheduler.as_mut().map_or(0, |s| s.wake_key(key, count)))
+    with_scheduler(|scheduler| {
+        scheduler
+            .as_mut()
+            .map_or(0, |s| s.wake_key(WaitKeyKind::Word(key), count))
+    })
+}
+
+/// Park the calling task on a kernel object's key, unless the caller's
+/// question answers first.
+///
+/// The object counterpart of [`wait_on_futex_unless`], and it takes the same
+/// closure for the same reason: the question has to run inside the scheduler's
+/// lock, or a wake can fire between the answer and the park.  For a pipe the
+/// question is "are there bytes" and the answer is a `bool` rather than the
+/// word's value, which is why the closure returns one.
+pub fn wait_on_object_unless(
+    key: WaitKey,
+    deadline: Option<u64>,
+    frame: &arch::Context,
+    settled: impl FnOnce() -> bool,
+) -> Option<bool> {
+    let cpu = this_cpu();
+    with_scheduler(|scheduler| {
+        scheduler.as_mut().and_then(|s| {
+            s.wait_on_unless(cpu, WaitKeyKind::Object(key), 1, deadline, frame, || {
+                u32::from(settled())
+            })
+        })
+    })
+}
+
+/// Release up to `count` tasks parked on an object's key.
+pub fn wake_object(key: WaitKey, count: usize) -> usize {
+    with_scheduler(|scheduler| {
+        scheduler
+            .as_mut()
+            .map_or(0, |s| s.wake_key(WaitKeyKind::Object(key), count))
+    })
 }
 
 /// How many tasks are parked on a futex key, for the boot's own report.
