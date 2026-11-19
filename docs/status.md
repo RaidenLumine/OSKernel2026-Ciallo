@@ -640,6 +640,26 @@ Measured: with the mask not stored the boot exits 285; with the filter
 removed the host test `a_pinned_task_is_not_selected_on_an_excluded_cpu`
 fails.
 
+**Process control.**  `Prctl` serves exactly two options, `PR_SET_NAME` and
+`PR_GET_NAME`, because those two do something a caller can observe: the name
+is copied into the task and read back from it.  Every other option is
+`InvalidArgument`, and that is the row's decision rather than an omission.
+The archived tree answered most of them with "acknowledge and do nothing":
+`PR_SET_SECCOMP` returned success and installed no filter, `PR_SET_SECUREBITS`
+took a word and stored nothing.  A program told its request landed when
+nothing acted on it has been lied to, and this tree refuses that shape.
+`KernelLog`, `Ptrace` and `Seccomp` stay refused for their own reasons,
+written where the calls are served.  The boot sets a name, reads it back and
+compares it byte for byte, then asserts that an option this build does not
+serve is an error.  Required on all four machines:
+
+```
+protofire: named itself and read the name back
+```
+
+Measured: with the get answering a length without copying the bytes, the
+comparison fails and the boot never reaches its statuses line.
+
 The user stack is **one page**, and that is what the listing buffer's size
 is decided by: four records, not the twenty the machine has, because a
 buffer large enough to hold everything overflowed the stack, measured as an

@@ -1947,6 +1947,35 @@ pub extern "C" fn _start() -> ! {
     insist(user_abi::sys_sched_set_affinity(ALL_CPUS_MASK));
     user_abi::sys_write_debug(b"protofire: pinned a process and read its mask back\n");
 
+    // `Prctl`'s two real options, and the refusal of one it does not have.
+    //
+    // The name is set, read back, and compared byte for byte: a `GET` that
+    // answered a length without copying, or a `SET` that stored nothing,
+    // would pass a check that only asked for "no error".  The refusal is the
+    // other half: an option this build does not serve must be an error, and a
+    // success there would be a program believing a request landed.
+    let name = b"initname\0";
+    insist(user_abi::sys_prctl(
+        user_abi::PR_SET_NAME,
+        name.as_ptr() as usize,
+    ));
+    let mut readback = [0u8; 16];
+    let copied = insist(user_abi::sys_prctl(
+        user_abi::PR_GET_NAME,
+        readback.as_mut_ptr() as usize,
+    ));
+    if copied != name.len() - 1 || &readback[..copied] != b"initname" {
+        sys_exit(289);
+    }
+    // An option this build does not serve is refused, and the option chosen
+    // is `PR_SET_SECCOMP`'s number, which the archived tree answered "ok" to
+    // while doing nothing.
+    let refused = user_abi::sys_prctl(22, 1);
+    if !user_abi::is_error_status(refused) {
+        sys_exit(290);
+    }
+    user_abi::sys_write_debug(b"protofire: named itself and read the name back\n");
+
     sys_exit(first)
 }
 

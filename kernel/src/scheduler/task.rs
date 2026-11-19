@@ -295,6 +295,17 @@ pub struct Task {
     /// task's own CPU is the only writer while the task runs, the same
     /// single-writer rule the suspend's restore slot keeps.
     pub(crate) wait_until: Option<u64>,
+    /// The name a program gave itself with `Prctl`'s `PR_SET_NAME`, and its
+    /// length.
+    ///
+    /// A separate buffer from `name`, which is the boot's own label for the
+    /// task and is `&'static str`: this one a program writes at run time and
+    /// reads back, so it is a fixed array with a length rather than a slice.
+    /// Sixteen bytes is the ABI's bound, and the reason the record can be
+    /// copied out without an allocation.
+    pub(crate) process_name: [u8; PROCESS_NAME_MAX],
+    /// How many of `process_name`'s bytes are the name.
+    pub(crate) process_name_len: usize,
     /// The CPUs this process may run on, one bit per CPU slot.
     ///
     /// **This is an affinity**, and it is the one field the scheduler filters
@@ -393,6 +404,13 @@ pub(crate) struct PendingSignal {
     pub(crate) payload: usize,
 }
 
+/// The most bytes a `PR_SET_NAME` name may hold.
+///
+/// The common ABI's bound, and the size of the task's own buffer: a name is
+/// copied in, read back and compared, and a longer one would be a string a
+/// caller could hold that the kernel silently shortened.
+pub const PROCESS_NAME_MAX: usize = 16;
+
 /// How many unsent signals one task holds.
 pub(crate) const TASK_SIGNAL_QUEUE: usize = 8;
 
@@ -474,6 +492,8 @@ impl Task {
             signal_mask: 0,
             suspend_restore: None,
             wait_until: None,
+            process_name: [0; PROCESS_NAME_MAX],
+            process_name_len: 0,
             cpu_affinity: crate::scheduler::UNPINNED_AFFINITY,
             user_id: security::token::ROOT_USER_ID,
             group_id: security::token::ROOT_GROUP_ID,
@@ -505,6 +525,8 @@ impl Task {
             signal_mask: 0,
             suspend_restore: None,
             wait_until: None,
+            process_name: [0; PROCESS_NAME_MAX],
+            process_name_len: 0,
             cpu_affinity: crate::scheduler::UNPINNED_AFFINITY,
             user_id: security::token::ROOT_USER_ID,
             group_id: security::token::ROOT_GROUP_ID,

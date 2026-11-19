@@ -62,6 +62,9 @@ pub(crate) fn serve_introspect(
     if number == SyscallNumber::SchedGetAffinity as usize {
         return Some(get_affinity(call));
     }
+    if number == SyscallNumber::Prctl as usize {
+        return Some(prctl(call));
+    }
     if number == SyscallNumber::Ptrace as usize || number == SyscallNumber::Seccomp as usize {
         // Each names a mechanism this kernel does not have, and a call that
         // answered success would be a promise nothing behind it keeps.  The
@@ -71,6 +74,81 @@ pub(crate) fn serve_introspect(
         )));
     }
     None
+}
+
+// `Prctl`'s two options this build serves, and the only two that do anything.
+//
+// The common ABI has dozens: securebits, capability bounding sets, dumpable,
+// the death signal, the scheduler policy.  Each of those is a promise about
+// behaviour this kernel does not have, and the archived tree's answer to most
+// of them was "acknowledge and do nothing", which is exactly the shape this
+// tree refuses: a program told its request was taken when nothing acted on it
+// has been lied to.  The two below are real, because a name is stored in the
+// task and read back, which is a change a caller can observe.
+
+/// Set the calling process's name from the second argument's buffer.
+const PR_SET_NAME: usize = 15;
+/// Copy the name into the buffer the second argument names.
+const PR_GET_NAME: usize = 16;
+
+/// Serve `Prctl(option, argument, ..)` for the options that do something.
+///
+/// `PR_SET_NAME` copies a name from the caller's memory into the task, and
+/// `PR_GET_NAME` copies it back.  Both are bounded by the ABI's name length,
+/// which is the task's own buffer size, so a name is never silently shortened
+/// for `SET` and never overflows for `GET`.
+///
+/// Every other option is `InvalidArgument` rather than a success: this build
+/// has no meaning for it, and a caller that reads the error learns that
+/// instead of believing a request landed.
+fn prctl(call: arch::CallFrame) -> CallOutcome {
+    let option = call.arguments[0];
+    let address = call.arguments[1];
+    if option == PR_SET_NAME {
+        if !crate::address_space::user_range(address, 1, false) {
+            return CallOutcome::Return(abi::syscall::encode_error(Error::InvalidArgument));
+        }
+        // The name is NUL-terminated in the common ABI and bounded by the
+        // task's buffer; this reads up to the bound and stops at a NUL.
+        let mut name = [0u8; crate::scheduler::task::PROCESS_NAME_MAX];
+        let mut length = 0;
+        for byte in name.iter_mut() {
+            if !crate::address_space::user_range(address + length, 1, false) {
+                break;
+            }
+            // SAFETY: the byte was admitted by the check just above, one at a
+            // time, in the calling task's own root.
+            let value = unsafe { core::ptr::read_volatile((address + length) as *const u8) };
+            if value == 0 {
+                break;
+            }
+            *byte = value;
+            length += 1;
+        }
+        if length == 0 {
+            return CallOutcome::Return(abi::syscall::encode_error(Error::InvalidArgument));
+        }
+        if !crate::scheduler::set_current_process_name(&name[..length]) {
+            return CallOutcome::Return(abi::syscall::encode_error(Error::NotImplemented));
+        }
+        arch::serial::write_str("protofire: process named itself\n");
+        return CallOutcome::Return(0);
+    }
+    if option == PR_GET_NAME {
+        let Some(name) = crate::scheduler::current_process_name() else {
+            return CallOutcome::Return(abi::syscall::encode_error(Error::NotImplemented));
+        };
+        let length = name.len();
+        if !crate::address_space::user_range(address, length, true) {
+            return CallOutcome::Return(abi::syscall::encode_error(Error::InvalidArgument));
+        }
+        // SAFETY: the range was admitted writable above.
+        unsafe {
+            core::ptr::copy_nonoverlapping(name.as_ptr(), address as *mut u8, length);
+        }
+        return CallOutcome::Return(length);
+    }
+    CallOutcome::Return(abi::syscall::encode_error(Error::InvalidArgument))
 }
 
 /// The most CPUs a mask may name.

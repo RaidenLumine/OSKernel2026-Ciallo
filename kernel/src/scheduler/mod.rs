@@ -187,6 +187,22 @@ pub fn die_from_fault(frame: &mut arch::Context, vector: usize, address: usize) 
 /// ABI's ceiling, which is the largest mask a program can receive as a value.
 pub const UNPINNED_AFFINITY: u64 = (1u64 << AFFINITY_MASK_BITS) - 1;
 
+/// The name the calling process gave itself, for `Prctl`'s get.
+pub fn current_process_name() -> Option<alloc::vec::Vec<u8>> {
+    let cpu = this_cpu();
+    with_scheduler(|scheduler| scheduler.as_ref().and_then(|s| s.current_name_at(cpu)))
+}
+
+/// Set the calling process's name, for `Prctl`'s set.
+pub fn set_current_process_name(name: &[u8]) -> bool {
+    let cpu = this_cpu();
+    with_scheduler(|scheduler| {
+        scheduler
+            .as_mut()
+            .is_some_and(|s| s.set_current_name(cpu, name))
+    })
+}
+
 /// The CPUs `pid` may run on, or `None` when no task has that pid.
 pub fn affinity_of(pid: u32) -> Option<u64> {
     with_scheduler(|scheduler| scheduler.as_ref().and_then(|s| s.affinity_of(pid)))

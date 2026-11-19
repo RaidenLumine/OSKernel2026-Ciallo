@@ -1391,6 +1391,11 @@ impl Machine {
                 // ignored the mask would still store it, so the stored value
                 // is what the read-back asserts rather than the placement.
                 ("protofire: pinned a process and read its mask back", true),
+                // The `Prctl` exercise: the name set, read back and compared,
+                // plus an option this build does not serve being refused.
+                // Measured: with the get not copying, the comparison fails and
+                // the boot leaves the statuses line.
+                ("protofire: named itself and read the name back", true),
                 // The child's death, as the kernel reports it: which process,
                 // the address its write named, and the status the pair reads.
                 // A prefix, because the address is the program's own code page
@@ -1673,6 +1678,9 @@ impl Machine {
                     // The affinity exercise, for the reason the first list's
                     // comment gives.
                     ("protofire: pinned a process and read its mask back", true),
+                    // The `Prctl` exercise, for the reason the first list's
+                    // comment gives.
+                    ("protofire: named itself and read the name back", true),
                     // The child's death, as the kernel reports it: which
                     // process, the address its write named, and the status
                     // the pair reads.  A prefix, because the address is the
@@ -2903,6 +2911,11 @@ impl Machine {
                 // ignored the mask would still store it, so the stored value
                 // is what the read-back asserts rather than the placement.
                 ("protofire: pinned a process and read its mask back", true),
+                // The `Prctl` exercise: the name set, read back and compared,
+                // plus an option this build does not serve being refused.
+                // Measured: with the get not copying, the comparison fails and
+                // the boot leaves the statuses line.
+                ("protofire: named itself and read the name back", true),
                 // The child's death, as the kernel reports it: which process,
                 // the address its write named, and the status the pair reads.
                 // A prefix, because the address is the program's own code page

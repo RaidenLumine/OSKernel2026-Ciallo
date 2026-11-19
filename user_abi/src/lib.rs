@@ -269,6 +269,12 @@ pub const SYS_EPOLL_CREATE: usize = SyscallNumber::EpollCreate as usize;
 pub const SYS_EPOLL_CTL: usize = SyscallNumber::EpollCtl as usize;
 /// `EpollWait`, the descriptors an instance finds ready.
 pub const SYS_EPOLL_WAIT: usize = SyscallNumber::EpollWait as usize;
+/// `Prctl`, the process-control options this build serves.
+pub const SYS_PRCTL: usize = SyscallNumber::Prctl as usize;
+/// Set the calling process's name.
+pub const PR_SET_NAME: usize = 15;
+/// Copy the calling process's name back.
+pub const PR_GET_NAME: usize = 16;
 /// `SchedSetAffinity`, the CPUs a process may run on.
 pub const SYS_SCHED_SET_AFFINITY: usize = SyscallNumber::SchedSetAffinity as usize;
 /// `SchedGetAffinity`, the mask a process is pinned to.
@@ -1212,6 +1218,16 @@ pub fn sys_event_fd(initial: usize) -> usize {
 #[cfg(target_os = "none")]
 pub fn sys_pipe() -> usize {
     syscall6(SYS_PIPE, 0, 0, 0, 0, 0, 0)
+}
+
+/// `prctl(option, argument)`: the process-control options this build serves.
+///
+/// `PR_SET_NAME` copies a NUL-terminated name from `argument`; `PR_GET_NAME`
+/// copies the name back to it and answers its length.  Every other option is
+/// `InvalidArgument`, because this build has no meaning for it.
+#[cfg(target_os = "none")]
+pub fn sys_prctl(option: usize, argument: usize) -> usize {
+    syscall6(SYS_PRCTL, option, argument, 0, 0, 0, 0)
 }
 
 /// `sched_setaffinity(mask)`: pin the calling process to a mask of CPUs.

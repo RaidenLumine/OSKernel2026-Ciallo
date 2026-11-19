@@ -572,6 +572,27 @@ impl Scheduler {
         self.tasks.get(index).map(|task| task.group_id)
     }
 
+    /// The name the task `cpu` runs gave itself, or `None` when none runs.
+    pub fn current_name_at(&self, cpu: usize) -> Option<alloc::vec::Vec<u8>> {
+        let index = self.running.get(cpu).copied().flatten()?;
+        let task = self.tasks.get(index)?;
+        Some(task.process_name[..task.process_name_len].to_vec())
+    }
+
+    /// Copy `name` into the task `cpu` runs, answering whether one ran.
+    pub fn set_current_name(&mut self, cpu: usize, name: &[u8]) -> bool {
+        let Some(index) = self.running.get(cpu).copied().flatten() else {
+            return false;
+        };
+        let Some(task) = self.tasks.get_mut(index) else {
+            return false;
+        };
+        let length = name.len().min(task.process_name.len());
+        task.process_name[..length].copy_from_slice(&name[..length]);
+        task.process_name_len = length;
+        true
+    }
+
     /// The CPUs `pid` may run on, or `None` when no task has that pid.
     pub fn affinity_of(&self, pid: u32) -> Option<u64> {
         self.tasks
