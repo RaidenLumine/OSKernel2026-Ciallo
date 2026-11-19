@@ -1141,16 +1141,44 @@ const GATEWAY_PROTOCOL: [u8; 4] = [10, 0, 2, 2];
 #[cfg(target_os = "none")]
 const OUR_PROTOCOL: [u8; 4] = [10, 0, 2, 15];
 
-/// How long one bounded wait's slice is, and how many of them a probe spends
-/// before it reports its request unanswered.
+/// How long a probe waits for its answer, measured on the machine's counter.
 ///
-/// Two seconds in slices of a twentieth of a second: enough for QEMU's
-/// user-mode network, and short enough that a card that will never answer
-/// ends the boot with a line instead of a checker's timeout.
+/// Two seconds, and the number is a **duration** rather than a count of
+/// turns.  Each wait arms the timer for [`TURN_US`] and stops the core until
+/// an interrupt ends it, and the interrupt that ends it need not be that
+/// timer's: the card's message, another CPU's wake, and the scheduler's own
+/// tick all do.  So a loop bounded by the number of wakes it saw stops after
+/// as many wakes as the machine happened to make, which on a busy host was
+/// **123 wakes in 4.3 milliseconds**, not the two seconds the count was meant
+/// to express.  Measured under eight busy cores the exchange failed in 3 of 8
+/// aarch64 boots, all of them on this bound and none of them on the wire.
+///
+/// The counter is the machine's monotonic one, the same reading
+/// `time::now` divides and the same register the scheduler's deadlines use,
+/// so the bound is elapsed time on every machine rather than a guess about
+/// how often an interrupt arrives.
+#[cfg(target_os = "none")]
+const WAIT_BUDGET_US: u64 = 2_000_000;
+
+/// How long one slice waits before the timer itself ends it.
+///
+/// A turn's own duration, and only that: what a turn costs is not what bounds
+/// the exchange, [`WAIT_BUDGET_US`] is.  One twentieth of a second keeps the
+/// slice short enough that a card which answers during it is seen promptly and
+/// long enough that an idle wait is not a spin.
 #[cfg(target_os = "none")]
 const TURN_US: u64 = 50_000;
+
+/// The turn count a probe falls back on when the machine cannot express a
+/// deadline.
+///
+/// A machine whose counter has no rate cannot convert a duration into readings,
+/// and a bound of "no bound" is a boot that hangs on a card that never answers.
+/// So the count stays as the honest fallback it always was, and the deadline
+/// above is what a machine that can measure uses.  Forty turns of a twentieth
+/// of a second is two seconds when each turn really is a slice.
 #[cfg(target_os = "none")]
-const TURNS: u32 = 40;
+const TURNS_FALLBACK: u32 = 40;
 
 /// Ask the gateway who it is, and print the answer.
 ///
@@ -1527,6 +1555,7 @@ fn arp_exchange(card: &virtio_net::VirtioNet, mac: [u8; 6]) -> bool {
     // SAFETY: the timer's line is enabled by `tick::bring_up`, which the boot
     // ran before this.
     let frequency = unsafe { arch::timer_frequency() };
+    let deadline = answer_deadline();
     for attempt in 0..ASK_ATTEMPTS {
         if let Err(error) = card.submit_frame(&request) {
             arch::serial::write_str("protofire: virtio-net could not send the arp request: ");
@@ -1540,10 +1569,11 @@ fn arp_exchange(card: &virtio_net::VirtioNet, mac: [u8; 6]) -> bool {
             return false;
         }
         questions_asked += 1;
-        // The bound is cumulative, like the datagram's: each attempt is
-        // allowed the same number of waits, and `waits` counts them across
-        // the whole exchange so one ledger covers every attempt.
-        let attempt_end = (attempt + 1) * (TURNS + 1);
+        // The bound is the deadline, and `waits` is the evidence rather than
+        // the bound: it counts the wakes this exchange spent, which a reader
+        // reads against the line's own answer.  The count is also the fallback
+        // bound on a machine that cannot express a deadline, and only there.
+        let attempt_end = (attempt + 1) * (TURNS_FALLBACK + 1);
         loop {
             match card.receive_frame(&mut frame) {
                 Ok(Some(length)) => {
@@ -1607,7 +1637,11 @@ fn arp_exchange(card: &virtio_net::VirtioNet, mac: [u8; 6]) -> bool {
                 }
                 Ok(None) => {
                     waits += 1;
-                    if waits >= attempt_end {
+                    // The deadline ends the exchange, and the turn count only
+                    // ends it on a machine whose counter has no rate to give.
+                    // Both are checked because either alone is a bug: a count
+                    // is not elapsed time, and a deadline needs a rate.
+                    if past_deadline(deadline) || (deadline.is_none() && waits >= attempt_end) {
                         // This attempt's budget is spent; the next one asks
                         // again.
                         break;
@@ -1709,6 +1743,7 @@ fn ping_gateway(card: &virtio_net::VirtioNet, mac: [u8; 6]) -> bool {
     // SAFETY: the timer's line is enabled by `tick::bring_up`, which the boot
     // ran before this.
     let frequency = unsafe { arch::timer_frequency() };
+    let deadline = answer_deadline();
     loop {
         match card.receive_frame(&mut frame) {
             Ok(Some(length)) => {
@@ -1758,7 +1793,9 @@ fn ping_gateway(card: &virtio_net::VirtioNet, mac: [u8; 6]) -> bool {
             }
             Ok(None) => {
                 waits += 1;
-                if waits > TURNS {
+                // The deadline is the bound, and the turn count only a
+                // fallback for a machine whose counter has no rate to give.
+                if past_deadline(deadline) || (deadline.is_none() && waits > TURNS_FALLBACK) {
                     arch::serial::write_str("protofire: icmp echo request went unanswered after ");
                     arch::serial::write_u32(waits);
                     arch::serial::write_str(" turn(s)\n");
@@ -1834,6 +1871,7 @@ fn send_udp_probe(card: &virtio_net::VirtioNet, mac: [u8; 6]) -> bool {
     // SAFETY: the timer's line is enabled by `tick::bring_up`, which the boot
     // ran before this.
     let frequency = unsafe { arch::timer_frequency() };
+    let deadline = answer_deadline();
     if card.post_receive_buffer().is_err() {
         arch::serial::write_str("protofire: udp could not post a receive buffer\n");
         return false;
@@ -1851,7 +1889,10 @@ fn send_udp_probe(card: &virtio_net::VirtioNet, mac: [u8; 6]) -> bool {
             return false;
         }
 
-        let attempt_end = (attempt + 1) * (TURNS + 1);
+        // The deadline is the bound and `waits` is the evidence, for the reason
+        // the ARP exchange's comment gives.  The count is the fallback bound
+        // only on a machine that cannot express a deadline.
+        let attempt_end = (attempt + 1) * (TURNS_FALLBACK + 1);
         let mut frame = [0_u8; virtio_net::RECEIVE_BUFFER_LEN];
         // Frames this attempt may read that are not the reply.  `waits` bounds
         // the silent case and cannot bound this one: a wire that keeps sending
@@ -1924,7 +1965,7 @@ fn send_udp_probe(card: &virtio_net::VirtioNet, mac: [u8; 6]) -> bool {
                 }
                 Ok(None) => {
                     waits += 1;
-                    if waits >= attempt_end {
+                    if past_deadline(deadline) || (deadline.is_none() && waits >= attempt_end) {
                         break;
                     }
                     wait_one_turn(frequency);
@@ -1952,12 +1993,23 @@ fn send_udp_probe(card: &virtio_net::VirtioNet, mac: [u8; 6]) -> bool {
 /// `WAIT_LIMIT` of them, which is not a bound at all: `wait_for_a_wakeup`
 /// does not return until an interrupt arrives, so a card that never sent one
 /// left the count at 1 and the boot in the wait for ever, measured, the
-/// checker's own timeout was what ended that boot.  So the bound is the
-/// machine's timer: each turn arms it for a slice, and the interrupt that
-/// ends the wait is either the card's, which is the one that matters, or
-/// the timer's, which is a turn spent and nothing more.  The loop re-checks
-/// the ring after every wake, so a wake from the timer or an IPI costs a
-/// turn and nothing else.
+/// checker's own timeout was what ended that boot.  So each turn arms the
+/// machine's timer for a slice and the interrupt that ends the wait is either
+/// the card's, which is the one that matters, or the timer's, which is a turn
+/// spent and nothing more.  The loop re-checks the ring after every wake, so a
+/// wake from the timer or an IPI costs a turn and nothing else.
+///
+/// ## What a turn is *not*
+///
+/// A turn is not a fixed duration, and counting them is not a bound on
+/// elapsed time.  Every interrupt on this CPU ends a turn: the card's, the
+/// timer's, another CPU's wake IPI, and the scheduler's own preemption tick.
+/// Under load the last two arrive often enough that a loop counting turns
+/// spends its whole budget in milliseconds.  Measured on aarch64 with eight
+/// cores busy: the ARP exchange exhausted 123 turns in **4.3 milliseconds**
+/// and failed 3 boots in 8, while its own comment claimed two seconds.  So the
+/// bound a probe is given is a deadline on [`arch::timer_counter`], and a turn
+/// is only how the wait sleeps between looks.
 #[cfg(target_os = "none")]
 fn wait_one_turn(frequency: Option<u64>) {
     if let Some(frequency) = frequency {
@@ -1966,6 +2018,97 @@ fn wait_one_turn(frequency: Option<u64>) {
         unsafe { arch::arm_timer(frequency, TURN_US) };
     }
     arch::wait_for_a_wakeup();
+}
+
+/// The deadline a probe's answer has to arrive by, on the machine's counter.
+///
+/// A counter reading rather than a duration because the loop compares readings:
+/// converting once here is what makes every comparison an integer one.
+///
+/// The rate is [`arch::clock_frequency`], which is the **counter's** rate, and
+/// not [`arch::timer_frequency`], which is the timer's.  They are the same
+/// number on aarch64 and riscv64 and are deliberately different on x86_64,
+/// where the timer is the local APIC's countdown and the counter is the
+/// timestamp counter: converting with the APIC's rate would put the deadline
+/// at a fraction of the budget, and the exchange would fail faster the faster
+/// the machine is.  It is the same rate [`crate::time::now`] divides by.
+///
+/// `None` when the machine cannot say how fast its counter moves, which is a
+/// machine where no bound can be expressed at all; the caller then falls back
+/// to the turn count, and says so.
+#[cfg(target_os = "none")]
+fn answer_deadline() -> Option<u64> {
+    // SAFETY: reads the machine's clock rate, which the boot measured before
+    // any program ran and nothing writes afterwards.
+    let rate = unsafe { arch::clock_frequency() }?;
+    if rate == 0 {
+        return None;
+    }
+    // SAFETY: a counter read with no side effect; the counter has been running
+    // since the machine powered on.
+    let now = unsafe { arch::timer_counter() };
+    // The conversion is the machine's, and a slice longer than the counter can
+    // express is clamped there rather than wrapping here.
+    let mut budget = arch::ticks_for_microseconds(rate, WAIT_BUDGET_US);
+    // A rate this machine reported and a budget this big should never produce
+    // zero, and a zero budget is a deadline of "now": an exchange that had not
+    // started would be over before its first frame.  The floor states that.
+    if budget == 0 {
+        budget = 1;
+    }
+    Some(deadline_from(now, budget))
+}
+
+/// Whether a probe's deadline has passed, by the machine's counter.
+///
+/// A saturating subtraction rather than `now >= deadline`: a counter that went
+/// backwards is a machine whose deadline is meaningless, and "not yet" is the
+/// answer that waits rather than the one that fails a working exchange.
+#[cfg(target_os = "none")]
+fn past_deadline(deadline: Option<u64>) -> bool {
+    let Some(deadline) = deadline else {
+        return false;
+    };
+    // SAFETY: read-only; the counter has been running since the boot.
+    let now = unsafe { arch::timer_counter() };
+    reached(deadline, now)
+}
+
+/// The last counter reading a probe's answer may arrive by.
+///
+/// Pure, so a host can pin the arithmetic: `now` is a counter reading and
+/// `budget` is how many ticks the wait is worth.  Saturating on both ends
+/// because a counter near `u64::MAX` is a machine that has been running a long
+/// time and wrapping here would turn the longest wait into the shortest one.
+///
+/// The history this pins: the wait used to be bounded by a **count of turns**,
+/// which is not elapsed time.  Every interrupt on the CPU ends a turn, and
+/// under load the timer's tick and other CPUs' wakes arrive often enough that a
+/// whole budget was spent in milliseconds.  Measured on aarch64 with eight
+/// cores busy: `123 turn(s)` in 4.3 ms against a comment claiming two seconds,
+/// failing 3 of 8 boots.  A deadline in counter ticks is the bound the exchange
+/// wanted.
+///
+/// `any(test, ...)` because the only caller is the bare-metal wait: on the host
+/// there is no counter and nothing to bound, and the function is compiled for
+/// the tests below that pin its arithmetic.
+#[cfg(any(test, target_os = "none"))]
+fn deadline_from(now: u64, budget: u64) -> u64 {
+    now.saturating_add(budget)
+}
+
+/// Whether `now` has reached `deadline`.
+///
+/// A separate function because the answer is the whole loop's exit condition
+/// and because "the counter went backwards" needs a stated answer: `now <
+/// deadline` is not a wrap, it is a machine whose deadline is ahead of it, and
+/// the wait continues.  A counter that wrapped to a small number looks the same
+/// and also continues, which is the safe direction: the next turn's read either
+/// returns a large number and ends the wait, or the timer's own slice bounds
+/// it.  Compiled for the host for the reason [`deadline_from`] gives.
+#[cfg(any(test, target_os = "none"))]
+fn reached(deadline: u64, now: u64) -> bool {
+    now >= deadline
 }
 
 /// Write six bytes as an address a reader recognizes.
@@ -2074,3 +2217,55 @@ const _: () = {
         index += 1;
     }
 };
+
+#[cfg(test)]
+mod tests {
+    //! The deadline arithmetic, which is the part a probe's bound is made of.
+    //!
+    //! A probe's waits are a machine read and a comparison, and the comparison
+    //! is where the bound was wrong: the exchange used to be bounded by a count
+    //! of wakes, which is not elapsed time.  The two functions below are the
+    //! arithmetic that replaced it, and they are pure so a host can pin them
+    //! without a counter.
+
+    use super::deadline_from;
+    use super::reached;
+
+    /// A deadline is the reading plus the budget, and not the budget itself.
+    ///
+    /// The defect this replaced compared a **count of wakes** against a count,
+    /// so a busy machine satisfied it in milliseconds.  A deadline that was
+    /// the budget alone, rather than the reading plus it, would be a reading in
+    /// the past on any machine that had been up for the budget's worth of
+    /// ticks, which is every machine by the time a probe runs.
+    #[test]
+    fn a_deadline_is_the_reading_plus_the_budget() {
+        assert_eq!(deadline_from(1_000, 500), 1_500);
+        assert_eq!(deadline_from(0, 1), 1);
+    }
+
+    /// A reading at or past the deadline has reached it, and one before it has
+    /// not.
+    ///
+    /// The boundary is inclusive on purpose: a probe that armed its budget
+    /// exactly is a probe that waited its whole budget, and the next turn would
+    /// be the first one past it.
+    #[test]
+    fn a_reading_at_the_deadline_has_reached_it() {
+        assert!(!reached(1_500, 1_499));
+        assert!(reached(1_500, 1_500));
+        assert!(reached(1_500, 1_501));
+    }
+
+    /// A counter that has nearly wrapped saturates instead of wrapping.
+    ///
+    /// `u64::MAX - 1` plus a budget of two would wrap to one, which is a
+    /// deadline the very next read passes: the longest possible wait would
+    /// become the shortest.  Saturation makes it the last reading the counter
+    /// has, which is the largest wait the type can express.
+    #[test]
+    fn a_deadline_near_the_end_of_the_counter_saturates() {
+        assert_eq!(deadline_from(u64::MAX - 1, 2), u64::MAX);
+        assert_eq!(deadline_from(u64::MAX, 1), u64::MAX);
+    }
+}

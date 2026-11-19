@@ -1012,6 +1012,15 @@ What that measurement does support is the attribution: **the loss is in QEMU's
 user-mode network, not in the datagram's send**, because both trees lost the
 same earlier exchange and only one of them touched the datagram.
 
+**That attribution was wrong, and the section further down corrects it.**  The
+loss was not the wire giving up on a request; it was the probe giving up on the
+wire.  Its bound was a count of interrupts, and every interrupt on the CPU ends
+one, so under load the count ran out in milliseconds and the exchange was
+declared unanswered while QEMU's answer was still on its way.  Measured at eight
+busy cores: 3 of 8 aarch64 boots failed here, and 0 of 8 once the bound became a
+deadline on the machine's counter.  The resend is still worth having, a wire
+that drops a request is a real thing, and it was not what that 1 in 20 was.
+
 So the resend belongs in the ARP request, and that is where it went.  Measured
 after: **20 of 20 aarch64 boots clean**, against 19 of 20 before.  The number
 is the sample and not the defect's size, and it is written that way because 1
@@ -1108,13 +1117,14 @@ that can end it, and the timer's is the other.
 
 Two things were measured about that loop, and only two:
 
-- **The bound is real.**  With no receive buffer posted, the card has nowhere to
-  put the reply and the loop exhausts its turns: the boot prints `virtio-net
-  arp request went unanswered after 41 turn(s)` and **continues**, rather than
-  stopping in a wait.  That is the difference between a bound and a count that
-  can never be reached, the first version of this change counted turns and was
-  killed by the checker's timeout instead, because `wait_for_a_wakeup` does not
-  return without an interrupt.
+- **The loop does end.**  With no receive buffer posted, the card has nowhere to
+  put the reply and the loop gives up: the boot prints `virtio-net arp request
+  went unanswered after 41 turn(s)` and **continues**, rather than stopping in a
+  wait.  That is the difference between a bound and a count that can never be
+  reached, the first version of this change counted turns and was killed by the
+  checker's timeout instead, because `wait_for_a_wakeup` does not return without
+  an interrupt.  What the bound *was* is the paragraph below, which corrects the
+  word "bound" in this bullet.
 - **The wait branch does not execute on this machine.**  The boot prints
   `virtio-net waited 0 time(s) for the reply`: QEMU puts the reply in the
   receive ring inside the doorbell write, so the ring is already populated when
@@ -1128,6 +1138,29 @@ and it stays a gap rather than a claim: making the wait execute needs a machine
 whose device completes asynchronously, which QEMU's user-mode network is not.
 The count is what the message's own mechanism has for evidence, and it is
 required non-zero on the AIA machine.
+
+**The bound was a count of wakes, and a count of wakes is not elapsed time.**
+Measured later, and it corrects the first bullet above.  Each turn waits for
+*an* interrupt, and the timer's slice is only one of the things that ends one:
+the card's message ends it, another CPU's wake IPI ends it, and the scheduler's
+own preemption tick ends it.  So a loop bounded by the number of wakes it saw is
+bounded by how often the machine happened to interrupt and not by how long it
+waited.  With eight cores busy on the host the ARP exchange spent **123 turns
+in 4.3 milliseconds** and failed 3 of 8 aarch64 boots, while its own comment
+called that count two seconds.  The wire was not the problem: the boots that
+failed here answered the request in 0.5 to 10 milliseconds when they answered
+at all.
+
+The repair is a deadline on the machine's monotonic counter, the same reading
+`time::now` divides and the same register the scheduler's own deadlines use.
+`WAIT_BUDGET_US` is the duration, `answer_deadline` converts it once per
+exchange, and `past_deadline` is the loop's exit condition.  The turn count
+stays as `TURNS_FALLBACK` for a machine whose counter reports no rate, which is
+the one machine where a duration cannot be expressed at all.  Measured after:
+**0 of 8 loaded aarch64 boots failed on the bound**, against 3 of 8 before, on
+the same eight-core load.  Three host tests pin the arithmetic, and two of them
+were confirmed to fail when the sum was replaced by the budget alone and when
+`>=` became `>`.
 
 **The network's first call is served.**  `NetworkStatus` (37) answers from the
 interface the boot's exercise installed, the card up, the hardware address
