@@ -1076,7 +1076,14 @@ impl SyscallTable {
         caller: Option<u32>,
     ) -> Result<alloc::string::String> {
         if dirfd == fs_abi::AT_FDCWD {
-            return fs::path::normalize_path(path, "/");
+            // The caller's own directory, not the root: a program that
+            // changed its directory expects its next relative path to land
+            // under it, and `SetCurrentDir` was a call that did nothing while
+            // this answered `/` every time.
+            let base = crate::scheduler::current_dir()
+                .and_then(|bytes| alloc::string::String::from_utf8(bytes).ok())
+                .unwrap_or_else(|| alloc::string::String::from("/"));
+            return fs::path::normalize_path(path, &base);
         }
         self.check_owner(dirfd, caller)?;
         let descriptor = self
@@ -2031,6 +2038,16 @@ pub fn mq_at(descriptor: usize, caller: Option<u32>) -> Option<Arc<crate::mq::Qu
         Descriptor::Mq { queue, .. } => Some(Arc::clone(queue)),
         _ => None,
     }
+}
+
+/// Look a path up through the namespace, answering whether anything names it.
+///
+/// The question `SetCurrentDir` asks before it moves a program somewhere: a
+/// directory that resolves is one every later relative path can use.
+pub fn lookup_path(path: &str) -> Option<()> {
+    let registry = REGISTRY.lock();
+    let namespace = registry.as_ref()?.namespace()?;
+    namespace.lookup(path).ok().map(|_| ())
 }
 
 /// Every mount in the namespace, as the listing answers them.

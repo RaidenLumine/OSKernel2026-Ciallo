@@ -187,6 +187,76 @@ pub fn die_from_fault(frame: &mut arch::Context, vector: usize, address: usize) 
 /// ABI's ceiling, which is the largest mask a program can receive as a value.
 pub const UNPINNED_AFFINITY: u64 = (1u64 << AFFINITY_MASK_BITS) - 1;
 
+/// The path the calling process's image was built from.
+pub fn current_image_path() -> Option<alloc::vec::Vec<u8>> {
+    #[cfg(target_os = "none")]
+    {
+        let cpu = this_cpu();
+        with_scheduler(|scheduler| {
+            let scheduler = scheduler.as_ref()?;
+            let index = scheduler.running.get(cpu).copied().flatten()?;
+            let task = scheduler.tasks.get(index)?;
+            Some(task.image_path[..task.image_path_len].to_vec())
+        })
+    }
+    #[cfg(not(target_os = "none"))]
+    {
+        None
+    }
+}
+
+/// The address the caller's image path sits at, read out of its own hand-over
+/// block.
+///
+/// The `exec` block's first word is a pointer to the NUL-terminated path the
+/// kernel wrote beside it, and a program's stack pointer starts at that word.
+/// This reads it back rather than keeping a second copy on the task, which
+/// would be a path the two could disagree about.
+///
+/// `None` when the calling task has no context to read, and on a host.
+pub fn image_path_pointer() -> Option<usize> {
+    #[cfg(target_os = "none")]
+    {
+        let cpu = this_cpu();
+        with_scheduler(|scheduler| {
+            let scheduler = scheduler.as_ref()?;
+            let index = scheduler.running.get(cpu).copied().flatten()?;
+            let task = scheduler.tasks.get(index)?;
+            let stack = arch::stack_pointer(&task.context);
+            // The hand-over word is at the stack pointer, and the pointer it
+            // holds is the path's address.
+            crate::address_space::user_range(stack, ::core::mem::size_of::<usize>(), false).then(
+                || {
+                    // SAFETY: the word was admitted inside the caller's own
+                    // window above; it is the one the kernel wrote when it
+                    // built the image.
+                    unsafe { ::core::ptr::read_volatile(stack as *const usize) }
+                },
+            )
+        })
+    }
+    #[cfg(not(target_os = "none"))]
+    {
+        None
+    }
+}
+
+/// The calling process's current directory.
+pub fn current_dir() -> Option<alloc::vec::Vec<u8>> {
+    let cpu = this_cpu();
+    with_scheduler(|scheduler| scheduler.as_ref().and_then(|s| s.current_dir_at(cpu)))
+}
+
+/// Set the calling process's current directory.
+pub fn set_current_dir(dir: &[u8]) -> bool {
+    let cpu = this_cpu();
+    with_scheduler(|scheduler| {
+        scheduler
+            .as_mut()
+            .is_some_and(|s| s.set_current_dir(cpu, dir))
+    })
+}
+
 /// The name the calling process gave itself, for `Prctl`'s get.
 pub fn current_process_name() -> Option<alloc::vec::Vec<u8>> {
     let cpu = this_cpu();

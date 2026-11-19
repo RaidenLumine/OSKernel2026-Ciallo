@@ -1402,6 +1402,12 @@ impl Machine {
                 // Measured: with the mount not stored the new path never
                 // appears and the boot exits 293.
                 ("protofire: listed, mounted and unmounted", true),
+                // The app's own calls: its image path answered, its directory
+                // moved and a relative path landing under it.  Measured: with
+                // the directory not stored the relative open lands at the
+                // root, the absolute path the exercise checks is absent, and
+                // the boot exits 301.
+                ("protofire: answered its path and moved its directory", true),
                 // The child's death, as the kernel reports it: which process,
                 // the address its write named, and the status the pair reads.
                 // A prefix, because the address is the program's own code page
@@ -1690,6 +1696,9 @@ impl Machine {
                     // The mount exercise, for the reason the first list's
                     // comment gives.
                     ("protofire: listed, mounted and unmounted", true),
+                    // The app's own calls, for the reason the first list's
+                    // comment gives.
+                    ("protofire: answered its path and moved its directory", true),
                     // The child's death, as the kernel reports it: which
                     // process, the address its write named, and the status
                     // the pair reads.  A prefix, because the address is the
@@ -2931,6 +2940,12 @@ impl Machine {
                 // Measured: with the mount not stored the new path never
                 // appears and the boot exits 293.
                 ("protofire: listed, mounted and unmounted", true),
+                // The app's own calls: its image path answered, its directory
+                // moved and a relative path landing under it.  Measured: with
+                // the directory not stored the relative open lands at the
+                // root, the absolute path the exercise checks is absent, and
+                // the boot exits 301.
+                ("protofire: answered its path and moved its directory", true),
                 // The child's death, as the kernel reports it: which process,
                 // the address its write named, and the status the pair reads.
                 // A prefix, because the address is the program's own code page

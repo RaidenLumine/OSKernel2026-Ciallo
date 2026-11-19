@@ -572,6 +572,29 @@ impl Scheduler {
         self.tasks.get(index).map(|task| task.group_id)
     }
 
+    /// The current directory of the task `cpu` runs, or `None`.
+    pub fn current_dir_at(&self, cpu: usize) -> Option<alloc::vec::Vec<u8>> {
+        let index = self.running.get(cpu).copied().flatten()?;
+        let task = self.tasks.get(index)?;
+        Some(task.current_dir[..task.current_dir_len].to_vec())
+    }
+
+    /// Set the current directory of the task `cpu` runs.
+    pub fn set_current_dir(&mut self, cpu: usize, dir: &[u8]) -> bool {
+        let Some(index) = self.running.get(cpu).copied().flatten() else {
+            return false;
+        };
+        let Some(task) = self.tasks.get_mut(index) else {
+            return false;
+        };
+        if dir.is_empty() || dir.len() > task.current_dir.len() {
+            return false;
+        }
+        task.current_dir[..dir.len()].copy_from_slice(dir);
+        task.current_dir_len = dir.len();
+        true
+    }
+
     /// The name the task `cpu` runs gave itself, or `None` when none runs.
     pub fn current_name_at(&self, cpu: usize) -> Option<alloc::vec::Vec<u8>> {
         let index = self.running.get(cpu).copied().flatten()?;

@@ -2029,6 +2029,47 @@ pub extern "C" fn _start() -> ! {
     }
     user_abi::sys_write_debug(b"protofire: listed, mounted and unmounted\n");
 
+    // The app's own calls: its path, its directory, and the two counts that
+    // are zero because there is nothing to count.
+    //
+    // The image path is compared against the one the boot exec'd, which is
+    // the assertion a call answering an empty string would fail.  The
+    // directory moves to `/tmp`, a relative path is created there and found
+    // there, and the directory moves back: the relative file is the proof
+    // that `AT_FDCWD` uses the task's directory rather than the root.
+    if insist(user_abi::sys_arg_count()) != 0 || insist(user_abi::sys_env_count()) != 0 {
+        sys_exit(298);
+    }
+    let mut path_buffer = [0u8; 64];
+    let path_length = insist(user_abi::sys_image_path(&mut path_buffer));
+    if &path_buffer[..path_length] != b"/bin/init" {
+        sys_exit(299);
+    }
+    let mut dir_buffer = [0u8; 64];
+    let dir_length = insist(user_abi::sys_current_dir(&mut dir_buffer));
+    if dir_length != 1 || dir_buffer[0] != b'/' {
+        sys_exit(300);
+    }
+    insist(user_abi::sys_set_current_dir("/tmp"));
+    let relative = insist(user_abi::sys_open(
+        RELATIVE_FILE.as_ptr() as usize,
+        user_abi::OPEN_WRITE_CREATE,
+    ));
+    insist(user_abi::sys_close(relative));
+    // The same relative path resolved from `/` is not the one just made: the
+    // file exists under `/tmp`, which is where the directory said.
+    let absolute = user_abi::sys_open(ABSOLUTE_FILE.as_ptr() as usize, user_abi::OPEN_READ);
+    if user_abi::is_error_status(absolute) {
+        sys_exit(301);
+    }
+    insist(user_abi::sys_close(absolute));
+    insist(user_abi::sys_set_current_dir("/"));
+    // A yield with work outstanding returns, and the line beside it says the
+    // scheduler moved.  A machine with nothing else runnable still comes back
+    // to this task, so the call cannot park for ever.
+    insist(user_abi::sys_yield());
+    user_abi::sys_write_debug(b"protofire: answered its path and moved its directory\n");
+
     sys_exit(first)
 }
 
@@ -2121,6 +2162,18 @@ const EPOLL_PIPE_MARK: u64 = 0x0000_4550_4950;
 /// by its data word, then a deadline answered with zero.
 #[cfg(target_os = "none")]
 const EPOLL_WAITED: usize = 0x5C;
+
+/// The relative path the app exercise creates after changing directory, and
+/// the absolute path it must have landed at.
+///
+/// Each NUL-terminated for `Open`, and the pair is the assertion: a relative
+/// open that resolved against the root instead of `/tmp` would leave the
+/// absolute path absent.
+#[cfg(target_os = "none")]
+const RELATIVE_FILE: &str = "app-exercise-file\0";
+
+#[cfg(target_os = "none")]
+const ABSOLUTE_FILE: &str = "/tmp/app-exercise-file\0";
 
 /// The path the mount exercise creates on its own tmpfs, NUL-terminated for
 /// `Open`.

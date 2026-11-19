@@ -295,6 +295,34 @@ pub struct Task {
     /// task's own CPU is the only writer while the task runs, the same
     /// single-writer rule the suspend's restore slot keeps.
     pub(crate) wait_until: Option<u64>,
+    /// The path this task's image was built from, as bytes.
+    ///
+    /// Written once, when the space is built, and read by `ImagePath`.  It is
+    /// a copy of what the exec block also holds, and the copy exists because
+    /// reading the block back needs the **program's** stack pointer, which a
+    /// syscall does not have in hand: the task's saved context is where it
+    /// last parked, not where it is running.  Measured: reading the block gave
+    /// a pointer of zero.
+    #[cfg(target_os = "none")]
+    pub(crate) image_path: [u8; CURRENT_DIR_MAX],
+    /// How many of `image_path`'s bytes are the path.
+    ///
+    /// Both fields are read only on a machine with programs: a host build has
+    /// no `exec` and no `ImagePath` caller, so the pair is `none`-only and the
+    /// gate that refuses a dead field has nothing to complain about.
+    #[cfg(target_os = "none")]
+    pub(crate) image_path_len: usize,
+    /// The directory a relative path is resolved against, as bytes.
+    ///
+    /// `AT_FDCWD` used to mean "the root" everywhere, which made
+    /// `SetCurrentDir` a call that could not exist: a program that changed it
+    /// would have changed nothing.  The directory is a fixed buffer rather
+    /// than a `String` because a task is not allowed to allocate, and a path
+    /// past the buffer is refused by the call that would set it rather than
+    /// truncated here.
+    pub(crate) current_dir: [u8; CURRENT_DIR_MAX],
+    /// How many of `current_dir`'s bytes are the path.
+    pub(crate) current_dir_len: usize,
     /// The name a program gave itself with `Prctl`'s `PR_SET_NAME`, and its
     /// length.
     ///
@@ -404,6 +432,12 @@ pub(crate) struct PendingSignal {
     pub(crate) payload: usize,
 }
 
+/// The most bytes a current directory may hold.
+///
+/// The mount path bound, which is the longest path any call names, so a
+/// directory a program can enter is one it can also name back.
+pub const CURRENT_DIR_MAX: usize = 255;
+
 /// The most bytes a `PR_SET_NAME` name may hold.
 ///
 /// The common ABI's bound, and the size of the task's own buffer: a name is
@@ -492,6 +526,16 @@ impl Task {
             signal_mask: 0,
             suspend_restore: None,
             wait_until: None,
+            #[cfg(target_os = "none")]
+            image_path: [0; CURRENT_DIR_MAX],
+            #[cfg(target_os = "none")]
+            image_path_len: 0,
+            current_dir: {
+                let mut dir = [0u8; CURRENT_DIR_MAX];
+                dir[0] = b'/';
+                dir
+            },
+            current_dir_len: 1,
             process_name: [0; PROCESS_NAME_MAX],
             process_name_len: 0,
             cpu_affinity: crate::scheduler::UNPINNED_AFFINITY,
@@ -525,6 +569,16 @@ impl Task {
             signal_mask: 0,
             suspend_restore: None,
             wait_until: None,
+            #[cfg(target_os = "none")]
+            image_path: [0; CURRENT_DIR_MAX],
+            #[cfg(target_os = "none")]
+            image_path_len: 0,
+            current_dir: {
+                let mut dir = [0u8; CURRENT_DIR_MAX];
+                dir[0] = b'/';
+                dir
+            },
+            current_dir_len: 1,
             process_name: [0; PROCESS_NAME_MAX],
             process_name_len: 0,
             cpu_affinity: crate::scheduler::UNPINNED_AFFINITY,
@@ -611,6 +665,15 @@ impl Task {
     /// A fork's child inherits what its parent was allowed to run on, for the
     /// same reason it inherits the identity: a child that could run anywhere
     /// while its parent was pinned would be a pin the parent did not get.
+    /// Record the path this task's image was built from.
+    #[cfg(target_os = "none")]
+    pub(crate) fn set_image_path(&mut self, path: &str) {
+        let bytes = path.as_bytes();
+        let length = bytes.len().min(self.image_path.len());
+        self.image_path[..length].copy_from_slice(&bytes[..length]);
+        self.image_path_len = length;
+    }
+
     #[cfg(any(test, target_os = "none"))]
     pub(crate) fn inherit_affinity(&mut self, affinity: u64) {
         self.cpu_affinity = affinity;

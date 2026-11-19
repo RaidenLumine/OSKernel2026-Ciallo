@@ -1118,6 +1118,45 @@ pub(crate) fn serve_io(
             )));
         };
 
+        // **A relative path resolves against the caller's directory.**  The
+        // registry normalises against `/`, which is right for the boot and
+        // wrong for a program that changed its directory: `SetCurrentDir`
+        // would then be a call that answered success while every later
+        // relative open landed somewhere else.  The path is made absolute
+        // here, where the scheduler is reachable, and the registry sees one
+        // path either way.
+        // A second buffer for the resolved path: the caller's bytes are still
+        // borrowed by `path`, and rewriting the array it points into would be
+        // two live borrows of one buffer.
+        let mut resolved_bytes = [0u8; OPEN_PATH_MAX];
+        let path = if path.starts_with('/') {
+            path
+        } else {
+            let base = crate::scheduler::current_dir()
+                .and_then(|bytes| alloc::string::String::from_utf8(bytes).ok())
+                .unwrap_or_else(|| alloc::string::String::from("/"));
+            match fs::path::normalize_path(path, &base) {
+                Ok(resolved) => {
+                    let bytes = resolved.as_bytes();
+                    let length = bytes.len().min(resolved_bytes.len());
+                    resolved_bytes[..length].copy_from_slice(&bytes[..length]);
+                    match core::str::from_utf8(&resolved_bytes[..length]) {
+                        Ok(text) => text,
+                        Err(_) => {
+                            return Some(CallOutcome::Return(abi::syscall::encode_error(
+                                abi::Error::InvalidArgument,
+                            )));
+                        }
+                    }
+                }
+                Err(_) => {
+                    return Some(CallOutcome::Return(abi::syscall::encode_error(
+                        abi::Error::InvalidArgument,
+                    )));
+                }
+            }
+        };
+
         // The caller's identity is the boot's own label.  A program this boot
         // started speaks with the boot's voice; there is no per-process label
         // yet, and the change that introduces one is the change that decides

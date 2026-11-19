@@ -100,6 +100,13 @@ impl Scheduler {
 
         let mut child = Task::new("child", 0, 0, child_space);
         child.identify(pid, parent_pid);
+        // A forked child runs the image its parent runs, so its path is the
+        // parent's: the one it was built from is the one the program will
+        // ask about.
+        if let Some(parent) = self.tasks.iter().find(|task| task.pid() == parent_pid) {
+            child.image_path = parent.image_path;
+            child.image_path_len = parent.image_path_len;
+        }
         // The child runs as its parent runs.  Nothing in this ABI changes a
         // running process's identity, so an inherited one is the only one a
         // child can have, and a `fork` that reset it to root would be a child
@@ -480,6 +487,7 @@ impl Scheduler {
 
         let mut child = Task::new("child", entry, block_top, space);
         child.identify(pid, parent_pid);
+        child.set_image_path(path);
         self.admit_task(child);
         Some(pid)
     }
@@ -530,6 +538,10 @@ impl Scheduler {
         // undelivered signals, which is a channel between two images that never
         // agreed to share anything.
         task.clear_image_state();
+        // The new image's path, which is the one the program will read back:
+        // `exec` replaced what the task runs, so the path it was started from
+        // is this call's argument and not the previous image's.
+        task.set_image_path(path);
         // A fresh context, not a copy: the program starts at its own first
         // instruction, on a stack that carries the exec block and nothing from
         // the program it replaced.

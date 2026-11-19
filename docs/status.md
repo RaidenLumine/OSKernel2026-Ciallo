@@ -687,6 +687,34 @@ lists answering two.  Required on all four machines:
 protofire: listed, mounted and unmounted
 ```
 
+**The app's own calls.**  `ImagePath` answers the path the process was
+started from, and the kernel keeps it on the task rather than reading it back
+out of the `exec` block: that block's pointer is reached through the
+**program's** stack pointer, which a syscall does not have in hand, and the
+first version measured the failure as a pointer of zero.  `ArgCount` and
+`EnvCount` answer zero, which is the truth: this kernel hands a program a
+path and nothing else.  `CurrentDir` and `SetCurrentDir` read and write the
+task's directory, and `AT_FDCWD` now resolves against it: it answered the
+root before, which made `SetCurrentDir` a call that answered success while
+nothing moved.  `Yield` gives the CPU up through the scheduler's own switch.
+`AppId`, `AppVersion`, `ManifestPath`, `ArgValue`, `EnvValue`,
+`CompactMemory`, `Mlock`, `Munlock`, `Madvise` and `RestartSyscall` are
+refused by name, each because this build has no meaning for it: a package
+identity it does not have, records the zero counts say do not exist, a
+compactor, a pager, or a saved call to resume.  The boot answers its path,
+moves to `/tmp`, creates a relative path and finds it at the absolute path
+that proves where it landed, then moves back.  Required on all four
+machines:
+
+```
+protofire: answered its path and moved its directory
+```
+
+The relative-path resolution needed one more change beside the handler: the
+registry normalises an `Open` against `/`, which is right for the boot and
+wrong for a program that moved, so the trap path makes the path absolute
+against the caller's directory before the registry sees it.
+
 The user stack is **one page**, and that is what the listing buffer's size
 is decided by: four records, not the twenty the machine has, because a
 buffer large enough to hold everything overflowed the stack, measured as an

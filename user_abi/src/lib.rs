@@ -273,6 +273,18 @@ pub const SYS_EPOLL_CREATE: usize = SyscallNumber::EpollCreate as usize;
 pub const SYS_EPOLL_CTL: usize = SyscallNumber::EpollCtl as usize;
 /// `EpollWait`, the descriptors an instance finds ready.
 pub const SYS_EPOLL_WAIT: usize = SyscallNumber::EpollWait as usize;
+/// `ArgCount`, the program's argument count.
+pub const SYS_ARG_COUNT: usize = SyscallNumber::ArgCount as usize;
+/// `EnvCount`, the program's environment count.
+pub const SYS_ENV_COUNT: usize = SyscallNumber::EnvCount as usize;
+/// `CurrentDir`, where a relative path resolves.
+pub const SYS_CURRENT_DIR: usize = SyscallNumber::CurrentDir as usize;
+/// `SetCurrentDir`, change where a relative path resolves.
+pub const SYS_SET_CURRENT_DIR: usize = SyscallNumber::SetCurrentDir as usize;
+/// `ImagePath`, the path this process was started from.
+pub const SYS_IMAGE_PATH: usize = SyscallNumber::ImagePath as usize;
+/// `Yield`, give the CPU up.
+pub const SYS_YIELD: usize = SyscallNumber::Yield as usize;
 /// `ListMounts`, the namespace as records.
 pub const SYS_LIST_MOUNTS: usize = SyscallNumber::ListMounts as usize;
 /// `Mount`, a filesystem mounted at a path.
@@ -1228,6 +1240,69 @@ pub fn sys_event_fd(initial: usize) -> usize {
 #[cfg(target_os = "none")]
 pub fn sys_pipe() -> usize {
     syscall6(SYS_PIPE, 0, 0, 0, 0, 0, 0)
+}
+
+/// `arg_count()`: how many arguments this program was started with.
+///
+/// Zero, and that is the fact: this kernel hands a program a path and
+/// nothing else.
+#[cfg(target_os = "none")]
+pub fn sys_arg_count() -> usize {
+    syscall6(SYS_ARG_COUNT, 0, 0, 0, 0, 0, 0)
+}
+
+/// `env_count()`: how many environment strings this program has.  Zero.
+#[cfg(target_os = "none")]
+pub fn sys_env_count() -> usize {
+    syscall6(SYS_ENV_COUNT, 0, 0, 0, 0, 0, 0)
+}
+
+/// `current_dir(buffer)`: the calling process's directory.
+#[cfg(target_os = "none")]
+pub fn sys_current_dir(buffer: &mut [u8]) -> usize {
+    syscall6(
+        SYS_CURRENT_DIR,
+        buffer.as_mut_ptr() as usize,
+        buffer.len(),
+        0,
+        0,
+        0,
+        0,
+    )
+}
+
+/// `set_current_dir(path)`: where a relative path resolves from now on.
+#[cfg(target_os = "none")]
+pub fn sys_set_current_dir(path: &str) -> usize {
+    syscall6(
+        SYS_SET_CURRENT_DIR,
+        path.as_ptr() as usize,
+        path.len(),
+        0,
+        0,
+        0,
+        0,
+    )
+}
+
+/// `image_path(buffer)`: the path this process was started from.
+#[cfg(target_os = "none")]
+pub fn sys_image_path(buffer: &mut [u8]) -> usize {
+    syscall6(
+        SYS_IMAGE_PATH,
+        buffer.as_mut_ptr() as usize,
+        buffer.len(),
+        0,
+        0,
+        0,
+        0,
+    )
+}
+
+/// `yield_now()`: give the CPU up and be scheduled again later.
+#[cfg(target_os = "none")]
+pub fn sys_yield() -> usize {
+    syscall6(SYS_YIELD, 0, 0, 0, 0, 0, 0)
 }
 
 /// `list_mounts(record, length)`: how many mount records the buffer holds.
