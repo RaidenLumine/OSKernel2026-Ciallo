@@ -295,6 +295,26 @@ pub struct Task {
     /// task's own CPU is the only writer while the task runs, the same
     /// single-writer rule the suspend's restore slot keeps.
     pub(crate) wait_until: Option<u64>,
+    /// The CPUs this process may run on, one bit per CPU slot.
+    ///
+    /// **This is an affinity**, and it is the one field the scheduler filters
+    /// placement by: a task whose bit for a CPU is clear is not a candidate on
+    /// that CPU, at either scan in `next_runnable`.  The default is every bit
+    /// set, so a task nobody pinned runs anywhere, and `SchedSetAffinity` is
+    /// the only writer.
+    ///
+    /// It is separate from `last_cpu` on purpose: that one says where the task
+    /// was, this says where it may be, and a scheduler that read one for the
+    /// other would pin every task to the CPU it first ran on.
+    ///
+    /// The value is a **width**, and the width is bounded by the ABI rather
+    /// than by taste: an unpinned task's mask is read back through a syscall,
+    /// and a return word at or above `usize::MAX - 14` is an **error code**.
+    /// `u64::MAX` is therefore not a legal answer, which is what the first
+    /// version of the exercise found.  The default is every bit the machine
+    /// could have and nothing above the ABI's ceiling, so a caller reads back
+    /// a mask rather than an error it did not cause.
+    pub(crate) cpu_affinity: u64,
     /// The user and group this process runs as.
     ///
     /// What `GetUid` and `GetGid` answer, and what a fork copies to its
@@ -454,6 +474,7 @@ impl Task {
             signal_mask: 0,
             suspend_restore: None,
             wait_until: None,
+            cpu_affinity: crate::scheduler::UNPINNED_AFFINITY,
             user_id: security::token::ROOT_USER_ID,
             group_id: security::token::ROOT_GROUP_ID,
             signal_handlers: [const { None }; SIGNAL_COUNT],
@@ -484,6 +505,7 @@ impl Task {
             signal_mask: 0,
             suspend_restore: None,
             wait_until: None,
+            cpu_affinity: crate::scheduler::UNPINNED_AFFINITY,
             user_id: security::token::ROOT_USER_ID,
             group_id: security::token::ROOT_GROUP_ID,
             signal_handlers: [const { None }; SIGNAL_COUNT],
@@ -560,6 +582,16 @@ impl Task {
     /// What this process exited with, once it has exited.
     pub fn status(&self) -> Option<usize> {
         self.status
+    }
+
+    /// Copy the parent's affinity, and the identity beside it.
+    ///
+    /// A fork's child inherits what its parent was allowed to run on, for the
+    /// same reason it inherits the identity: a child that could run anywhere
+    /// while its parent was pinned would be a pin the parent did not get.
+    #[cfg(any(test, target_os = "none"))]
+    pub(crate) fn inherit_affinity(&mut self, affinity: u64) {
+        self.cpu_affinity = affinity;
     }
 
     /// Copy `(uid, gid)` from the process that forked this one.

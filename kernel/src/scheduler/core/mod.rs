@@ -572,6 +572,27 @@ impl Scheduler {
         self.tasks.get(index).map(|task| task.group_id)
     }
 
+    /// The CPUs `pid` may run on, or `None` when no task has that pid.
+    pub fn affinity_of(&self, pid: u32) -> Option<u64> {
+        self.tasks
+            .iter()
+            .find(|task| task.pid == pid)
+            .map(|task| task.cpu_affinity)
+    }
+
+    /// Set the CPUs `pid` may run on, answering the mask it had.
+    ///
+    /// A mask of zero is refused by the caller rather than here: this method's
+    /// contract is "store what you are given", and a task that could run
+    /// nowhere would be a task the scheduler never selects, which is a
+    /// livelock dressed as a pin.
+    pub fn set_affinity_of(&mut self, pid: u32, mask: u64) -> Option<u64> {
+        let task = self.tasks.iter_mut().find(|task| task.pid == pid)?;
+        let previous = task.cpu_affinity;
+        task.cpu_affinity = mask;
+        Some(previous)
+    }
+
     /// Whether `pid` holds a pending signal the mask names.
     ///
     /// The walk is the ring's own: a delivery to a handler is not here, and

@@ -1909,6 +1909,44 @@ pub extern "C" fn _start() -> ! {
     }
     user_abi::sys_write_debug(b"protofire: listed the machine's own processes\n");
 
+    // The affinity pin, and the read-back that proves it landed.
+    //
+    // The pin is asserted by reading it back rather than by watching where the
+    // task ran, because placement is the scheduler's and a single-CPU run
+    // cannot tell a pin from its absence.  What a boot can assert is that the
+    // mask is stored, that a zero mask is refused, and that a fork inherits
+    // the pin: all three are answers, not timings.
+    let my_pin = insist(user_abi::sys_sched_get_affinity());
+    if my_pin == 0 {
+        sys_exit(284);
+    }
+    insist(user_abi::sys_sched_set_affinity(1));
+    let pinned = insist(user_abi::sys_sched_get_affinity());
+    if pinned != 1 {
+        sys_exit(285);
+    }
+    // A zero mask is a task nothing would select, so it is refused.
+    let zero = user_abi::sys_sched_set_affinity(0);
+    if !user_abi::is_error_status(zero) {
+        sys_exit(286);
+    }
+    // The pin is inherited, which is the assertion a child can make about
+    // itself: it asks for its own mask and must see this process's.
+    let pin_child = sys_fork();
+    if pin_child == 0 {
+        let inherited = insist(user_abi::sys_sched_get_affinity());
+        sys_exit(if inherited == 1 { PIN_INHERITED } else { 287 });
+    }
+    let pin_status = insist(sys_wait_process_of(pin_child));
+    if pin_status != PIN_INHERITED {
+        sys_exit(288);
+    }
+    // And the pin is put back, so the rest of the boot is not narrowed by this
+    // exercise: a test that left the machine pinned would change what every
+    // later placement could do.
+    insist(user_abi::sys_sched_set_affinity(ALL_CPUS_MASK));
+    user_abi::sys_write_debug(b"protofire: pinned a process and read its mask back\n");
+
     sys_exit(first)
 }
 
@@ -2001,6 +2039,15 @@ const EPOLL_PIPE_MARK: u64 = 0x0000_4550_4950;
 /// by its data word, then a deadline answered with zero.
 #[cfg(target_os = "none")]
 const EPOLL_WAITED: usize = 0x5C;
+
+/// What the pin exercise's child exits with when it inherited its parent's
+/// mask.
+#[cfg(target_os = "none")]
+const PIN_INHERITED: usize = 0x60;
+
+/// Every CPU's bit, which is what a task nobody pinned carries.
+#[cfg(target_os = "none")]
+const ALL_CPUS_MASK: usize = (1 << user_abi::AFFINITY_MASK_BITS) - 1;
 
 /// How many bytes a process listing buffer holds.
 ///

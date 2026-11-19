@@ -91,10 +91,11 @@ impl Scheduler {
             .tasks
             .iter()
             .find(|task| task.pid() == parent_pid)
-            .map(|task| (task.user_id, task.group_id))
+            .map(|task| (task.user_id, task.group_id, task.cpu_affinity))
             .unwrap_or((
                 security::token::ROOT_USER_ID,
                 security::token::ROOT_GROUP_ID,
+                crate::scheduler::UNPINNED_AFFINITY,
             ));
 
         let mut child = Task::new("child", 0, 0, child_space);
@@ -103,7 +104,8 @@ impl Scheduler {
         // running process's identity, so an inherited one is the only one a
         // child can have, and a `fork` that reset it to root would be a child
         // whose `GetUid` is a different answer from the process that made it.
-        child.inherit_identity(parent_identity);
+        child.inherit_identity((parent_identity.0, parent_identity.1));
+        child.inherit_affinity(parent_identity.2);
         // The context, not a fresh one: the child resumes at the instruction
         // after its parent's `fork`, on the stack page the two now share.
         *child.context_mut() = parent_context;

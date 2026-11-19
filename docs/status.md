@@ -125,8 +125,8 @@ ring-3 programs: one that sleeps and maps memory, one blocked on a pipe, and one
 writing to it.  The sleeping one is `/bin/init`, which then does the rest of the
 boot's demonstration itself, it forks, spawns `/bin/shell` twice, exchanges
 signals with each child, and reads the clock and two ABI records, so the boot's
-`every program exited` counts **twenty** exits from the three tasks it
-started: each fork adds a child, and the last one is the introspection
+`every program exited` counts **twenty-one** exits from the three tasks it
+started: each fork adds a child, and the last one is the affinity
 exercise's.
 The four parts below are the same on all three machines, so they are stated
 once.  A machine's own section carries only what differs.
@@ -617,6 +617,28 @@ fault in the fault listing.  Required on all four machines:
 ```
 protofire: listed the machine's own processes
 ```
+
+**Affinity.**  `SchedSetAffinity(mask)` pins the **calling** process, and
+`SchedGetAffinity()` reads the mask back: one argument and no pid, the shape
+the archived tree published, and the only one this build can answer without
+inventing a privilege rule for pinning somebody else.  A task carries the
+mask, `next_runnable` filters both of its scans by it, and a fork inherits
+it.  A zero mask, and a mask none of whose bits names a started CPU, are
+refused: a task the scheduler never selects is a livelock rather than a pin.
+
+The mask's width is bounded by the **error encoding** rather than by the
+machine, and that is the finding of this row: an affinity mask is a call's
+return word, and the ABI's error codes begin fifteen words below
+`usize::MAX`.  An unpinned task's first answer was `u64::MAX`, which every
+caller read back as `InvalidArgument`; the mask is now every bit below the
+ABI's ceiling, measured as an init that exited 291 on a `GetAffinity` it had
+just made succeed.  The exercise asserts that the pin is stored, that a zero
+mask is refused, and that a fork inherits it, and the placement filter
+itself is a **host test's** assertion: a one-CPU boot has nowhere else to
+place a task, so a scheduler that ignored the mask would answer the same.
+Measured: with the mask not stored the boot exits 285; with the filter
+removed the host test `a_pinned_task_is_not_selected_on_an_excluded_cpu`
+fails.
 
 The user stack is **one page**, and that is what the listing buffer's size
 is decided by: four records, not the twenty the machine has, because a

@@ -56,6 +56,12 @@ pub(crate) fn serve_introspect(
             Error::NotImplemented,
         )));
     }
+    if number == SyscallNumber::SchedSetAffinity as usize {
+        return Some(set_affinity(call));
+    }
+    if number == SyscallNumber::SchedGetAffinity as usize {
+        return Some(get_affinity(call));
+    }
     if number == SyscallNumber::Ptrace as usize || number == SyscallNumber::Seccomp as usize {
         // Each names a mechanism this kernel does not have, and a call that
         // answered success would be a promise nothing behind it keeps.  The
@@ -65,6 +71,76 @@ pub(crate) fn serve_introspect(
         )));
     }
     None
+}
+
+/// The most CPUs a mask may name.
+///
+/// The scheduler's own ceiling, because a bit past it would be a pin to a CPU
+/// the machine does not have: the mask would answer "pinned" and the task
+/// would run nowhere.
+const AFFINITY_BITS: u32 = crate::scheduler::AFFINITY_MASK_BITS;
+
+/// Serve `SchedSetAffinity(mask)`: the CPUs the **calling** process may run
+/// on.
+///
+/// One argument, the mask, and no pid: the shape the archived tree published
+/// and the only one this build can answer without inventing a privilege rule
+/// for pinning somebody else.  A program pins itself, which is what a caller
+/// that wants to be placed differently asks for.
+///
+/// A zero mask is refused: it is a task the scheduler never selects, which is
+/// a livelock rather than a pin.  A mask none of whose bits names a started
+/// CPU is refused for the same reason.  The answer is zero, and the caller
+/// reads back what it set with `SchedGetAffinity`.
+fn set_affinity(call: arch::CallFrame) -> CallOutcome {
+    let mask = call.arguments[0] as u64;
+    let Some(pid) = crate::scheduler::current_pid() else {
+        return CallOutcome::Return(abi::syscall::encode_error(Error::NotImplemented));
+    };
+    if mask == 0 {
+        return CallOutcome::Return(abi::syscall::encode_error(Error::InvalidArgument));
+    }
+    // A bit past the CPUs this machine started names a CPU that does not
+    // exist.  A task pinned only to such CPUs would never be selected, which
+    // is a livelock rather than a pin, so the mask is refused when **none** of
+    // its bits names a started CPU: a mask that names two CPUs on a machine
+    // with two is the ordinary case, and one that names three on a machine
+    // with two is a caller asking for more than exists, which the remaining
+    // bits absorb rather than an error.
+    let started = crate::per_cpu::online_count().min(AFFINITY_BITS as usize);
+    let reachable = if started >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << started) - 1
+    };
+    if mask & reachable == 0 {
+        return CallOutcome::Return(abi::syscall::encode_error(Error::InvalidArgument));
+    }
+    match crate::scheduler::set_affinity_of(pid, mask) {
+        Some(_previous) => {
+            arch::serial::write_str("protofire: process ");
+            arch::serial::write_u32(pid);
+            arch::serial::write_str(" pinned to mask ");
+            arch::serial::write_hex(mask);
+            arch::serial::write_str("\n");
+            CallOutcome::Return(0)
+        }
+        None => CallOutcome::Return(abi::syscall::encode_error(Error::NotFound)),
+    }
+}
+
+/// Serve `SchedGetAffinity()`: the mask the calling process is pinned to.
+///
+/// No arguments, the archived ABI's shape: the answer is about the caller,
+/// which is the one process it may ask about without a privilege rule.
+fn get_affinity(_call: arch::CallFrame) -> CallOutcome {
+    let Some(pid) = crate::scheduler::current_pid() else {
+        return CallOutcome::Return(abi::syscall::encode_error(Error::NotImplemented));
+    };
+    match crate::scheduler::affinity_of(pid) {
+        Some(mask) => CallOutcome::Return(mask as usize),
+        None => CallOutcome::Return(abi::syscall::encode_error(Error::NotFound)),
+    }
 }
 
 /// Serve `ListProcesses(record, length)`: how many processes fit, and their

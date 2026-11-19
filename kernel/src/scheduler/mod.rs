@@ -179,6 +179,28 @@ pub fn die_from_fault(frame: &mut arch::Context, vector: usize, address: usize) 
     advance_with_status(frame, true, FAULT_STATUS);
 }
 
+/// What a task nobody pinned carries: every CPU a mask may name.
+///
+/// **Not `u64::MAX`.**  A mask is answered through a syscall, and the ABI's
+/// error codes start at `usize::MAX - 14`, so a full-width mask would be read
+/// back as `InvalidArgument` by every caller.  This is every bit below the
+/// ABI's ceiling, which is the largest mask a program can receive as a value.
+pub const UNPINNED_AFFINITY: u64 = (1u64 << AFFINITY_MASK_BITS) - 1;
+
+/// The CPUs `pid` may run on, or `None` when no task has that pid.
+pub fn affinity_of(pid: u32) -> Option<u64> {
+    with_scheduler(|scheduler| scheduler.as_ref().and_then(|s| s.affinity_of(pid)))
+}
+
+/// Set the CPUs `pid` may run on, answering the mask it had.
+pub fn set_affinity_of(pid: u32, mask: u64) -> Option<u64> {
+    with_scheduler(|scheduler| {
+        scheduler
+            .as_mut()
+            .and_then(|s| s.set_affinity_of(pid, mask))
+    })
+}
+
 /// Every process, as the listing answers them.
 ///
 /// A snapshot: the records are copied out under the lock, because the caller
@@ -1545,6 +1567,14 @@ pub fn current_gid() -> Option<security::token::GroupId> {
 pub fn current_gid() -> Option<security::token::GroupId> {
     None
 }
+
+/// How many bits an affinity mask may name.
+///
+/// Bounded by the ABI rather than by the scheduler: a mask is a return value,
+/// and the top fifteen words of `usize` are error codes.  Choosing this to be
+/// strictly below that floor is what keeps every legal mask a value a caller
+/// can read.
+pub const AFFINITY_MASK_BITS: u32 = abi::introspect::AFFINITY_MASK_BITS;
 
 /// Take the running task's wait deadline, answering what was stored.
 ///

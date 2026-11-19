@@ -209,8 +209,9 @@ pub use abi::fs::SECURITY_DESCRIPTOR_UPDATE_OWNER_UID;
 pub use abi::identity::USER_HOME_MAX;
 pub use abi::identity::USER_NAME_MAX;
 pub use abi::identity::USER_PASSWORD_MAX;
-pub use abi::introspect::FAULT_RECORD_SIZE;
 /// `SIGUSR1`, the signal a program may use for anything of its own.
+pub use abi::introspect::AFFINITY_MASK_BITS;
+pub use abi::introspect::FAULT_RECORD_SIZE;
 pub use abi::introspect::FaultRecord;
 pub use abi::introspect::PROCESS_RECORD_SIZE;
 pub use abi::introspect::PROCESS_STATE_BLOCKED;
@@ -268,6 +269,10 @@ pub const SYS_EPOLL_CREATE: usize = SyscallNumber::EpollCreate as usize;
 pub const SYS_EPOLL_CTL: usize = SyscallNumber::EpollCtl as usize;
 /// `EpollWait`, the descriptors an instance finds ready.
 pub const SYS_EPOLL_WAIT: usize = SyscallNumber::EpollWait as usize;
+/// `SchedSetAffinity`, the CPUs a process may run on.
+pub const SYS_SCHED_SET_AFFINITY: usize = SyscallNumber::SchedSetAffinity as usize;
+/// `SchedGetAffinity`, the mask a process is pinned to.
+pub const SYS_SCHED_GET_AFFINITY: usize = SyscallNumber::SchedGetAffinity as usize;
 /// `GetPid`, the running process's id.
 pub const SYS_GET_PID: usize = SyscallNumber::GetPid as usize;
 /// `ListProcesses`, the machine's processes as records.
@@ -1207,6 +1212,21 @@ pub fn sys_event_fd(initial: usize) -> usize {
 #[cfg(target_os = "none")]
 pub fn sys_pipe() -> usize {
     syscall6(SYS_PIPE, 0, 0, 0, 0, 0, 0)
+}
+
+/// `sched_setaffinity(mask)`: pin the calling process to a mask of CPUs.
+///
+/// The mask is one bit per CPU slot.  A program pins itself: the call takes
+/// no pid, which is the shape this ABI published.
+#[cfg(target_os = "none")]
+pub fn sys_sched_set_affinity(mask: usize) -> usize {
+    syscall6(SYS_SCHED_SET_AFFINITY, mask, 0, 0, 0, 0, 0)
+}
+
+/// `sched_getaffinity()`: the mask the calling process is pinned to.
+#[cfg(target_os = "none")]
+pub fn sys_sched_get_affinity() -> usize {
+    syscall6(SYS_SCHED_GET_AFFINITY, 0, 0, 0, 0, 0, 0)
 }
 
 /// `getpid()`: the running process's id.

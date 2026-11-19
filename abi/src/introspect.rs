@@ -25,6 +25,16 @@
 //! cannot carry, and a field that answered zero for all of them would be a
 //! promise the record could not keep.
 
+/// How many bits a process's CPU-affinity mask may name.
+///
+/// Bounded by the **error encoding** rather than by the machine: an affinity
+/// mask is answered as a call's return word, and the ABI's error codes begin
+/// fifteen words below `usize::MAX`.  A mask naming every bit would be read
+/// back as `InvalidArgument` by every caller, which is what the first version
+/// of the affinity exercise found.  Forty-eight leaves room below that floor
+/// for any machine this kernel could start.
+pub const AFFINITY_MASK_BITS: u32 = 48;
+
 /// A process may be in one of these states, as a listing reports it.
 pub const PROCESS_STATE_RUNNABLE: usize = 0;
 /// Waiting for a deadline.

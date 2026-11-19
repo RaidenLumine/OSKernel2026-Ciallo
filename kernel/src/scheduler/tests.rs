@@ -1514,3 +1514,52 @@ fn a_child_carries_its_parent_s_identity() {
     assert_eq!(scheduler.claim(0), Claim::Took(0));
     assert_eq!(scheduler.current_uid_at(0), Some(4242));
 }
+
+/// A pinned task is not selected on a CPU its mask excludes.
+///
+/// This is the assertion the boot cannot make and the reason the affinity
+/// exercise's own line says "read the mask back" rather than "ran only
+/// there": a single-CPU boot has nowhere else to place a task, so a
+/// scheduler that ignored the mask would run it and answer the same.  Here
+/// two CPUs exist, the mask names one, and the scan must skip it on the
+/// other.
+#[test]
+fn a_pinned_task_is_not_selected_on_an_excluded_cpu() {
+    let mut scheduler = Scheduler::new();
+    scheduler.add(Task::without_space("pinned"));
+    scheduler.tasks[0].identify(1, 0);
+    // Pinned to CPU 0 only.
+    scheduler.tasks[0].cpu_affinity = 1;
+    assert_eq!(scheduler.claim(0), Claim::Took(0), "it runs on its own cpu");
+
+    // The task stops running and becomes runnable again, and CPU 1 asks.
+    scheduler.tasks[0].state = State::Runnable;
+    scheduler.running[0] = None;
+    assert_eq!(
+        scheduler.claim(1),
+        Claim::NothingToRun,
+        "the mask excludes cpu 1, so it is not a candidate there"
+    );
+
+    // Widen the mask and it becomes one.
+    scheduler.tasks[0].cpu_affinity = 0b11;
+    assert_eq!(scheduler.claim(1), Claim::Took(0));
+}
+
+/// A fork's child carries its parent's mask, through the one call that copies
+/// it.
+///
+/// The boot asserts the same thing from ring 3, but this is where the field
+/// and the inheriting call are visible: a child that reset the mask would run
+/// anywhere while its parent could not, which is a pin the parent never got.
+#[test]
+fn a_child_carries_its_parent_s_affinity() {
+    let mut parent = Task::without_space("parent");
+    parent.identify(1, 0);
+    parent.cpu_affinity = 0b10;
+
+    let mut child = Task::without_space("child");
+    child.identify(2, 1);
+    child.inherit_affinity(parent.cpu_affinity);
+    assert_eq!(child.cpu_affinity, 0b10, "the mask crossed the fork");
+}

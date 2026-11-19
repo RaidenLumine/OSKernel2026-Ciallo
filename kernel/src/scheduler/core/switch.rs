@@ -445,7 +445,16 @@ impl Scheduler {
             for offset in 0..self.tasks.len() {
                 let candidate = (start + offset) % self.tasks.len();
                 let task = &self.tasks[candidate];
-                if task.state != State::Runnable || self.is_running_elsewhere(cpu, candidate) {
+                // **The affinity filter, at both scans.**  A task whose bit
+                // for this CPU is clear is not a candidate here at all, and
+                // that is the whole of what `SchedSetAffinity` does: the bind
+                // is this test, and a machine that ignored it would place a
+                // pinned task wherever it liked while telling the caller it
+                // had not.
+                if task.state != State::Runnable
+                    || self.is_running_elsewhere(cpu, candidate)
+                    || task.cpu_affinity & (1u64 << (cpu % 64)) == 0
+                {
                     continue;
                 }
                 let settles = task.last_cpu == cpu || task.last_cpu == usize::MAX;
