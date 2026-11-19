@@ -732,6 +732,23 @@ asserts an unknown label is refused.  Required on all four machines:
 protofire: answered the clock, drained the audit ring and labelled a path
 ```
 
+**The display.**  `GpuDeviceInfo` answers the mode the virtio-gpu device
+gave: width, height, whether the scanout is on, and the format the driver
+paints in.  `GpuSetScanout` paints and presents through the driver, the same
+two calls the boot's own display path makes.  The other seven are 3D, and
+this kernel's display driver speaks **2D** commands only: a `GpuCtxCreate`
+that answered a context id would be a caller holding a number for a context
+nothing created, so the seven are refused by name.  A machine the boot
+started without a display answers `NotFound` for the two that are served, and
+the exercise accepts exactly that refusal and no other.  Required on all four
+machines:
+
+```
+protofire: asked the display and refused a 3d context
+```
+
+Measured: with the width answering zero the boot exits 311.
+
 Measured: with the range answering zero the boot exits 305.  The first
 attempt at that measurement was **invalid rather than negative**: `xtask
 check` reported `Finished in 0.01s`, which is a cached image, so the mutant

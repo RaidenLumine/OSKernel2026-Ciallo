@@ -273,6 +273,12 @@ pub const SYS_EPOLL_CREATE: usize = SyscallNumber::EpollCreate as usize;
 pub const SYS_EPOLL_CTL: usize = SyscallNumber::EpollCtl as usize;
 /// `EpollWait`, the descriptors an instance finds ready.
 pub const SYS_EPOLL_WAIT: usize = SyscallNumber::EpollWait as usize;
+/// `GpuDeviceInfo`, the display's size and state.
+pub const SYS_GPU_DEVICE_INFO: usize = SyscallNumber::GpuDeviceInfo as usize;
+/// `GpuSetScanout`, the display put back on the device.
+pub const SYS_GPU_SET_SCANOUT: usize = SyscallNumber::GpuSetScanout as usize;
+/// `GpuCtxCreate`, a 3D context this build does not have.
+pub const SYS_GPU_CTX_CREATE: usize = SyscallNumber::GpuCtxCreate as usize;
 /// `CpufreqGet`, the CPU's rate in KHz.
 pub const SYS_CPUFREQ_GET: usize = SyscallNumber::CpufreqGet as usize;
 /// `CpufreqSet`, a rate this build cannot set.
@@ -388,6 +394,8 @@ pub use abi::syscall::is_error_status;
 /// Re-exported with `is_error_status` for the same reason: a program that
 /// calls these wrappers and checks a status needs the error the status means,
 /// and it should not have to name `abi` to find out.
+pub const NOT_FOUND: abi::Error = abi::Error::NotFound;
+
 pub fn decode_error(status: usize) -> Option<abi::Error> {
     abi::syscall::decode_result(status).err()
 }
@@ -1258,6 +1266,28 @@ pub fn sys_event_fd(initial: usize) -> usize {
 #[cfg(target_os = "none")]
 pub fn sys_pipe() -> usize {
     syscall6(SYS_PIPE, 0, 0, 0, 0, 0, 0)
+}
+
+/// `gpu_device_info(record)`: the display's width, height, state and format.
+///
+/// A machine with no display device answers `NotFound`.
+#[cfg(target_os = "none")]
+pub fn sys_gpu_device_info(record: &mut [u8]) -> usize {
+    syscall6(
+        SYS_GPU_DEVICE_INFO,
+        record.as_mut_ptr() as usize,
+        record.len(),
+        0,
+        0,
+        0,
+        0,
+    )
+}
+
+/// `gpu_set_scanout()`: put the display back on the device.
+#[cfg(target_os = "none")]
+pub fn sys_gpu_set_scanout() -> usize {
+    syscall6(SYS_GPU_SET_SCANOUT, 0, 0, 0, 0, 0, 0)
 }
 
 /// `cpufreq_get()`: the CPU's rate, in kilohertz.

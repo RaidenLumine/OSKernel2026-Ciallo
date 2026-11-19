@@ -2117,6 +2117,34 @@ pub extern "C" fn _start() -> ! {
         b"protofire: answered the clock, drained the audit ring and labelled a path\n",
     );
 
+    // The display, and the 3D call this build does not have.
+    //
+    // The boot may start a machine with no GPU, so `NotFound` is the ordinary
+    // answer there and the exercise accepts it: what it asserts is that the
+    // call reaches a real device when one exists, not that every machine has
+    // one.  Anything else that fails is a defect this exercise fails on.  The
+    // 3D call is refused on every machine, which is what a caller that wanted
+    // a context must be told.
+    let mut gpu_info = [0u8; 32];
+    let info_answer = user_abi::sys_gpu_device_info(&mut gpu_info);
+    if user_abi::is_error_status(info_answer) {
+        if user_abi::decode_error(info_answer) != Some(user_abi::NOT_FOUND) {
+            sys_exit(310);
+        }
+    } else {
+        let mut width = [0u8; 8];
+        width.copy_from_slice(&gpu_info[..8]);
+        if usize::from_le_bytes(width) == 0 {
+            sys_exit(311);
+        }
+        insist(user_abi::sys_gpu_set_scanout());
+    }
+    let ctx = user_abi::syscall6(user_abi::SYS_GPU_CTX_CREATE, 0, 0, 0, 0, 0, 0);
+    if !user_abi::is_error_status(ctx) {
+        sys_exit(312);
+    }
+    user_abi::sys_write_debug(b"protofire: asked the display and refused a 3d context\n");
+
     sys_exit(first)
 }
 

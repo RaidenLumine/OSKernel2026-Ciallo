@@ -161,6 +161,9 @@ pub fn serve(call: arch::CallFrame, frame: &mut arch::Context) -> arch::CallOutc
     if let Some(outcome) = serve_power(call, frame, number, caller) {
         return outcome;
     }
+    if let Some(outcome) = serve_gpu(call, frame, number, caller) {
+        return outcome;
+    }
 
     // Everything else is a call this boot does not serve.  `encode_error` is
     // the ABI's own encoding, so the program reads the same word it would from
@@ -176,6 +179,8 @@ mod app;
 mod epoll;
 #[cfg(target_os = "none")]
 mod futex;
+#[cfg(target_os = "none")]
+mod gpu;
 #[cfg(target_os = "none")]
 mod identity;
 #[cfg(target_os = "none")]
@@ -205,6 +210,8 @@ use app::serve_app;
 use epoll::serve_epoll;
 #[cfg(target_os = "none")]
 use futex::serve as serve_futex;
+#[cfg(target_os = "none")]
+use gpu::serve_gpu;
 #[cfg(target_os = "none")]
 use identity::serve_identity;
 #[cfg(target_os = "none")]

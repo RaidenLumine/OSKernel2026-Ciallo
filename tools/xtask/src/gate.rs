@@ -1417,6 +1417,15 @@ impl Machine {
                     "protofire: answered the clock, drained the audit ring and labelled a path",
                     true,
                 ),
+                // The display, and the 3D context this build refuses.  The
+                // exercise accepts NotFound for the device, because a machine
+                // may start without one, and this boot's has one: the mode is
+                // answered and the scanout presented.  Measured: with the
+                // width answering zero the boot exits 311.
+                (
+                    "protofire: asked the display and refused a 3d context",
+                    true,
+                ),
                 // The child's death, as the kernel reports it: which process,
                 // the address its write named, and the status the pair reads.
                 // A prefix, because the address is the program's own code page
@@ -1715,6 +1724,13 @@ impl Machine {
                     // the range answering zero the boot exits 305.
                     (
                         "protofire: answered the clock, drained the audit ring and labelled a path",
+                        true,
+                    ),
+                    // The display, and the 3D context this build refuses.
+                    // Measured: with the width answering zero the boot exits
+                    // 311.
+                    (
+                        "protofire: asked the display and refused a 3d context",
                         true,
                     ),
                     // The child's death, as the kernel reports it: which
@@ -2971,6 +2987,12 @@ impl Machine {
                 // zero the boot exits 305.
                 (
                     "protofire: answered the clock, drained the audit ring and labelled a path",
+                    true,
+                ),
+                // The display, and the 3D context this build refuses.
+                // Measured: with the width answering zero the boot exits 311.
+                (
+                    "protofire: asked the display and refused a 3d context",
                     true,
                 ),
                 // The child's death, as the kernel reports it: which process,
