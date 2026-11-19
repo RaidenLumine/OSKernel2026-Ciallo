@@ -95,6 +95,10 @@ async_io = { path = "../async_io" }
 # any other above it, which is what makes it something a kernel may use rather
 # than something a kernel is shaped by.
 crypto = { path = "../libs/crypto" }
+# The audit record, its layout and its ring.  The kernel owns the instance and
+# the syscalls that read it; the crate owns the format, which a parser outside
+# this tree also reads.
+audit = { path = "../libs/audit" }
 
 [lints]
 workspace = true

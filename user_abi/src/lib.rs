@@ -273,6 +273,24 @@ pub const SYS_EPOLL_CREATE: usize = SyscallNumber::EpollCreate as usize;
 pub const SYS_EPOLL_CTL: usize = SyscallNumber::EpollCtl as usize;
 /// `EpollWait`, the descriptors an instance finds ready.
 pub const SYS_EPOLL_WAIT: usize = SyscallNumber::EpollWait as usize;
+/// `CpufreqGet`, the CPU's rate in KHz.
+pub const SYS_CPUFREQ_GET: usize = SyscallNumber::CpufreqGet as usize;
+/// `CpufreqSet`, a rate this build cannot set.
+pub const SYS_CPUFREQ_SET: usize = SyscallNumber::CpufreqSet as usize;
+/// `CpufreqGetRange`, the rate range.
+pub const SYS_CPUFREQ_GET_RANGE: usize = SyscallNumber::CpufreqGetRange as usize;
+/// `AuditSetEnable`, which audit events are recorded.
+pub const SYS_AUDIT_SET_ENABLE: usize = SyscallNumber::AuditSetEnable as usize;
+/// Every audit event type this build defines.
+///
+/// Seven bits, one per type the record's `event_type` byte names.  A caller
+/// that sets a bit above them is refused, which is what makes this the set a
+/// program can ask for rather than a word the kernel stores and never reads.
+pub const AUDIT_ENABLE_ALL: usize = 0x7F;
+/// `AuditReadLog`, the records the ring holds.
+pub const SYS_AUDIT_READ_LOG: usize = SyscallNumber::AuditReadLog as usize;
+/// `MacSetPathType`, a path's MAC label.
+pub const SYS_MAC_SET_PATH_TYPE: usize = SyscallNumber::MacSetPathType as usize;
 /// `ArgCount`, the program's argument count.
 pub const SYS_ARG_COUNT: usize = SyscallNumber::ArgCount as usize;
 /// `EnvCount`, the program's environment count.
@@ -1240,6 +1258,52 @@ pub fn sys_event_fd(initial: usize) -> usize {
 #[cfg(target_os = "none")]
 pub fn sys_pipe() -> usize {
     syscall6(SYS_PIPE, 0, 0, 0, 0, 0, 0)
+}
+
+/// `cpufreq_get()`: the CPU's rate, in kilohertz.
+#[cfg(target_os = "none")]
+pub fn sys_cpufreq_get() -> usize {
+    syscall6(SYS_CPUFREQ_GET, 0, 0, 0, 0, 0, 0)
+}
+
+/// `cpufreq_get_range()`: the minimum and maximum rate, low half then high.
+#[cfg(target_os = "none")]
+pub fn sys_cpufreq_get_range() -> usize {
+    syscall6(SYS_CPUFREQ_GET_RANGE, 0, 0, 0, 0, 0, 0)
+}
+
+/// `audit_set_enable(mask)`: which audit events are recorded.
+#[cfg(target_os = "none")]
+pub fn sys_audit_set_enable(mask: usize) -> usize {
+    syscall6(SYS_AUDIT_SET_ENABLE, mask, 0, 0, 0, 0, 0)
+}
+
+/// `audit_read_log(record)`: the audit records the ring holds.
+#[cfg(target_os = "none")]
+pub fn sys_audit_read_log(record: &mut [u8]) -> usize {
+    syscall6(
+        SYS_AUDIT_READ_LOG,
+        record.as_mut_ptr() as usize,
+        record.len(),
+        0,
+        0,
+        0,
+        0,
+    )
+}
+
+/// `mac_set_path_type(path, label)`: a path's MAC label.
+#[cfg(target_os = "none")]
+pub fn sys_mac_set_path_type(path: &str, label: usize) -> usize {
+    syscall6(
+        SYS_MAC_SET_PATH_TYPE,
+        path.as_ptr() as usize,
+        path.len(),
+        label,
+        0,
+        0,
+        0,
+    )
 }
 
 /// `arg_count()`: how many arguments this program was started with.

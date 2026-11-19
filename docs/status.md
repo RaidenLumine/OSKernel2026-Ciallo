@@ -710,6 +710,34 @@ machines:
 protofire: answered its path and moved its directory
 ```
 
+**The clock, the audit ring and the policy.**  `CpufreqGet` answers the rate
+the machine reported and `CpufreqGetRange` answers a range whose two ends are
+that same number, which is the truth rather than a stub: **no architecture in
+this tree has an interface that sets a CPU's frequency**, so the range that is
+available is one value wide and a caller that scales reads `max == min` and
+knows there is nothing to scale.  `CpufreqSet`, `CpufreqSetGovernor` and
+`CpufreqGetTemp` are refused: the first two have no hardware behind them and
+the third needs a temperature sensor this tree does not read.  `AuditSetEnable`
+stores the event mask and `AuditReadLog` drains the ring, both against the
+record and the buffer `libs/audit` already holds; the ring starts empty and
+this build emits nothing, so the drain answers zero, which is a fact about what
+was emitted rather than about whether the calls work.  `MacSetPathType` labels
+a path for the policy `security` already keeps.  The three package and service
+calls are refused: this tree has no package manager and no service manager.
+The boot reads the rate, checks the range against it, sets the audit mask,
+asserts an undefined bit is refused, drains the empty ring, labels `/tmp` and
+asserts an unknown label is refused.  Required on all four machines:
+
+```
+protofire: answered the clock, drained the audit ring and labelled a path
+```
+
+Measured: with the range answering zero the boot exits 305.  The first
+attempt at that measurement was **invalid rather than negative**: `xtask
+check` reported `Finished in 0.01s`, which is a cached image, so the mutant
+never ran.  Forcing a rebuild showed the failure, which is the rule this
+tree's own instructions state about a probe that did not fire.
+
 The relative-path resolution needed one more change beside the handler: the
 registry normalises an `Open` against `/`, which is right for the boot and
 wrong for a program that moved, so the trap path makes the path absolute

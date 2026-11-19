@@ -263,6 +263,7 @@ dependencies = [
  "allocator",
  "arch",
  "async_io",
+ "audit",
  "block",
  "cell",
  "crypto",

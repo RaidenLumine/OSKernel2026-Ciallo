@@ -1408,6 +1408,15 @@ impl Machine {
                 // root, the absolute path the exercise checks is absent, and
                 // the boot exits 301.
                 ("protofire: answered its path and moved its directory", true),
+                // The clock, the audit ring and a path's label.  The range's
+                // two halves are asserted against the rate, the mask refuses a
+                // bit nothing defines, and the drain answers zero because this
+                // build emits nothing.  Measured: with the range answering
+                // zero the boot exits 305.
+                (
+                    "protofire: answered the clock, drained the audit ring and labelled a path",
+                    true,
+                ),
                 // The child's death, as the kernel reports it: which process,
                 // the address its write named, and the status the pair reads.
                 // A prefix, because the address is the program's own code page
@@ -1699,6 +1708,15 @@ impl Machine {
                     // The app's own calls, for the reason the first list's
                     // comment gives.
                     ("protofire: answered its path and moved its directory", true),
+                    // The clock, the audit ring and a path's label.  The
+                    // range's two halves are asserted against the rate, the
+                    // mask refuses a bit nothing defines, and the drain answers
+                    // zero because this build emits nothing.  Measured: with
+                    // the range answering zero the boot exits 305.
+                    (
+                        "protofire: answered the clock, drained the audit ring and labelled a path",
+                        true,
+                    ),
                     // The child's death, as the kernel reports it: which
                     // process, the address its write named, and the status
                     // the pair reads.  A prefix, because the address is the
@@ -2946,6 +2964,15 @@ impl Machine {
                 // root, the absolute path the exercise checks is absent, and
                 // the boot exits 301.
                 ("protofire: answered its path and moved its directory", true),
+                // The clock, the audit ring and a path's label.  The range's
+                // two halves are asserted against the rate, the mask refuses a
+                // bit nothing defines, and the drain answers zero because this
+                // build emits nothing.  Measured: with the range answering
+                // zero the boot exits 305.
+                (
+                    "protofire: answered the clock, drained the audit ring and labelled a path",
+                    true,
+                ),
                 // The child's death, as the kernel reports it: which process,
                 // the address its write named, and the status the pair reads.
                 // A prefix, because the address is the program's own code page

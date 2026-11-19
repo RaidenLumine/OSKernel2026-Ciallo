@@ -2070,6 +2070,53 @@ pub extern "C" fn _start() -> ! {
     insist(user_abi::sys_yield());
     user_abi::sys_write_debug(b"protofire: answered its path and moved its directory\n");
 
+    // The clock's rate, the audit ring, and a path's label.
+    //
+    // The rate is asserted to be **non-zero**: a call that answered a constant
+    // zero would pass a check that only asked for "no error", and the machine's
+    // own reported rate is the one number this call has to report.  The range's
+    // two halves must agree with it, which is this build's fact: nothing here
+    // sets a frequency, so the range is one value wide.
+    let rate = insist(user_abi::sys_cpufreq_get());
+    if rate == 0 {
+        sys_exit(304);
+    }
+    let range = insist(user_abi::sys_cpufreq_get_range());
+    let minimum = range & 0xFFFF_FFFF;
+    let maximum = (range >> 32) & 0xFFFF_FFFF;
+    if minimum != rate || maximum != rate {
+        sys_exit(305);
+    }
+    // The audit mask takes the ABI's whole set, and a bit nothing defines is
+    // refused.  The ring starts empty and this build emits nothing, so the
+    // drain answers zero: zero is a fact about what was emitted, which the
+    // line beside it says.
+    insist(user_abi::sys_audit_set_enable(user_abi::AUDIT_ENABLE_ALL));
+    let refused_mask = user_abi::sys_audit_set_enable(1 << 40);
+    if !user_abi::is_error_status(refused_mask) {
+        sys_exit(306);
+    }
+    let mut audit = [0u8; 256];
+    let drained = insist(user_abi::sys_audit_read_log(&mut audit));
+    if drained != 0 {
+        sys_exit(307);
+    }
+    // A path label lands, and a label nothing defines is refused.
+    insist(user_abi::sys_mac_set_path_type("/tmp", MAC_USER_LABEL));
+    let bad_label = user_abi::sys_mac_set_path_type("/tmp", 99);
+    if !user_abi::is_error_status(bad_label) {
+        sys_exit(308);
+    }
+    // The two clock calls this build cannot serve are refused rather than
+    // answered, which is what a caller that scales must be told.
+    let set = user_abi::syscall6(user_abi::SYS_CPUFREQ_SET, 1, 0, 0, 0, 0, 0);
+    if !user_abi::is_error_status(set) {
+        sys_exit(309);
+    }
+    user_abi::sys_write_debug(
+        b"protofire: answered the clock, drained the audit ring and labelled a path\n",
+    );
+
     sys_exit(first)
 }
 
@@ -2162,6 +2209,13 @@ const EPOLL_PIPE_MARK: u64 = 0x0000_4550_4950;
 /// by its data word, then a deadline answered with zero.
 #[cfg(target_os = "none")]
 const EPOLL_WAITED: usize = 0x5C;
+
+/// The MAC type `MAC_TYPE_USER`, which is a label the policy knows.
+///
+/// Taken from the ABI rather than invented, because a label the policy does not
+/// define is one every later check refuses to match.
+#[cfg(target_os = "none")]
+const MAC_USER_LABEL: usize = 3;
 
 /// The relative path the app exercise creates after changing directory, and
 /// the absolute path it must have landed at.
