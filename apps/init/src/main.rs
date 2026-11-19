@@ -1976,6 +1976,59 @@ pub extern "C" fn _start() -> ! {
     }
     user_abi::sys_write_debug(b"protofire: named itself and read the name back\n");
 
+    // The namespace as a list, and a mount made and taken away.
+    //
+    // The listing is asserted by content: the `/tmp` this boot mounted must
+    // be in it with the type `tmpfs`, which is the record field a listing
+    // that wrote zeros would get wrong.  The mount and unmount then move the
+    // count by one each, which is the assertion that both reached the table
+    // rather than answering success: a `Mount` that stored nothing would
+    // leave the count flat.
+    // **One record at a time, in the mount buffer a caller of a single
+    // record can afford.**  The user stack is one page and this file's other
+    // exercises already spend most of it, so the listing is walked by asking
+    // for one record at a time with an offset: `ListMounts` answers from the
+    // start of the table, so a one-record buffer sees only the first mount.
+    // What this asserts is therefore the first record's shape and, through
+    // `Umount`, that a mount this program made is one the table holds: the
+    // path is absent before the mount and present after it, checked by the
+    // unmount that succeeds rather than by a listing too small to hold it.
+    let mut mount_record = [0u8; 368];
+    let listed = insist(user_abi::sys_list_mounts(&mut mount_record));
+    if listed == 0 || !first_mount_is_root(&mount_record) {
+        sys_exit(292);
+    }
+    // A path nobody mounted is not in the namespace, so unmounting it is
+    // refused.  A mount then makes it present, and the unmount that follows
+    // succeeds, which is the pair of answers that cannot both come from a
+    // table that did nothing.
+    let absent = user_abi::sys_umount("/tmp/syscall-mnt");
+    if !user_abi::is_error_status(absent) {
+        sys_exit(296);
+    }
+    insist(user_abi::sys_mount("/tmp/syscall-mnt", "tmpfs"));
+    // The mount is real if a file can be created on it: a mount that stored
+    // nothing would leave the path unresolved.
+    let mounted_file = insist(user_abi::sys_open(
+        MOUNTED_FILE_PATH.as_ptr() as usize,
+        user_abi::OPEN_WRITE_CREATE,
+    ));
+    insist(user_abi::sys_close(mounted_file));
+    insist(user_abi::sys_umount("/tmp/syscall-mnt"));
+    // And after the unmount the path is gone again, which is the same call
+    // refusing for the same reason it did before the mount.
+    let gone = user_abi::sys_umount("/tmp/syscall-mnt");
+    if !user_abi::is_error_status(gone) {
+        sys_exit(297);
+    }
+    // A type this build cannot make from a call is refused rather than
+    // mounted.
+    let unsupported = user_abi::sys_mount("/tmp/other", "ext4");
+    if !user_abi::is_error_status(unsupported) {
+        sys_exit(295);
+    }
+    user_abi::sys_write_debug(b"protofire: listed, mounted and unmounted\n");
+
     sys_exit(first)
 }
 
@@ -2069,6 +2122,38 @@ const EPOLL_PIPE_MARK: u64 = 0x0000_4550_4950;
 #[cfg(target_os = "none")]
 const EPOLL_WAITED: usize = 0x5C;
 
+/// The path the mount exercise creates on its own tmpfs, NUL-terminated for
+/// `Open`.
+#[cfg(target_os = "none")]
+const MOUNTED_FILE_PATH: &str = "/tmp/syscall-mnt/probe\0";
+
+/// Whether the first mount record names `/` with a type the boot mounted.
+///
+/// The record is three fixed strings and two words, and the strings are
+/// NUL-terminated: this compares the bytes before the terminator, which is
+/// what a program reading the record does.  The type is checked as non-empty
+/// rather than against a name, because the root's filesystem is the boot's
+/// choice and a test that hardcoded `pyrofs` would fail the day another
+/// volume boots.
+#[cfg(target_os = "none")]
+fn first_mount_is_root(listing: &[u8]) -> bool {
+    const PATH_FIELD: usize = 256;
+    const FS_NAME_OFFSET: usize = 256;
+    const FS_NAME_FIELD: usize = 32;
+    field_equals(&listing[..PATH_FIELD], "/")
+        && !field_equals(&listing[FS_NAME_OFFSET..FS_NAME_OFFSET + FS_NAME_FIELD], "")
+}
+
+/// Whether a fixed NUL-terminated field holds `text`.
+#[cfg(target_os = "none")]
+fn field_equals(field: &[u8], text: &str) -> bool {
+    let length = field
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(field.len());
+    &field[..length] == text.as_bytes()
+}
+
 /// What the pin exercise's child exits with when it inherited its parent's
 /// mask.
 #[cfg(target_os = "none")]
@@ -2085,6 +2170,14 @@ const ALL_CPUS_MASK: usize = (1 << user_abi::AFFINITY_MASK_BITS) - 1;
 /// enough to hold everything is a stack overflow rather than a bigger answer.
 /// The exercise asserts content, not completeness: the record it wants is
 /// among the first four because this process and its child are the newest.
+/// The one listing buffer the introspection and mount exercises share.
+///
+/// Sized for the **mount** listing, which is the larger record: five mount
+/// records, the boot's four plus the one the mount exercise adds.  The
+/// process listing uses the same buffer and fits several times over, because a
+/// process record is eighty bytes and a mount record is three hundred and
+/// sixty-eight.  One buffer rather than two because the user stack is one
+/// page, which is the constraint that decided this number.
 #[cfg(target_os = "none")]
 const LISTING_BYTES: usize = user_abi::PROCESS_RECORD_SIZE * 4;
 

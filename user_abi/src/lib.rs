@@ -202,6 +202,11 @@ pub use abi::epoll::EPOLL_CTL_DEL;
 pub use abi::epoll::EPOLL_EVENT_DATA_OFFSET;
 pub use abi::epoll::EPOLL_EVENT_EVENTS_OFFSET;
 pub use abi::epoll::EPOLL_IN;
+pub use abi::fs::MOUNT_DEVICE_MAX;
+pub use abi::fs::MOUNT_FS_NAME_MAX;
+pub use abi::fs::MOUNT_PATH_MAX;
+/// `SIGUSR1`, the signal a program may use for anything of its own.
+pub use abi::fs::MountInfoRecord;
 pub use abi::fs::SECURITY_DESCRIPTOR_UPDATE_KNOWN_FLAGS;
 pub use abi::fs::SECURITY_DESCRIPTOR_UPDATE_MODE;
 pub use abi::fs::SECURITY_DESCRIPTOR_UPDATE_OWNER_GID;
@@ -209,7 +214,6 @@ pub use abi::fs::SECURITY_DESCRIPTOR_UPDATE_OWNER_UID;
 pub use abi::identity::USER_HOME_MAX;
 pub use abi::identity::USER_NAME_MAX;
 pub use abi::identity::USER_PASSWORD_MAX;
-/// `SIGUSR1`, the signal a program may use for anything of its own.
 pub use abi::introspect::AFFINITY_MASK_BITS;
 pub use abi::introspect::FAULT_RECORD_SIZE;
 pub use abi::introspect::FaultRecord;
@@ -269,6 +273,12 @@ pub const SYS_EPOLL_CREATE: usize = SyscallNumber::EpollCreate as usize;
 pub const SYS_EPOLL_CTL: usize = SyscallNumber::EpollCtl as usize;
 /// `EpollWait`, the descriptors an instance finds ready.
 pub const SYS_EPOLL_WAIT: usize = SyscallNumber::EpollWait as usize;
+/// `ListMounts`, the namespace as records.
+pub const SYS_LIST_MOUNTS: usize = SyscallNumber::ListMounts as usize;
+/// `Mount`, a filesystem mounted at a path.
+pub const SYS_MOUNT: usize = SyscallNumber::Mount as usize;
+/// `Umount`, a mount taken away.
+pub const SYS_UMOUNT: usize = SyscallNumber::Umount as usize;
 /// `Prctl`, the process-control options this build serves.
 pub const SYS_PRCTL: usize = SyscallNumber::Prctl as usize;
 /// Set the calling process's name.
@@ -1218,6 +1228,52 @@ pub fn sys_event_fd(initial: usize) -> usize {
 #[cfg(target_os = "none")]
 pub fn sys_pipe() -> usize {
     syscall6(SYS_PIPE, 0, 0, 0, 0, 0, 0)
+}
+
+/// `list_mounts(record, length)`: how many mount records the buffer holds.
+#[cfg(target_os = "none")]
+pub fn sys_list_mounts(record: &mut [u8]) -> usize {
+    syscall6(
+        SYS_LIST_MOUNTS,
+        record.as_mut_ptr() as usize,
+        record.len(),
+        0,
+        0,
+        0,
+        0,
+    )
+}
+
+/// `mount(target, fstype)`: a filesystem at a path.
+///
+/// `tmpfs` is the one type this build makes from a call; any other is
+/// `Unsupported`, because a filesystem built from a volume the boot probed
+/// cannot be made again from a name.
+#[cfg(target_os = "none")]
+pub fn sys_mount(target: &str, fstype: &str) -> usize {
+    syscall6(
+        SYS_MOUNT,
+        target.as_ptr() as usize,
+        target.len(),
+        fstype.as_ptr() as usize,
+        fstype.len(),
+        0,
+        0,
+    )
+}
+
+/// `umount(target)`: the mount at that path taken away.
+#[cfg(target_os = "none")]
+pub fn sys_umount(target: &str) -> usize {
+    syscall6(
+        SYS_UMOUNT,
+        target.as_ptr() as usize,
+        target.len(),
+        0,
+        0,
+        0,
+        0,
+    )
 }
 
 /// `prctl(option, argument)`: the process-control options this build serves.

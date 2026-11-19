@@ -44,7 +44,7 @@ fn mounted() -> SyscallTable {
         ],
     );
     let mut table = SyscallTable::new();
-    let mut namespace = MountTable::new();
+    let namespace = MountTable::new();
     namespace
         .mount("/", "pyrofs", "boot", Arc::new(volume))
         .expect("mount");
@@ -69,7 +69,7 @@ fn mounted() -> SyscallTable {
 fn writable() -> SyscallTable {
     let volume = TmpFsVolume::new("test-tmpfs", 64 * 1024);
     let mut table = SyscallTable::new();
-    let mut namespace = MountTable::new();
+    let namespace = MountTable::new();
     namespace
         .mount("/", "tmpfs", "memory", Arc::new(volume))
         .expect("mount");
@@ -2020,7 +2020,7 @@ fn a_rename_moves_the_file_and_its_bytes() {
 fn a_rename_across_filesystems_is_refused() {
     let volume = TmpFsVolume::new("test-tmpfs", 64 * 1024);
     let mut table = SyscallTable::new();
-    let mut namespace = MountTable::new();
+    let namespace = MountTable::new();
     namespace
         .mount(
             "/",

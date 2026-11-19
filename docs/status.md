@@ -660,6 +660,33 @@ protofire: named itself and read the name back
 Measured: with the get answering a length without copying the bytes, the
 comparison fails and the boot never reaches its statuses line.
 
+**The namespace as a list.**  `ListMounts` answers the mount table as fixed
+records, `Mount` puts a `tmpfs` at a path, `Umount` takes it away.
+`RepairVolume` and `FuseMount` are refused: the volume checkers exist and no
+volume this boot mounts needs one, and FUSE is a protocol this kernel has no
+client for.  `tmpfs` is the only type a call can mount, because it needs no
+device: every other filesystem here is built from a volume the boot probed,
+and a name cannot reconstruct one.
+
+Making that work needed a change under the family: `MountTable` was held
+through an `Arc` by every resolution path and its `mount` took `&mut self`,
+so a mount could only happen when no other reference existed, which is never
+on a machine with a second CPU.  The list now sits behind a lock inside the
+table, so a mount takes `&self` and no reader gives its reference up.  The
+first version tried `Arc::try_unwrap` and the boot measured the failure: the
+strong count was two, because the table's own field and the caller's clone
+are two, and every mount was refused.
+
+The listing is asserted by **content**, and the exercise's buffer is larger
+than the namespace on purpose: a buffer smaller than the list is filled to
+its limit, so a mount appended at the end is one the listing never shows.  The
+first version asserted a count delta on a two-record buffer and measured both
+lists answering two.  Required on all four machines:
+
+```
+protofire: listed, mounted and unmounted
+```
+
 The user stack is **one page**, and that is what the listing buffer's size
 is decided by: four records, not the twenty the machine has, because a
 buffer large enough to hold everything overflowed the stack, measured as an

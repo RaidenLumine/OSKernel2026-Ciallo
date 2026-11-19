@@ -59,15 +59,24 @@ pub struct MountInfo {
 }
 
 /// The namespace: every mounted filesystem, by the prefix it owns.
+///
+/// The list is behind a lock so that a mount or an unmount takes `&self`.
+/// The table is shared through an `Arc` by every resolution path, and a
+/// mutation that needed `&mut self` would be one every reader had to give its
+/// reference up for: `Mount` would fail whenever another CPU was resolving a
+/// path, which is most of the time.  The lock is taken for the mount call and
+/// for each resolution, and a resolution's hold is one lookup long.
 pub struct MountTable {
-    mounts: Vec<MountPoint>,
+    mounts: sync::Mutex<Vec<MountPoint>>,
 }
 
 impl MountTable {
     /// An empty namespace.  Every lookup answers `NotFound` until something is
     /// mounted.
     pub fn new() -> Self {
-        Self { mounts: Vec::new() }
+        Self {
+            mounts: sync::Mutex::new(Vec::new()),
+        }
     }
 
     /// Mount `fs` at `path`.
@@ -81,15 +90,17 @@ impl MountTable {
     /// reported rather than silent: a mount that quietly disappeared is a
     /// volume whose files are gone with nothing to point at.
     pub fn mount(
-        &mut self,
+        &self,
         path: &str,
         name: &str,
         device: &str,
         fs: Arc<dyn FileSystem>,
     ) -> Result<bool> {
         let path = normalize_path(path, "/")?;
-        let replaced = self.unmount(&path).is_ok();
-        self.mounts.push(MountPoint {
+        let mut mounts = self.mounts.lock();
+        let replaced = mounts.iter().any(|mount| mount.path == path);
+        mounts.retain(|mount| mount.path != path);
+        mounts.push(MountPoint {
             path,
             name: name.to_string(),
             device: device.to_string(),
@@ -99,11 +110,12 @@ impl MountTable {
     }
 
     /// Remove the mount at `path`, and answer whether there was one.
-    pub fn unmount(&mut self, path: &str) -> Result<()> {
+    pub fn unmount(&self, path: &str) -> Result<()> {
         let path = normalize_path(path, "/")?;
-        let before = self.mounts.len();
-        self.mounts.retain(|mount| mount.path != path);
-        if self.mounts.len() == before {
+        let mut mounts = self.mounts.lock();
+        let before = mounts.len();
+        mounts.retain(|mount| mount.path != path);
+        if mounts.len() == before {
             return Err(Error::NotFound);
         }
         Ok(())
@@ -117,8 +129,8 @@ impl MountTable {
     /// a prefix comparison would have claimed.
     pub fn resolve(&self, path: &str) -> Result<(Arc<dyn FileSystem>, String)> {
         let path = normalize_path(path, "/")?;
-        let mount = self
-            .mounts
+        let mounts = self.mounts.lock();
+        let mount = mounts
             .iter()
             .filter(|mount| owns(&mount.path, &path))
             .max_by_key(|mount| mount.path.len())
@@ -144,6 +156,7 @@ impl MountTable {
     /// Every mount, in the order a boot line should name them.
     pub fn mounts(&self) -> Vec<MountInfo> {
         self.mounts
+            .lock()
             .iter()
             .map(|mount| MountInfo {
                 path: mount.path.clone(),
@@ -172,7 +185,7 @@ impl MountTable {
     pub fn sync_all(&self) -> abi::Result<usize> {
         let mut asked = 0;
         let mut first_error = None;
-        for mount in &self.mounts {
+        for mount in self.mounts.lock().iter() {
             asked += 1;
             if let Err(error) = mount.fs.sync() {
                 first_error.get_or_insert(error);
@@ -186,12 +199,12 @@ impl MountTable {
 
     /// How many filesystems are mounted.
     pub fn len(&self) -> usize {
-        self.mounts.len()
+        self.mounts.lock().len()
     }
 
     /// Whether nothing is mounted.
     pub fn is_empty(&self) -> bool {
-        self.mounts.is_empty()
+        self.mounts.lock().is_empty()
     }
 }
 
@@ -285,7 +298,7 @@ mod tests {
     /// volume at `/data` even though the root volume would also have answered.
     #[test]
     fn the_longest_prefix_wins() {
-        let mut table = MountTable::new();
+        let table = MountTable::new();
         table
             .mount("/", "root-fs", "root-dev", volume("root-fs", "/root.txt"))
             .expect("mount root");
@@ -310,7 +323,7 @@ mod tests {
     /// The mount point itself resolves to the mounted filesystem's root.
     #[test]
     fn the_mount_point_resolves_to_its_own_root() {
-        let mut table = MountTable::new();
+        let table = MountTable::new();
         table
             .mount(
                 "/data",
@@ -330,7 +343,7 @@ mod tests {
     /// /// which it never learns.
     #[test]
     fn a_lookup_reaches_the_file_the_volume_holds() {
-        let mut table = MountTable::new();
+        let table = MountTable::new();
         table
             .mount(
                 "/data",
@@ -355,7 +368,7 @@ mod tests {
     /// A second mount at one path replaces the first, and says so.
     #[test]
     fn mounting_twice_replaces_and_reports_it() {
-        let mut table = MountTable::new();
+        let table = MountTable::new();
         assert!(
             !table
                 .mount("/", "first", "dev-a", volume("first", "/a.txt"))
@@ -378,7 +391,7 @@ mod tests {
     /// two, and it is why `mount` normalizes before it compares.
     #[test]
     fn a_trailing_slash_names_the_same_mount() {
-        let mut table = MountTable::new();
+        let table = MountTable::new();
         table
             .mount(
                 "/data/",
@@ -395,7 +408,7 @@ mod tests {
     /// succeeding at nothing.
     #[test]
     fn unmounting_nothing_is_not_found() {
-        let mut table = MountTable::new();
+        let table = MountTable::new();
         assert_eq!(table.unmount("/nothing").err(), Some(abi::Error::NotFound));
     }
 
@@ -403,7 +416,7 @@ mod tests {
     /// it without the crate owning one.
     #[test]
     fn the_description_names_the_namespace() {
-        let mut table = MountTable::new();
+        let table = MountTable::new();
         assert_eq!(crate::mount::describe(&table), "nothing mounted");
         table
             .mount("/", "root-fs", "root-dev", volume("root-fs", "/a.txt"))
@@ -419,7 +432,7 @@ mod tests {
     /// `to_string` on a mount path is the path, so a caller can name one.
     #[test]
     fn a_mount_info_path_is_the_normalized_one() {
-        let mut table = MountTable::new();
+        let table = MountTable::new();
         table
             .mount("/data/./sub", "fs", "dev", volume("fs", "/x"))
             .expect("mount");

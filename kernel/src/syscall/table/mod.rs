@@ -2033,6 +2033,53 @@ pub fn mq_at(descriptor: usize, caller: Option<u32>) -> Option<Arc<crate::mq::Qu
     }
 }
 
+/// Every mount in the namespace, as the listing answers them.
+///
+/// `None` when no registry is installed, which is the state before the boot
+/// mounts its namespace.  A copy rather than a borrow, because the caller
+/// writes the records into a program's buffer and the table's lock must not be
+/// held across that.
+pub fn mount_listing() -> Option<alloc::vec::Vec<fs::MountInfo>> {
+    REGISTRY
+        .lock()
+        .as_ref()
+        .and_then(|table| table.namespace().map(|namespace| namespace.mounts()))
+}
+
+/// Mount a fresh `tmpfs` at `target`, answering whether one was replaced.
+///
+/// The only type this build makes from a call, for the reason the mount
+/// family's comment gives: it needs no device.  The namespace's own lock is
+/// inside the table, so this takes `&self` and no reader has to give its
+/// reference up.
+#[cfg(target_os = "none")]
+pub fn mount_tmpfs(target: &str) -> Option<bool> {
+    let registry = REGISTRY.lock();
+    let table = registry.as_ref()?;
+    let scratch = fs::TmpFsVolume::new("syscall-tmpfs", 1 << 20);
+    table
+        .namespace()?
+        .mount(target, "tmpfs", "memory", Arc::new(scratch))
+        .ok()
+}
+
+/// A host has no namespace to mount in.
+#[cfg(not(target_os = "none"))]
+pub fn mount_tmpfs(_target: &str) -> Option<bool> {
+    None
+}
+
+/// Take the mount at `target` out of the namespace.
+pub fn unmount(target: &str) -> Result<()> {
+    let registry = REGISTRY.lock();
+    registry
+        .as_ref()
+        .ok_or(abi::Error::NotFound)?
+        .namespace()
+        .ok_or(abi::Error::NotFound)?
+        .unmount(target)
+}
+
 /// Resolve a path for a caller that has no descriptor to anchor it, and hand
 /// back the filesystem and the path inside it.
 ///

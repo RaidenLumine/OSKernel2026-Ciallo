@@ -411,7 +411,6 @@ impl Scheduler {
             unsafe { space.release() };
             return None;
         }
-
         // Where this program may grow: its window, and the break it grows
         // from.  Recorded here because this is the only place that knows both
         //, the window is what `program_base` names, and the image's end is

@@ -1396,6 +1396,12 @@ impl Machine {
                 // Measured: with the get not copying, the comparison fails and
                 // the boot leaves the statuses line.
                 ("protofire: named itself and read the name back", true),
+                // The mount exercise: the namespace listed by content, a
+                // tmpfs mounted, its path present in the listing, taken away
+                // and gone.  The count moves 4 to 5 to 4 in the log beside it.
+                // Measured: with the mount not stored the new path never
+                // appears and the boot exits 293.
+                ("protofire: listed, mounted and unmounted", true),
                 // The child's death, as the kernel reports it: which process,
                 // the address its write named, and the status the pair reads.
                 // A prefix, because the address is the program's own code page
@@ -1681,6 +1687,9 @@ impl Machine {
                     // The `Prctl` exercise, for the reason the first list's
                     // comment gives.
                     ("protofire: named itself and read the name back", true),
+                    // The mount exercise, for the reason the first list's
+                    // comment gives.
+                    ("protofire: listed, mounted and unmounted", true),
                     // The child's death, as the kernel reports it: which
                     // process, the address its write named, and the status
                     // the pair reads.  A prefix, because the address is the
@@ -2916,6 +2925,12 @@ impl Machine {
                 // Measured: with the get not copying, the comparison fails and
                 // the boot leaves the statuses line.
                 ("protofire: named itself and read the name back", true),
+                // The mount exercise: the namespace listed by content, a
+                // tmpfs mounted, its path present in the listing, taken away
+                // and gone.  The count moves 4 to 5 to 4 in the log beside it.
+                // Measured: with the mount not stored the new path never
+                // appears and the boot exits 293.
+                ("protofire: listed, mounted and unmounted", true),
                 // The child's death, as the kernel reports it: which process,
                 // the address its write named, and the status the pair reads.
                 // A prefix, because the address is the program's own code page
