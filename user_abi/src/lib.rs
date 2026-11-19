@@ -197,12 +197,19 @@ pub const SYS_LISTEN_TCP: usize = SyscallNumber::ListenTcp as usize;
 pub const SYS_ACCEPT_TCP: usize = SyscallNumber::AcceptTcp as usize;
 /// `GetPpid`, the caller's parent.
 pub const SYS_GETPPID: usize = SyscallNumber::GetPpid as usize;
-/// `SIGUSR1`, the signal a program may use for anything of its own.
 pub use abi::epoll::EPOLL_CTL_ADD;
 pub use abi::epoll::EPOLL_CTL_DEL;
 pub use abi::epoll::EPOLL_EVENT_DATA_OFFSET;
 pub use abi::epoll::EPOLL_EVENT_EVENTS_OFFSET;
 pub use abi::epoll::EPOLL_IN;
+pub use abi::fs::SECURITY_DESCRIPTOR_UPDATE_KNOWN_FLAGS;
+pub use abi::fs::SECURITY_DESCRIPTOR_UPDATE_MODE;
+pub use abi::fs::SECURITY_DESCRIPTOR_UPDATE_OWNER_GID;
+pub use abi::fs::SECURITY_DESCRIPTOR_UPDATE_OWNER_UID;
+/// `SIGUSR1`, the signal a program may use for anything of its own.
+pub use abi::identity::USER_HOME_MAX;
+pub use abi::identity::USER_NAME_MAX;
+pub use abi::identity::USER_PASSWORD_MAX;
 pub use abi::process::SIGUSR1;
 /// `SetSignalMask`, the caller's block set.
 pub const SYS_SET_SIGNAL_MASK: usize = SyscallNumber::SetSignalMask as usize;
@@ -252,6 +259,18 @@ pub const SYS_EPOLL_CREATE: usize = SyscallNumber::EpollCreate as usize;
 pub const SYS_EPOLL_CTL: usize = SyscallNumber::EpollCtl as usize;
 /// `EpollWait`, the descriptors an instance finds ready.
 pub const SYS_EPOLL_WAIT: usize = SyscallNumber::EpollWait as usize;
+/// `GetUid`, the running process's user id.
+pub const SYS_GET_UID: usize = SyscallNumber::GetUid as usize;
+/// `GetGid`, the running process's primary group.
+pub const SYS_GET_GID: usize = SyscallNumber::GetGid as usize;
+/// `AddUser`, an account added to the table.
+pub const SYS_ADD_USER: usize = SyscallNumber::AddUser as usize;
+/// `RemoveUser`, an account removed by uid.
+pub const SYS_REMOVE_USER: usize = SyscallNumber::RemoveUser as usize;
+/// `SetUserPassword`, an account's password stored as salt and hash.
+pub const SYS_SET_USER_PASSWORD: usize = SyscallNumber::SetUserPassword as usize;
+/// `SetSecurityDescriptor`, a path's owner and mode changed.
+pub const SYS_SET_SECURITY_DESCRIPTOR: usize = SyscallNumber::SetSecurityDescriptor as usize;
 /// `MqOpen`, a message queue made or found.
 pub const SYS_MQ_OPEN: usize = SyscallNumber::MqOpen as usize;
 /// `MqClose`, a queue descriptor returned.
@@ -1169,6 +1188,79 @@ pub fn sys_event_fd(initial: usize) -> usize {
 #[cfg(target_os = "none")]
 pub fn sys_pipe() -> usize {
     syscall6(SYS_PIPE, 0, 0, 0, 0, 0, 0)
+}
+
+/// `getuid()`: the running process's user id.
+#[cfg(target_os = "none")]
+pub fn sys_get_uid() -> usize {
+    syscall6(SYS_GET_UID, 0, 0, 0, 0, 0, 0)
+}
+
+/// `getgid()`: the running process's primary group.
+#[cfg(target_os = "none")]
+pub fn sys_get_gid() -> usize {
+    syscall6(SYS_GET_GID, 0, 0, 0, 0, 0, 0)
+}
+
+/// `add_user(name, uid, gid, home)`: a new account.
+#[cfg(target_os = "none")]
+pub fn sys_add_user(name: &str, uid: usize, gid: usize, home: &str) -> usize {
+    syscall6(
+        SYS_ADD_USER,
+        name.as_ptr() as usize,
+        name.len(),
+        uid,
+        gid,
+        home.as_ptr() as usize,
+        home.len(),
+    )
+}
+
+/// `remove_user(uid)`: the account with that uid goes.
+#[cfg(target_os = "none")]
+pub fn sys_remove_user(uid: usize) -> usize {
+    syscall6(SYS_REMOVE_USER, uid, 0, 0, 0, 0, 0)
+}
+
+/// `set_user_password(name, password)`: the account's password stored as a
+/// salt and a hash.
+///
+/// No call in this ABI verifies one: this stores, and nothing asks.
+#[cfg(target_os = "none")]
+pub fn sys_set_user_password(name: &str, password: &str) -> usize {
+    syscall6(
+        SYS_SET_USER_PASSWORD,
+        name.as_ptr() as usize,
+        name.len(),
+        password.as_ptr() as usize,
+        password.len(),
+        0,
+        0,
+    )
+}
+
+/// `set_security_descriptor(path, flags, mode, uid, gid)`: a path's owner
+/// and mode changed.
+///
+/// The flags are the ABI's three bits, each saying which field the caller
+/// means to change.
+#[cfg(target_os = "none")]
+pub fn sys_set_security_descriptor(
+    path: &str,
+    flags: usize,
+    mode: usize,
+    uid: usize,
+    gid: usize,
+) -> usize {
+    syscall6(
+        SYS_SET_SECURITY_DESCRIPTOR,
+        path.as_ptr() as usize,
+        path.len(),
+        flags,
+        mode,
+        uid,
+        gid,
+    )
 }
 
 /// `mq_open(key, capacity, max_message, flags)`: a descriptor naming a

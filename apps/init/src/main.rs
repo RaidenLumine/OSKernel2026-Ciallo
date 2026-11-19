@@ -1769,6 +1769,84 @@ pub extern "C" fn _start() -> ! {
     insist(user_abi::sys_mq_close(private));
     user_abi::sys_write_debug(b"protofire: mq told its owner by signal\n");
 
+    // Identity: who this process runs as, and the table's three writes.
+    //
+    // The boot runs as root, so both answers are zero and the privileged
+    // writes are admitted.  The table's own round trip follows: an account is
+    // added, a password stored for it, and then the account removed, so the
+    // whole of the table's life is exercised on a boot that leaves nothing
+    // behind.  The child is the fork-inheritance assertion: it must answer
+    // the same uid this process does, because nothing in this ABI changes a
+    // running identity and a fork that reset it would have made one.
+    let uid = insist(user_abi::sys_get_uid());
+    let gid = insist(user_abi::sys_get_gid());
+    if uid != 0 || gid != 0 {
+        sys_exit(271);
+    }
+    insist(user_abi::sys_add_user(
+        "init-user",
+        4242,
+        4242,
+        "/home/init-user",
+    ));
+    insist(user_abi::sys_set_user_password("init-user", "a password"));
+    // The boot runs as root, so a child's uid cannot tell inheritance from a
+    // default: both are zero either way.  What a boot **can** assert is that
+    // the child answers the same pair, which is the contract, and that a
+    // second account with the uid already in the table is refused, which is
+    // the table's one-answer-per-uid rule reachable from ring 3.  The
+    // inheritance itself is a host test's assertion, because a host can
+    // build a parent that is not root.
+    let identity_child = sys_fork();
+    if identity_child == 0 {
+        let child_uid = insist(user_abi::sys_get_uid());
+        let child_gid = insist(user_abi::sys_get_gid());
+        sys_exit(if child_uid == uid && child_gid == gid {
+            IDENTITY_INHERITED
+        } else {
+            272
+        });
+    }
+    // A duplicate uid must be refused, and the refusal is what says the table
+    // answers one account per number rather than shadowing.
+    let duplicate = user_abi::sys_add_user("other-user", 4242, 4242, "/home/other");
+    if !user_abi::is_error_status(duplicate) {
+        sys_exit(274);
+    }
+    // And root cannot be removed, which is the refusal the table exists to
+    // keep: the boot runs as it, so a table that could delete it would name no
+    // owner for the files the boot made.
+    let root_removal = user_abi::sys_remove_user(0);
+    if !user_abi::is_error_status(root_removal) {
+        sys_exit(275);
+    }
+    let identity_status = insist(sys_wait_process_of(identity_child));
+    if identity_status != IDENTITY_INHERITED {
+        sys_exit(273);
+    }
+    insist(user_abi::sys_remove_user(4242));
+    user_abi::sys_write_debug(b"protofire: identity answered and its table walked\n");
+
+    // The file-owner call, on the tmpfs this boot mounted: the file is made
+    // first, because a descriptor call on a path that does not exist is
+    // `NotFound` and would be asserting the wrong thing.
+    // `Open` takes a NUL-terminated string, so this call gets one built for
+    // it rather than the constant the descriptor call uses.
+    const IDENTITY_FILE_OPEN: &str = "/tmp/identity-file\0";
+    let identity_file = insist(user_abi::sys_open(
+        IDENTITY_FILE_OPEN.as_ptr() as usize,
+        user_abi::OPEN_WRITE_CREATE,
+    ));
+    insist(user_abi::sys_close(identity_file));
+    insist(user_abi::sys_set_security_descriptor(
+        IDENTITY_FILE_PATH,
+        user_abi::SECURITY_DESCRIPTOR_UPDATE_KNOWN_FLAGS,
+        0o640,
+        4243,
+        4243,
+    ));
+    user_abi::sys_write_debug(b"protofire: descriptor set on one path\n");
+
     sys_exit(first)
 }
 
@@ -1829,6 +1907,21 @@ const EPOLL_PIPE_MARK: u64 = 0x0000_4550_4950;
 /// by its data word, then a deadline answered with zero.
 #[cfg(target_os = "none")]
 const EPOLL_WAITED: usize = 0x5C;
+
+/// The path the identity exercise sets a descriptor on.
+///
+/// Under `/tmp`, the tmpfs this boot mounts, because the descriptor call is a
+/// write and the boot's own filesystems are read-only.  **No NUL**: `Open`
+/// takes a terminated string and `SetSecurityDescriptor` takes a length, and
+/// one constant serving both would put the terminator inside the length the
+/// second call reads, which is a path with a trailing NUL byte in it.
+#[cfg(target_os = "none")]
+const IDENTITY_FILE_PATH: &str = "/tmp/identity-file";
+
+/// What the identity exercise's child exits with when it answered the same
+/// identity its parent did.
+#[cfg(target_os = "none")]
+const IDENTITY_INHERITED: usize = 0x5F;
 
 /// The key the mq exercise's queue is made under, and the message it
 /// carries.

@@ -39,6 +39,7 @@ extern crate std;
 
 pub mod mac;
 pub mod token;
+pub mod users;
 
 pub use mac::MAC_TYPE_SYSTEM;
 pub use mac::MAC_TYPE_UNTRUSTED;

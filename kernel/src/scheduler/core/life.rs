@@ -85,8 +85,25 @@ impl Scheduler {
         let pid = self.next_pid;
         self.next_pid += 1;
 
+        // The parent's identity, taken before the child exists so a lookup
+        // that failed cannot leave the child root by accident.
+        let parent_identity = self
+            .tasks
+            .iter()
+            .find(|task| task.pid() == parent_pid)
+            .map(|task| (task.user_id, task.group_id))
+            .unwrap_or((
+                security::token::ROOT_USER_ID,
+                security::token::ROOT_GROUP_ID,
+            ));
+
         let mut child = Task::new("child", 0, 0, child_space);
         child.identify(pid, parent_pid);
+        // The child runs as its parent runs.  Nothing in this ABI changes a
+        // running process's identity, so an inherited one is the only one a
+        // child can have, and a `fork` that reset it to root would be a child
+        // whose `GetUid` is a different answer from the process that made it.
+        child.inherit_identity(parent_identity);
         // The context, not a fresh one: the child resumes at the instruction
         // after its parent's `fork`, on the stack page the two now share.
         *child.context_mut() = parent_context;

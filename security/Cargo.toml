@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 abi.workspace = true
+crypto = { path = "../libs/crypto" }
 rights = { path = "../libs/rights" }
 sync = { path = "../libs/sync" }
 spin.workspace = true

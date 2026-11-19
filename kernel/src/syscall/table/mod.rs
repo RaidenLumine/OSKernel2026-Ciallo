@@ -2033,6 +2033,26 @@ pub fn mq_at(descriptor: usize, caller: Option<u32>) -> Option<Arc<crate::mq::Qu
     }
 }
 
+/// Resolve a path for a caller that has no descriptor to anchor it, and hand
+/// back the filesystem and the path inside it.
+///
+/// The namespace's own answer, taken from a table the trap path holds no
+/// borrow of: a caller that already has the registry's lock cannot ask this,
+/// which is why it takes the path and answers an owned pair.  `None` is no
+/// namespace or a path the namespace refuses.
+pub fn resolve_for_update(
+    path: &str,
+    caller: Option<u32>,
+) -> Option<(Arc<dyn fs::FileSystem>, alloc::string::String)> {
+    let _ = caller;
+    let registry = REGISTRY.lock();
+    let table = registry.as_ref()?;
+    let namespace = table.namespace()?;
+    let resolved = fs::path::normalize_path(path, "/").ok()?;
+    let (filesystem, relative) = namespace.resolve(&resolved).ok()?;
+    Some((filesystem, relative))
+}
+
 /// Register a message queue with the installed registry, answering its
 /// descriptor.
 ///

@@ -295,6 +295,17 @@ pub struct Task {
     /// task's own CPU is the only writer while the task runs, the same
     /// single-writer rule the suspend's restore slot keeps.
     pub(crate) wait_until: Option<u64>,
+    /// The user and group this process runs as.
+    ///
+    /// What `GetUid` and `GetGid` answer, and what a fork copies to its
+    /// child.  The ABI carries no call that changes either, so these are the
+    /// boot's answer for everything it starts and a fork's copy of it.  They
+    /// are here, on the task, rather than in a process table of their own,
+    /// because a process is the thing that runs as an identity and a second
+    /// table keyed by pid would be the same fact in two places.
+    pub(crate) user_id: security::token::UserId,
+    /// The process's primary group, for the reason `user_id` gives.
+    pub(crate) group_id: security::token::GroupId,
     /// The handlers a program installed, by signal number.
     ///
     /// An installed handler changes what a send **does**: the signal is
@@ -443,6 +454,8 @@ impl Task {
             signal_mask: 0,
             suspend_restore: None,
             wait_until: None,
+            user_id: security::token::ROOT_USER_ID,
+            group_id: security::token::ROOT_GROUP_ID,
             signal_handlers: [const { None }; SIGNAL_COUNT],
             delivery: None,
             delivery_saved: None,
@@ -471,6 +484,8 @@ impl Task {
             signal_mask: 0,
             suspend_restore: None,
             wait_until: None,
+            user_id: security::token::ROOT_USER_ID,
+            group_id: security::token::ROOT_GROUP_ID,
             signal_handlers: [const { None }; SIGNAL_COUNT],
             delivery: None,
             delivery_saved: None,
@@ -545,6 +560,20 @@ impl Task {
     /// What this process exited with, once it has exited.
     pub fn status(&self) -> Option<usize> {
         self.status
+    }
+
+    /// Copy `(uid, gid)` from the process that forked this one.
+    ///
+    /// A fork's own inheritance call rather than two field writes at the call
+    /// site: the pair is one fact, and a caller that set one and forgot the
+    /// other would be a process with a user and no group.
+    #[cfg(any(test, target_os = "none"))]
+    pub(crate) fn inherit_identity(
+        &mut self,
+        identity: (security::token::UserId, security::token::GroupId),
+    ) {
+        self.user_id = identity.0;
+        self.group_id = identity.1;
     }
 
     /// Name this process and its parent.

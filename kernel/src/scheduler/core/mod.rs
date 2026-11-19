@@ -461,6 +461,18 @@ impl Scheduler {
         })
     }
 
+    /// The user id of the task `cpu` runs, if it runs one.
+    pub fn current_uid_at(&self, cpu: usize) -> Option<security::token::UserId> {
+        let index = self.running.get(cpu).copied().flatten()?;
+        self.tasks.get(index).map(|task| task.user_id)
+    }
+
+    /// The primary group of the task `cpu` runs, if it runs one.
+    pub fn current_gid_at(&self, cpu: usize) -> Option<security::token::GroupId> {
+        let index = self.running.get(cpu).copied().flatten()?;
+        self.tasks.get(index).map(|task| task.group_id)
+    }
+
     /// Whether `pid` holds a pending signal the mask names.
     ///
     /// The walk is the ring's own: a delivery to a handler is not here, and

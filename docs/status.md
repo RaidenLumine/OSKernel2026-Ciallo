@@ -125,8 +125,8 @@ ring-3 programs: one that sleeps and maps memory, one blocked on a pipe, and one
 writing to it.  The sleeping one is `/bin/init`, which then does the rest of the
 boot's demonstration itself, it forks, spawns `/bin/shell` twice, exchanges
 signals with each child, and reads the clock and two ABI records, so the boot's
-`every program exited` counts **eighteen** exits from the three tasks it
-started: each fork adds a child, and the last ones are the mq exercise's.
+`every program exited` counts **nineteen** exits from the three tasks it
+started: each fork adds a child, and the last one is the identity exercise's.
 The four parts below are the same on all three machines, so they are stated
 once.  A machine's own section carries only what differs.
 
@@ -559,6 +559,39 @@ all four machines:
 ```
 protofire: mq carried one message to its reader
 protofire: mq told its owner by signal
+```
+
+**Identity.**  `GetUid` and `GetGid` answer the running process's user and
+group, and the two are **inherited**: nothing in this ABI changes a running
+identity, so the boot's identity is every process's, and a fork copies it.
+That is a statement about this build rather than a design preference, and it
+is what the exercise's forked child asserts: a fork that reset the identity
+to root would answer a different uid from the process that made it.
+`AddUser`, `RemoveUser` and `SetUserPassword` are the user table's writes,
+and `SetSecurityDescriptor` is the file-owner call the descriptors in `fs`
+already model: the mode and the two owner fields move, and the call passes
+the filesystem's own answer through rather than pretending it stored
+something a volume refused.  A password is stored as a per-write salt and a
+`pbkdf2_hmac_sha256` hash at sixty-four thousand rounds, and the salt moves
+on a second `SetUserPassword` so two accounts with one password do not share
+a hash.  **No syscall in this ABI verifies a password**: the storage exists
+and nothing authenticates with it, which is the difference between this row
+and a login, and it is written down rather than implied.  The three writes
+and the descriptor call are gated on uid zero, the whole of this build's
+privilege model, and a non-root caller gets `PermissionDenied`.  The boot
+answers its own identity, walks an account's whole life (added, given a
+password, removed), asserts the two refusals a table exists to keep (a
+duplicate uid, and root's removal), and sets a descriptor on a file it made
+under `/tmp`.  **The inheritance itself is a host test's assertion, not the
+boot's**: every program this boot starts runs as root, so a child's uid
+cannot tell inheritance from a default, and a boot line claiming otherwise
+would be a claim nothing checked.  Measured, as the reason for the split: with
+`inherit_identity` emptied the boot passed unchanged, and the host test
+`a_child_carries_its_parent_s_identity` fails.  Required on all four machines:
+
+```
+protofire: identity answered and its table walked
+protofire: descriptor set on one path
 ```
 
 **Faults.**  A fault reaches the kernel with its direction and with the
@@ -2848,7 +2881,7 @@ protofire: process 1 spawned /bin/shell as pid 5
 protofire: process 5 sent signal 10 to process 1
 protofire: a signal wait answered signal 10 from process 5
 protofire: a suspend answered signal 10 from process 6, mask put back
-protofire: every program exited, 18 exit(s), 3484 tick(s), 80 switch(es), 2 signal delivery(ies)
+protofire: every program exited, 19 exit(s), 4456 tick(s), 82 switch(es), 2 signal delivery(ies)
 ```
 
 The spawn shares one image construction with `exec`, read, parse, map,

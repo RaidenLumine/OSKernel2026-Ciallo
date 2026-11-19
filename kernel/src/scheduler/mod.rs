@@ -1452,6 +1452,36 @@ pub fn set_signal_mask(_mask: u32) -> u32 {
     0
 }
 
+/// The running process's user id, if a process is running.
+///
+/// `current_pid`'s shape and its reason: the answer is the task the scheduler
+/// is running, not a number the caller sent.  `None` on a host, which has no
+/// processes, and `None` on a machine whose caller is not a task.
+#[cfg(target_os = "none")]
+pub fn current_uid() -> Option<security::token::UserId> {
+    let cpu = this_cpu();
+    with_scheduler(|scheduler| scheduler.as_ref().and_then(|s| s.current_uid_at(cpu)))
+}
+
+/// A host has no identity to answer.
+#[cfg(not(target_os = "none"))]
+pub fn current_uid() -> Option<security::token::UserId> {
+    None
+}
+
+/// The running process's primary group, for the reason [`current_uid`] gives.
+#[cfg(target_os = "none")]
+pub fn current_gid() -> Option<security::token::GroupId> {
+    let cpu = this_cpu();
+    with_scheduler(|scheduler| scheduler.as_ref().and_then(|s| s.current_gid_at(cpu)))
+}
+
+/// A host has no identity to answer.
+#[cfg(not(target_os = "none"))]
+pub fn current_gid() -> Option<security::token::GroupId> {
+    None
+}
+
 /// Take the running task's wait deadline, answering what was stored.
 ///
 /// The deadline of the blocking wait in flight, and the re-entry's way to

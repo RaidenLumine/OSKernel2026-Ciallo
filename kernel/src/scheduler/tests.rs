@@ -1481,3 +1481,36 @@ fn an_object_waiter_with_a_deadline_is_expired_like_a_sleeper() {
         "the untimed waiter still waits for a wake"
     );
 }
+
+/// A child starts with its parent's identity, and `GetUid` answers it.
+///
+/// The boot runs every program as root, so a boot exercise cannot tell
+/// inheritance from a default: both answers are zero either way, which is the
+/// assertion a mutation proved empty.  This test is where the mechanism is
+/// visible, because a host can build a parent that is not root and look at
+/// what the child got.
+#[test]
+fn a_child_carries_its_parent_s_identity() {
+    let mut scheduler = Scheduler::new();
+    scheduler.add(Task::without_space("parent"));
+    scheduler.tasks[0].identify(1, 0);
+    // A parent that is not root: the case the boot cannot produce, because
+    // nothing in this ABI changes a running identity.
+    scheduler.tasks[0].user_id = 4242;
+    scheduler.tasks[0].group_id = 4242;
+
+    // What a fork does with the pair it read off the parent.
+    let mut child = Task::without_space("child");
+    child.identify(2, 1);
+    child.inherit_identity((scheduler.tasks[0].user_id, scheduler.tasks[0].group_id));
+
+    assert_eq!(child.user_id, 4242, "the uid crossed the fork");
+    assert_eq!(child.group_id, 4242, "and so did the group");
+    assert_ne!(child.user_id, 0, "a default would have been root");
+
+    // And the running-task answer reads the same field, so a process asking
+    // `GetUid` gets what its task carries rather than a constant.
+    scheduler.add(child);
+    assert_eq!(scheduler.claim(0), Claim::Took(0));
+    assert_eq!(scheduler.current_uid_at(0), Some(4242));
+}
