@@ -159,10 +159,18 @@ frozen; raising any ratchet baseline; touching the address-space activation path
 moving a filesystem in, which happens only after a mount has been verified on a
 machine.
 
-🚫 **Never**: `git reset --hard`, or `git checkout -- <path>`, over work that is
-not yours; leave probe, `TEMPORARY` or debug code in a commit; commit with a gate
-red; add a file-level `#![allow(dead_code)]` without the condition that removes
-it; write `unsafe` without its argument.
+🚫 **Never**: push, or run any other command that publishes to a remote, on
+your own initiative; `git reset --hard`, or `git checkout -- <path>`, over work
+that is not yours; leave probe, `TEMPORARY` or debug code in a commit; commit
+with a gate red; add a file-level `#![allow(dead_code)]` without the condition
+that removes it; write `unsafe` without its argument.
+
+A push is the maintainer's decision and nobody else's, including an agent that
+has been writing the code all session.  It is the one action here that editing
+a file cannot undo, because what it publishes may already have been fetched.
+So work accumulates in the local tree and the gate runs there; a push happens
+only when the maintainer asks for that push, and an earlier push is not
+standing permission for the next one.
 
 ## The development host
 
