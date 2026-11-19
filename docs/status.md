@@ -125,8 +125,9 @@ ring-3 programs: one that sleeps and maps memory, one blocked on a pipe, and one
 writing to it.  The sleeping one is `/bin/init`, which then does the rest of the
 boot's demonstration itself, it forks, spawns `/bin/shell` twice, exchanges
 signals with each child, and reads the clock and two ABI records, so the boot's
-`every program exited` counts **nineteen** exits from the three tasks it
-started: each fork adds a child, and the last one is the identity exercise's.
+`every program exited` counts **twenty** exits from the three tasks it
+started: each fork adds a child, and the last one is the introspection
+exercise's.
 The four parts below are the same on all three machines, so they are stated
 once.  A machine's own section carries only what differs.
 
@@ -593,6 +594,34 @@ would be a claim nothing checked.  Measured, as the reason for the split: with
 protofire: identity answered and its table walked
 protofire: descriptor set on one path
 ```
+
+**Introspection.**  `ListProcesses`, `ListThreads` and `ListProcessFaults`
+answer fixed records into a caller's buffer and answer **how many were
+written**, which is the count that fit rather than the count that exists: a
+short buffer is filled to its limit and the caller asks again, which is what
+makes the call safe on a machine whose process count grows between two
+calls.  A process record carries the pid, the parent, the state, the
+identity, the status, whether a wait consumed it, the last CPU, and a thread
+id that equals the pid because one task is one thread here.  The fault
+listing is a history rather than a state, and a fault a program's own
+handler took is recorded with that fact, because "the process faulted" and
+"the process died" are different and only the second ends it.  `KernelLog`,
+`Ptrace` and `Seccomp` are refused: this build keeps no log ring in memory,
+has no debugger interface, and has no syscall filter, and a call that
+answered success would be a program believing it had been given something.
+The boot lists its own processes, asserts its own record is runnable and a
+forked child's record names **this** process as its parent, checks the
+thread count against the process count, and finds the bad-write program's
+fault in the fault listing.  Required on all four machines:
+
+```
+protofire: listed the machine's own processes
+```
+
+The user stack is **one page**, and that is what the listing buffer's size
+is decided by: four records, not the twenty the machine has, because a
+buffer large enough to hold everything overflowed the stack, measured as an
+init that faulted at a stack address with a garbage resume address.
 
 **Faults.**  A fault reaches the kernel with its direction and with the
 faulting CPU's own table asked what the address is mapped as.  A write to a

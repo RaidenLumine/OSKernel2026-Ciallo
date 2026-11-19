@@ -73,7 +73,8 @@ impl Machine {
                     "16 -> 92,",
                     "17 -> 93,",
                     "18 -> 94,",
-                    "19 -> 95",
+                    "19 -> 95,",
+                    "20 -> 0",
                 ],
                 // A task was placed on a CPU other than the one it last ran
                 // on.  The line names the move when there was one, and **there
@@ -110,7 +111,8 @@ impl Machine {
                     "16 -> 92,",
                     "17 -> 93,",
                     "18 -> 94,",
-                    "19 -> 95",
+                    "19 -> 95,",
+                    "20 -> 0",
                 ],
                 // The second CPU, on one line: the slot the kernel numbered it
                 // with, the hart the machine named, that it takes its own
@@ -159,7 +161,8 @@ impl Machine {
                     "16 -> 92,",
                     "17 -> 93,",
                     "18 -> 94,",
-                    "19 -> 95",
+                    "19 -> 95,",
+                    "20 -> 0",
                 ],
                 &["cpu 1 id ", ", ticking, "],
                 &["hart ", " online"],
@@ -1139,25 +1142,25 @@ impl Machine {
                 // count is the pool's whole size.  A release that leaks even
                 // the walk's scaffolding, three tables per space, fifteen on
                 // this boot, prints a smaller number and fails here.
-                // Nineteen and not eighteen: the mq exercise forks two and
-                // the identity exercise one more, so the boot runs nineteen
-                // programs.  The free-frame count is
+                // Twenty and not nineteen: the identity exercise forks one
+                // and the introspection exercise one more, so the boot runs
+                // twenty programs.  The free-frame count is
                 // unchanged, which is the half of this line that matters: the
                 // region's frame went back to the pool when the last detach
                 // took its mapping away and `IPC_RMID` found nothing attached.
                 // A region that leaked printed 131071 here, and one did before
                 // `mark` learned to free an unattached region.
                 (
-                    "protofire: address spaces reaped 19, 131072 frame(s) free",
+                    "protofire: address spaces reaped 20, 131072 frame(s) free",
                     true,
                 ),
-                ("protofire: address spaces reaped at switch = 19", true),
-                // Nineteen and not eighteen: the local-domain exchange, the
+                ("protofire: address spaces reaped at switch = 20", true),
+                // Twenty and not nineteen: the local-domain exchange, the
                 // shared-memory, timer, signalfd and epoll exercises once
-                // more each, the mq exercise twice, and the identity
-                // exercise once more again, so the boot runs nineteen
-                // programs.  The number is the programs, which is why it is
-                // exact.
+                // more each, the mq exercise twice, and the identity and
+                // introspection exercises once more again each, so the boot
+                // runs twenty programs.  The number is the programs, which
+                // is why it is exact.
                 //
                 // The invalidation's own account, and **the count is not
                 // asserted**.
@@ -1370,6 +1373,14 @@ impl Machine {
                 ("protofire: user removed, uid ", false),
                 ("protofire: identity answered and its table walked", true),
                 ("protofire: descriptor set on one path", true),
+                // The introspection exercise: the machine's own processes
+                // read back by one of them, with the parent field asserted
+                // against a forked child, the thread listing's count against
+                // the process listing's, and the fault listing holding the
+                // bad-write program's own fault.  Measured: with the parent
+                // field written as zero the boot exits 280 and the gate is
+                // red.
+                ("protofire: listed the machine's own processes", true),
                 // The child's death, as the kernel reports it: which process,
                 // the address its write named, and the status the pair reads.
                 // A prefix, because the address is the program's own code page
@@ -1442,14 +1453,14 @@ impl Machine {
                     ("protofire: parallel, programs ended on ", false),
                     // Every finished program's address space went back, and the
                     // pool it returned to is reported beside it.  The second
-                    // line is the stronger claim: all nineteen were released
+                    // line is the stronger claim: all twenty were released
                     // by the switch that left them after installing the next
                     // or kernel root, not by the final fallback sweep.
                     (
-                        "protofire: address spaces reaped 19, 16384 frame(s) free",
+                        "protofire: address spaces reaped 20, 16384 frame(s) free",
                         true,
                     ),
-                    ("protofire: address spaces reaped at switch = 19", true),
+                    ("protofire: address spaces reaped at switch = 20", true),
                     // One invalidation, acknowledged, and no wait ran out.
                     // This core's ECAM window is past the identity map, so the
                     // boot creates a mapping for it after the second core is
@@ -1645,6 +1656,9 @@ impl Machine {
                     ("protofire: user removed, uid ", false),
                     ("protofire: identity answered and its table walked", true),
                     ("protofire: descriptor set on one path", true),
+                    // The introspection exercise, for the reason the first
+                    // list's comment gives.
+                    ("protofire: listed the machine's own processes", true),
                     // The child's death, as the kernel reports it: which
                     // process, the address its write named, and the status
                     // the pair reads.  A prefix, because the address is the
@@ -2861,6 +2875,14 @@ impl Machine {
                 ("protofire: user removed, uid ", false),
                 ("protofire: identity answered and its table walked", true),
                 ("protofire: descriptor set on one path", true),
+                // The introspection exercise: the machine's own processes
+                // read back by one of them, with the parent field asserted
+                // against a forked child, the thread listing's count against
+                // the process listing's, and the fault listing holding the
+                // bad-write program's own fault.  Measured: with the parent
+                // field written as zero the boot exits 280 and the gate is
+                // red.
+                ("protofire: listed the machine's own processes", true),
                 // The child's death, as the kernel reports it: which process,
                 // the address its write named, and the status the pair reads.
                 // A prefix, because the address is the program's own code page
@@ -2881,10 +2903,10 @@ impl Machine {
                 // Every finished program's address space went back, as on the
                 // other two machines.
                 (
-                    "protofire: address spaces reaped 19, 16384 frame(s) free",
+                    "protofire: address spaces reaped 20, 16384 frame(s) free",
                     true,
                 ),
-                ("protofire: address spaces reaped at switch = 19", true),
+                ("protofire: address spaces reaped at switch = 20", true),
                 // No invalidation, and that is this machine's fact rather than
                 // a gap.  Its ECAM window is at `0x3000_0000`, inside the four
                 // gigabyte identity map, so the boot finds it already mapped

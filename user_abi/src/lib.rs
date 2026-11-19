@@ -206,10 +206,19 @@ pub use abi::fs::SECURITY_DESCRIPTOR_UPDATE_KNOWN_FLAGS;
 pub use abi::fs::SECURITY_DESCRIPTOR_UPDATE_MODE;
 pub use abi::fs::SECURITY_DESCRIPTOR_UPDATE_OWNER_GID;
 pub use abi::fs::SECURITY_DESCRIPTOR_UPDATE_OWNER_UID;
-/// `SIGUSR1`, the signal a program may use for anything of its own.
 pub use abi::identity::USER_HOME_MAX;
 pub use abi::identity::USER_NAME_MAX;
 pub use abi::identity::USER_PASSWORD_MAX;
+pub use abi::introspect::FAULT_RECORD_SIZE;
+/// `SIGUSR1`, the signal a program may use for anything of its own.
+pub use abi::introspect::FaultRecord;
+pub use abi::introspect::PROCESS_RECORD_SIZE;
+pub use abi::introspect::PROCESS_STATE_BLOCKED;
+pub use abi::introspect::PROCESS_STATE_FINISHED;
+pub use abi::introspect::PROCESS_STATE_RUNNABLE;
+pub use abi::introspect::PROCESS_STATE_SLEEPING;
+pub use abi::introspect::PROCESS_STATE_WAITING;
+pub use abi::introspect::ProcessRecord;
 pub use abi::process::SIGUSR1;
 /// `SetSignalMask`, the caller's block set.
 pub const SYS_SET_SIGNAL_MASK: usize = SyscallNumber::SetSignalMask as usize;
@@ -259,6 +268,16 @@ pub const SYS_EPOLL_CREATE: usize = SyscallNumber::EpollCreate as usize;
 pub const SYS_EPOLL_CTL: usize = SyscallNumber::EpollCtl as usize;
 /// `EpollWait`, the descriptors an instance finds ready.
 pub const SYS_EPOLL_WAIT: usize = SyscallNumber::EpollWait as usize;
+/// `GetPid`, the running process's id.
+pub const SYS_GET_PID: usize = SyscallNumber::GetPid as usize;
+/// `ListProcesses`, the machine's processes as records.
+pub const SYS_LIST_PROCESSES: usize = SyscallNumber::ListProcesses as usize;
+/// `ListThreads`, one record per process's single thread.
+pub const SYS_LIST_THREADS: usize = SyscallNumber::ListThreads as usize;
+/// `ListProcessFaults`, the faults the kernel has reported.
+pub const SYS_LIST_PROCESS_FAULTS: usize = SyscallNumber::ListProcessFaults as usize;
+/// `KernelLog`, refused: this kernel keeps no log ring.
+pub const SYS_KERNEL_LOG: usize = SyscallNumber::KernelLog as usize;
 /// `GetUid`, the running process's user id.
 pub const SYS_GET_UID: usize = SyscallNumber::GetUid as usize;
 /// `GetGid`, the running process's primary group.
@@ -1188,6 +1207,55 @@ pub fn sys_event_fd(initial: usize) -> usize {
 #[cfg(target_os = "none")]
 pub fn sys_pipe() -> usize {
     syscall6(SYS_PIPE, 0, 0, 0, 0, 0, 0)
+}
+
+/// `getpid()`: the running process's id.
+#[cfg(target_os = "none")]
+pub fn sys_get_pid() -> usize {
+    syscall6(SYS_GET_PID, 0, 0, 0, 0, 0, 0)
+}
+
+/// `list_processes(record, length)`: how many process records the buffer
+/// holds, filled from the first.
+#[cfg(target_os = "none")]
+pub fn sys_list_processes(record: &mut [u8]) -> usize {
+    syscall6(
+        SYS_LIST_PROCESSES,
+        record.as_mut_ptr() as usize,
+        record.len(),
+        0,
+        0,
+        0,
+        0,
+    )
+}
+
+/// `list_threads(record, length)`: one record per process's single thread.
+#[cfg(target_os = "none")]
+pub fn sys_list_threads(record: &mut [u8]) -> usize {
+    syscall6(
+        SYS_LIST_THREADS,
+        record.as_mut_ptr() as usize,
+        record.len(),
+        0,
+        0,
+        0,
+        0,
+    )
+}
+
+/// `list_process_faults(record, length)`: the faults the kernel reported.
+#[cfg(target_os = "none")]
+pub fn sys_list_process_faults(record: &mut [u8]) -> usize {
+    syscall6(
+        SYS_LIST_PROCESS_FAULTS,
+        record.as_mut_ptr() as usize,
+        record.len(),
+        0,
+        0,
+        0,
+        0,
+    )
 }
 
 /// `getuid()`: the running process's user id.

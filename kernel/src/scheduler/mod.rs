@@ -58,6 +58,8 @@ pub mod core;
 pub mod task;
 
 pub use core::Claim;
+pub use core::FaultFact;
+pub use core::ProcessSnapshot;
 pub use core::Scheduler;
 pub use core::wait::PidWait;
 pub use task::Task;
@@ -136,6 +138,18 @@ pub const FAULT_STATUS: usize = 139;
 /// task finished, every other CPU told, does not hold; the space goes back
 /// with the rest at the machine's end, the same deferral an exit takes.
 pub fn die_from_fault(frame: &mut arch::Context, vector: usize, address: usize) {
+    // The fact is recorded before either path takes it, because both are
+    // faults: one a program's handler answered and one that killed it.  The
+    // listing reports both and says which, which is the difference between a
+    // program that handled its faults and a program that did not.
+    record_fault(FaultFact {
+        pid: current_pid().unwrap_or(0),
+        vector,
+        address,
+        instruction_pointer: arch::resume_address(frame),
+        stack_pointer: arch::stack_pointer(frame),
+        handled_by_program: false,
+    });
     // A program that installed a handler takes the fault itself: the handler
     // is entered with the fault's vector, address and direction in the three
     // argument registers, and `ReturnFromException` is how it comes back.  The
@@ -143,6 +157,10 @@ pub fn die_from_fault(frame: &mut arch::Context, vector: usize, address: usize) 
     // path's own restore returns **into the program's handler** rather than
     // into the instruction that faulted.
     if hand_the_fault_to_the_program(frame, vector, address) {
+        // The handler took it, and the record says so: the fault is not the
+        // program's death, and a listing that could not tell the two apart
+        // would report every handled fault as a death.
+        mark_fault_handled();
         return;
     }
     arch::serial::write_str("protofire: process ");
@@ -159,6 +177,52 @@ pub fn die_from_fault(frame: &mut arch::Context, vector: usize, address: usize) 
     arch::serial::write_hex(arch::stack_pointer(frame) as u64);
     arch::serial::write_str("\n");
     advance_with_status(frame, true, FAULT_STATUS);
+}
+
+/// Every process, as the listing answers them.
+///
+/// A snapshot: the records are copied out under the lock, because the caller
+/// writes them into a program's buffer and the lock must not be held across
+/// that.
+pub fn process_listing() -> alloc::vec::Vec<ProcessSnapshot> {
+    with_scheduler(|scheduler| {
+        scheduler
+            .as_ref()
+            .map(|s| s.process_listing())
+            .unwrap_or_default()
+    })
+}
+
+/// Every fault the kernel reported, oldest first.
+pub fn fault_listing() -> alloc::vec::Vec<FaultFact> {
+    with_scheduler(|scheduler| {
+        scheduler
+            .as_ref()
+            .map(|s| s.faults().to_vec())
+            .unwrap_or_default()
+    })
+}
+
+/// Record one fault in the scheduler's history.
+fn record_fault(fact: FaultFact) {
+    with_scheduler(|scheduler| {
+        if let Some(scheduler) = scheduler.as_mut() {
+            scheduler.record_fault(fact);
+        }
+    });
+}
+
+/// Mark the fault just recorded as one a program's handler took.
+///
+/// The last record and no argument, because this is called from the one place
+/// that knows a handler ran, immediately after the record that named the
+/// fault, with the scheduler's lock not held across the hand-off.
+fn mark_fault_handled() {
+    with_scheduler(|scheduler| {
+        if let Some(scheduler) = scheduler.as_mut() {
+            scheduler.mark_last_fault_handled();
+        }
+    });
 }
 
 /// Record the fault handler a program installed, or clear it.

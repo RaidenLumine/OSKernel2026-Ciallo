@@ -149,6 +149,9 @@ pub fn serve(call: arch::CallFrame, frame: &mut arch::Context) -> arch::CallOutc
     if let Some(outcome) = serve_identity(call, frame, number, caller) {
         return outcome;
     }
+    if let Some(outcome) = serve_introspect(call, frame, number, caller) {
+        return outcome;
+    }
 
     // Everything else is a call this boot does not serve.  `encode_error` is
     // the ABI's own encoding, so the program reads the same word it would from
@@ -164,6 +167,8 @@ mod epoll;
 mod futex;
 #[cfg(target_os = "none")]
 mod identity;
+#[cfg(target_os = "none")]
+mod introspect;
 #[cfg(target_os = "none")]
 mod io;
 #[cfg(target_os = "none")]
@@ -185,6 +190,8 @@ use epoll::serve_epoll;
 use futex::serve as serve_futex;
 #[cfg(target_os = "none")]
 use identity::serve_identity;
+#[cfg(target_os = "none")]
+use introspect::serve_introspect;
 #[cfg(target_os = "none")]
 use io::serve_io;
 #[cfg(target_os = "none")]

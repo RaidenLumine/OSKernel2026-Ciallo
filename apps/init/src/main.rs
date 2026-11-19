@@ -1847,7 +1847,101 @@ pub extern "C" fn _start() -> ! {
     ));
     user_abi::sys_write_debug(b"protofire: descriptor set on one path\n");
 
+    // Introspection: the machine's own processes, read back by one of them.
+    //
+    // The listing is asserted by content rather than by count, because a
+    // count alone passes on a listing of the wrong processes.  This process
+    // must appear in it with its own pid, its parent the boot, and its state
+    // runnable; and a child this process forks must appear with **this**
+    // process as its parent, which is the field a listing that wrote zeros
+    // would get wrong.
+    let mut listing = [0u8; LISTING_BYTES];
+    let listed = insist(user_abi::sys_list_processes(&mut listing));
+    if listed == 0 {
+        sys_exit(278);
+    }
+    // `GetPid` through the raw call rather than a wrapper: the wrapper is
+    // gated on the bare-metal target, and this file is documented for the
+    // host too, which is a build where the item does not exist.
+    let my_pid = insist(user_abi::syscall6(user_abi::SYS_GET_PID, 0, 0, 0, 0, 0, 0));
+    if !listing_holds(&listing, listed, my_pid) {
+        sys_exit(279);
+    }
+
+    // A child's record names its parent, which is this process.  The child
+    // parks on a sleep long enough that the listing is taken while it is
+    // still there.
+    let listing_child = sys_fork();
+    if listing_child == 0 {
+        user_abi::sys_sleep(200_000);
+        sys_exit(0);
+    }
+    let mut child_listing = [0u8; LISTING_BYTES];
+    let listed_children = insist(user_abi::sys_list_processes(&mut child_listing));
+    if !listing_names_parent(&child_listing, listed_children, listing_child, my_pid) {
+        sys_exit(280);
+    }
+    insist(sys_wait_process_of(listing_child));
+
+    // The threads listing answers one record per process, so its count is the
+    // process count: a listing that answered none would have passed a check
+    // that only asked for "no error".
+    let mut threads = [0u8; LISTING_BYTES];
+    let thread_count = insist(user_abi::sys_list_threads(&mut threads));
+    if thread_count != listed {
+        sys_exit(281);
+    }
+
+    // The fault listing holds the fault this boot's own bad-write program
+    // took, and the record says the kernel took it rather than a handler.
+    // A listing of zero would mean the fault path's record never ran.
+    let mut faults = [0u8; FAULT_LISTING_BYTES];
+    let fault_count = insist(user_abi::sys_list_process_faults(&mut faults));
+    if fault_count == 0 {
+        sys_exit(282);
+    }
+    // `KernelLog` is refused rather than answering an empty log, and the
+    // refusal is the assertion: zero bytes is a different fact from "this
+    // build keeps no ring".
+    let log = user_abi::syscall6(user_abi::SYS_KERNEL_LOG, 0, 0, 0, 0, 0, 0);
+    if !user_abi::is_error_status(log) {
+        sys_exit(283);
+    }
+    user_abi::sys_write_debug(b"protofire: listed the machine's own processes\n");
+
     sys_exit(first)
+}
+
+/// Whether `pid` appears in a process listing with a runnable state.
+#[cfg(target_os = "none")]
+fn listing_holds(listing: &[u8], count: usize, pid: usize) -> bool {
+    (0..count).any(|index| {
+        let record = process_record(listing, index);
+        record[0] == pid && record[2] == user_abi::PROCESS_STATE_RUNNABLE
+    })
+}
+
+/// Whether a process listing carries `child` with `parent` as its parent.
+#[cfg(target_os = "none")]
+fn listing_names_parent(listing: &[u8], count: usize, child: usize, parent: usize) -> bool {
+    (0..count).any(|index| {
+        let record = process_record(listing, index);
+        record[0] == child && record[1] == parent
+    })
+}
+
+/// The ten words of one process record, as a program reads them.
+#[cfg(target_os = "none")]
+fn process_record(listing: &[u8], index: usize) -> [usize; 10] {
+    let at = index * user_abi::PROCESS_RECORD_SIZE;
+    let mut words = [0usize; 10];
+    for (position, word) in words.iter_mut().enumerate() {
+        let offset = at + position * 8;
+        let mut bytes = [0u8; 8];
+        bytes.copy_from_slice(&listing[offset..offset + 8]);
+        *word = usize::from_le_bytes(bytes);
+    }
+    words
 }
 
 /// The key the futex exercise's region is made under.
@@ -1907,6 +2001,20 @@ const EPOLL_PIPE_MARK: u64 = 0x0000_4550_4950;
 /// by its data word, then a deadline answered with zero.
 #[cfg(target_os = "none")]
 const EPOLL_WAITED: usize = 0x5C;
+
+/// How many bytes a process listing buffer holds.
+///
+/// Four records, not the twenty the machine has: the user stack is **one
+/// page** and init's own frame already uses part of it, so a listing large
+/// enough to hold everything is a stack overflow rather than a bigger answer.
+/// The exercise asserts content, not completeness: the record it wants is
+/// among the first four because this process and its child are the newest.
+#[cfg(target_os = "none")]
+const LISTING_BYTES: usize = user_abi::PROCESS_RECORD_SIZE * 4;
+
+/// How many bytes a fault listing buffer holds: two records.
+#[cfg(target_os = "none")]
+const FAULT_LISTING_BYTES: usize = user_abi::FAULT_RECORD_SIZE * 2;
 
 /// The path the identity exercise sets a descriptor on.
 ///

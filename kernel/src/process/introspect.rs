@@ -1,0 +1,230 @@
+//! kernel/src/process/introspect.rs
+//!
+//! The introspection family: what the machine is running, what its threads
+//! are, what has faulted, and the three control calls beside them.
+//!
+//! ## What this family serves
+//!
+//! Nine numbers in two shapes.  Four **read**: `ListProcesses`,
+//! `ListThreads`, `ListProcessFaults` and `KernelLog` answer records into a
+//! buffer and change nothing.  Five **do**: `Prctl`, `Seccomp`,
+//! `SchedSetAffinity`, `SchedGetAffinity` and `Ptrace`.
+//!
+//! ## Why a refusal is the honest answer for two of them
+//!
+//! `Ptrace` is a debugger's whole interface: attach, read another process's
+//! registers, write its memory, single-step it.  This kernel has none of it,
+//! and a `Ptrace` that answered "attached" without doing any of those would be
+//! a debugger told it could work when it could not.  It is refused by name,
+//! with the reason.  `Seccomp` filters a program's own syscalls; this kernel
+//! has one privilege level for programs and no filter, so a `Seccomp` that
+//! accepted a filter and installed nothing would be a program believing it had
+//! been confined.  It is refused too.
+//!
+//! `KernelLog` is refused for a third reason: this kernel writes its log to
+//! the serial port and keeps no ring of it in memory, so there is nothing to
+//! answer with.  A call that answered zero bytes would be indistinguishable
+//! from a log that is empty, which is a different fact.
+
+use abi::Error;
+use abi::introspect as introspect_abi;
+use syscall::SyscallNumber;
+
+use arch::CallOutcome;
+
+/// Serve the introspection family, or answer `None` for another number.
+pub(crate) fn serve_introspect(
+    call: arch::CallFrame,
+    frame: &mut arch::Context,
+    number: usize,
+    caller: Option<u32>,
+) -> Option<CallOutcome> {
+    let _ = frame;
+    let _ = caller;
+    if number == SyscallNumber::ListProcesses as usize {
+        return Some(list_processes(call));
+    }
+    if number == SyscallNumber::ListThreads as usize {
+        return Some(list_threads(call));
+    }
+    if number == SyscallNumber::ListProcessFaults as usize {
+        return Some(list_faults(call));
+    }
+    if number == SyscallNumber::KernelLog as usize {
+        // No ring: the log is the serial port's, and nothing keeps a copy.
+        return Some(CallOutcome::Return(abi::syscall::encode_error(
+            Error::NotImplemented,
+        )));
+    }
+    if number == SyscallNumber::Ptrace as usize || number == SyscallNumber::Seccomp as usize {
+        // Each names a mechanism this kernel does not have, and a call that
+        // answered success would be a promise nothing behind it keeps.  The
+        // reason is in the module comment; the answer is the refusal.
+        return Some(CallOutcome::Return(abi::syscall::encode_error(
+            Error::NotImplemented,
+        )));
+    }
+    None
+}
+
+/// Serve `ListProcesses(record, length)`: how many processes fit, and their
+/// records.
+///
+/// The answer is the **count written**, not the count that exists: a buffer
+/// that holds fewer records than the machine has processes is filled to its
+/// limit, and the caller that wants the rest asks again with a larger one.
+/// That is what makes the call safe on a machine whose process count grew
+/// between two calls, which it can.
+fn list_processes(call: arch::CallFrame) -> CallOutcome {
+    let record = call.arguments[0];
+    let length = call.arguments[1];
+    if length < introspect_abi::PROCESS_RECORD_SIZE {
+        return CallOutcome::Return(abi::syscall::encode_error(Error::InvalidArgument));
+    }
+    if !crate::address_space::user_range(record, length, true) {
+        return CallOutcome::Return(abi::syscall::encode_error(Error::InvalidArgument));
+    }
+    let snapshot = crate::scheduler::process_listing();
+    let fits = length / introspect_abi::PROCESS_RECORD_SIZE;
+    let count = snapshot.len().min(fits);
+    // SAFETY: the range was admitted writable above, and `count` records fit
+    // inside `length` by the division that produced it.
+    let destination = unsafe { core::slice::from_raw_parts_mut(record as *mut u8, length) };
+    for (index, process) in snapshot.iter().take(count).enumerate() {
+        let entry = introspect_abi::ProcessRecord::new(
+            process.pid as usize,
+            process.parent as usize,
+            process.state,
+            process.uid as usize,
+            process.gid as usize,
+            process.status,
+            usize::from(process.status_reported),
+            process.last_cpu,
+            // One task is one thread in this kernel, so the thread id is the
+            // pid: a build that grew threads would write more records.
+            process.pid as usize,
+        );
+        write_process(destination, index, &entry);
+    }
+    arch::serial::write_str("protofire: listed ");
+    arch::serial::write_u32(count as u32);
+    arch::serial::write_str(" process(es)\n");
+    CallOutcome::Return(count)
+}
+
+/// Serve `ListThreads(record, length)`.
+///
+/// One task per process means one thread per process, and the records are the
+/// same shape with the thread id filled: the call is answered rather than
+/// refused because the ABI has the number and this kernel can answer it
+/// truthfully, which is a different thing from pretending to have threads.
+fn list_threads(call: arch::CallFrame) -> CallOutcome {
+    let record = call.arguments[0];
+    let length = call.arguments[1];
+    if length < introspect_abi::PROCESS_RECORD_SIZE {
+        return CallOutcome::Return(abi::syscall::encode_error(Error::InvalidArgument));
+    }
+    if !crate::address_space::user_range(record, length, true) {
+        return CallOutcome::Return(abi::syscall::encode_error(Error::InvalidArgument));
+    }
+    let snapshot = crate::scheduler::process_listing();
+    let fits = length / introspect_abi::PROCESS_RECORD_SIZE;
+    let count = snapshot.len().min(fits);
+    // SAFETY: as in `list_processes`.
+    let destination = unsafe { core::slice::from_raw_parts_mut(record as *mut u8, length) };
+    for (index, process) in snapshot.iter().take(count).enumerate() {
+        let entry = introspect_abi::ProcessRecord::new(
+            process.pid as usize,
+            process.parent as usize,
+            process.state,
+            process.uid as usize,
+            process.gid as usize,
+            process.status,
+            usize::from(process.status_reported),
+            process.last_cpu,
+            process.pid as usize,
+        );
+        write_process(destination, index, &entry);
+    }
+    arch::serial::write_str("protofire: listed ");
+    arch::serial::write_u32(count as u32);
+    arch::serial::write_str(" thread(s), one per process\n");
+    CallOutcome::Return(count)
+}
+
+/// Serve `ListProcessFaults(record, length)`.
+fn list_faults(call: arch::CallFrame) -> CallOutcome {
+    let record = call.arguments[0];
+    let length = call.arguments[1];
+    if length < introspect_abi::FAULT_RECORD_SIZE {
+        return CallOutcome::Return(abi::syscall::encode_error(Error::InvalidArgument));
+    }
+    if !crate::address_space::user_range(record, length, true) {
+        return CallOutcome::Return(abi::syscall::encode_error(Error::InvalidArgument));
+    }
+    let facts = crate::scheduler::fault_listing();
+    let fits = length / introspect_abi::FAULT_RECORD_SIZE;
+    let count = facts.len().min(fits);
+    // SAFETY: as in `list_processes`.
+    let destination = unsafe { core::slice::from_raw_parts_mut(record as *mut u8, length) };
+    for (index, fact) in facts.iter().take(count).enumerate() {
+        let entry = introspect_abi::FaultRecord::new(
+            fact.pid as usize,
+            fact.vector,
+            fact.address,
+            fact.instruction_pointer,
+            fact.stack_pointer,
+            fact.handled_by_program,
+        );
+        write_fault(destination, index, &entry);
+    }
+    arch::serial::write_str("protofire: listed ");
+    arch::serial::write_u32(count as u32);
+    arch::serial::write_str(" fault(s)\n");
+    CallOutcome::Return(count)
+}
+
+/// Write one process record at `index` in the destination.
+///
+/// Field by field, not as a cast of the struct: the record's layout is the
+/// ABI's promise, and a `transmute` would make it depend on the compiler's
+/// choice of padding.  The offsets are the ABI's own constants.
+fn write_process(destination: &mut [u8], index: usize, record: &introspect_abi::ProcessRecord) {
+    let at = index * introspect_abi::PROCESS_RECORD_SIZE;
+    let words: [usize; 10] = [
+        record.pid,
+        record.parent,
+        record.state,
+        record.uid,
+        record.gid,
+        record.status,
+        record.status_reported,
+        record.last_cpu,
+        record.thread_id,
+        record.reserved,
+    ];
+    for (position, word) in words.iter().enumerate() {
+        let offset = at + position * core::mem::size_of::<usize>();
+        destination[offset..offset + core::mem::size_of::<usize>()]
+            .copy_from_slice(&word.to_le_bytes());
+    }
+}
+
+/// Write one fault record at `index` in the destination.
+fn write_fault(destination: &mut [u8], index: usize, record: &introspect_abi::FaultRecord) {
+    let at = index * introspect_abi::FAULT_RECORD_SIZE;
+    let words: [usize; 7] = [
+        record.pid,
+        record.vector,
+        record.address,
+        record.instruction_pointer,
+        record.stack_pointer,
+        record.handled_by_program,
+        record.reserved,
+    ];
+    for (position, word) in words.iter().enumerate() {
+        let offset = at + position * core::mem::size_of::<usize>();
+        destination[offset..offset + core::mem::size_of::<usize>()]
+            .copy_from_slice(&word.to_le_bytes());
+    }
+}

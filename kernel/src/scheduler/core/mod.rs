@@ -47,6 +47,47 @@ use super::task::Task;
 /// service loop from turning diagnostic history into an unbounded allocation.
 pub const EXIT_HISTORY_LIMIT: usize = 256;
 
+/// One process, as a listing answers it.
+///
+/// The scheduler's `Task` is not this: a task carries a context, an address
+/// space and a signal ring, and a listing that handed those out would be
+/// handing a program the kernel's own state.  This is the part of a task that
+/// is a fact about the process rather than about how it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcessSnapshot {
+    pub pid: u32,
+    pub parent: u32,
+    /// One of `abi::introspect::PROCESS_STATE_*`.
+    pub state: usize,
+    pub uid: u32,
+    pub gid: u32,
+    /// The exit status, or zero while the process runs.
+    pub status: usize,
+    pub status_reported: bool,
+    /// The CPU it last ran on, or `usize::MAX` before its first run.
+    pub last_cpu: usize,
+}
+
+/// One fault, as the listing answers it.
+///
+/// A fact about a moment rather than a task's current state: the same process
+/// may fault twice, and the second does not replace the first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FaultFact {
+    /// The process that faulted.
+    pub pid: u32,
+    /// The vector the machine named.
+    pub vector: usize,
+    /// The address the fault named.
+    pub address: usize,
+    /// The instruction pointer, as the frame held it.
+    pub instruction_pointer: usize,
+    /// The stack pointer, as the frame held it.
+    pub stack_pointer: usize,
+    /// Whether a program's own handler took it rather than the kernel.
+    pub handled_by_program: bool,
+}
+
 /// The tasks, and which one each CPU is running.
 pub struct Scheduler {
     pub(crate) tasks: Vec<Task>,
@@ -72,6 +113,14 @@ pub struct Scheduler {
     /// The boot report is a history of the machine's processes, not a snapshot
     /// of whichever zombie slots happen to remain.
     pub(crate) exit_history: alloc::vec::Vec<(u32, usize)>,
+    /// Every fault the kernel reported, oldest first.
+    ///
+    /// Bounded the way the exit history is, and for the same reason: the
+    /// listing is a diagnostic, and a boot left running would otherwise turn
+    /// it into an unbounded allocation.  A fault a program's own handler took
+    /// is recorded too, marked as such, because "the process faulted" and
+    /// "the process died" are different facts and only one of them ends it.
+    pub(crate) fault_history: alloc::vec::Vec<FaultFact>,
     /// The next process id this scheduler will hand out.
     ///
     /// Above every id the boot gave, so a boot's programs and a forked child
@@ -160,6 +209,7 @@ impl Scheduler {
             delivered_signals: 0,
             exited: 0,
             exit_history: alloc::vec::Vec::new(),
+            fault_history: alloc::vec::Vec::new(),
             next_pid: 1,
             migrations: 0,
             last_migration: None,
@@ -354,6 +404,55 @@ impl Scheduler {
         // recorded in completion order.
         exits.sort_unstable_by_key(|(pid, _)| *pid);
         exits
+    }
+
+    /// Record one fault, dropping the oldest after the diagnostic bound.
+    pub(crate) fn record_fault(&mut self, fact: FaultFact) {
+        if self.fault_history.len() == EXIT_HISTORY_LIMIT {
+            self.fault_history.remove(0);
+        }
+        self.fault_history.push(fact);
+    }
+
+    /// Mark the newest fault as one a program's handler took.
+    pub(crate) fn mark_last_fault_handled(&mut self) {
+        if let Some(fact) = self.fault_history.last_mut() {
+            fact.handled_by_program = true;
+        }
+    }
+
+    /// Every fault, oldest first.
+    pub fn faults(&self) -> &[FaultFact] {
+        &self.fault_history
+    }
+
+    /// Every process, as a listing answers them.
+    ///
+    /// The order is the table's, which is the order the tasks were added, so
+    /// two readings of a steady list agree.  The state is translated to the
+    /// ABI's number here rather than by the caller: the states are this
+    /// module's, and a caller that matched on them would be matching on a
+    /// shape the scheduler is free to change.
+    pub fn process_listing(&self) -> alloc::vec::Vec<ProcessSnapshot> {
+        self.tasks
+            .iter()
+            .map(|task| ProcessSnapshot {
+                pid: task.pid,
+                parent: task.parent,
+                state: match task.state {
+                    State::Runnable => abi::introspect::PROCESS_STATE_RUNNABLE,
+                    State::Sleeping { .. } => abi::introspect::PROCESS_STATE_SLEEPING,
+                    State::Blocked => abi::introspect::PROCESS_STATE_BLOCKED,
+                    State::Waiting { .. } => abi::introspect::PROCESS_STATE_WAITING,
+                    State::Finished => abi::introspect::PROCESS_STATE_FINISHED,
+                },
+                uid: task.user_id,
+                gid: task.group_id,
+                status: task.status.unwrap_or(0),
+                status_reported: task.status_reported,
+                last_cpu: task.last_cpu,
+            })
+            .collect()
     }
 
     /// Record one exit, dropping the oldest after the diagnostic bound.

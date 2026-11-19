@@ -33,6 +33,7 @@ pub mod exception;
 pub mod fs;
 pub mod futex;
 pub mod identity;
+pub mod introspect;
 pub mod memory;
 pub mod network;
 pub mod number;
