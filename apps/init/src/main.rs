@@ -2143,6 +2143,18 @@ pub extern "C" fn _start() -> ! {
     if !user_abi::is_error_status(ctx) {
         sys_exit(312);
     }
+    // The two io_uring numbers are refused, and the refusal is asserted the
+    // way every other one is: this build has no shared submission ring, so a
+    // setup that answered a descriptor would be a caller believing it had a
+    // second I/O path.
+    let ring = user_abi::syscall6(user_abi::SYS_IO_URING_SETUP, 8, 0, 0, 0, 0, 0);
+    if !user_abi::is_error_status(ring) {
+        sys_exit(313);
+    }
+    let enter = user_abi::syscall6(user_abi::SYS_IO_URING_ENTER, 0, 0, 0, 0, 0, 0);
+    if !user_abi::is_error_status(enter) {
+        sys_exit(314);
+    }
     user_abi::sys_write_debug(b"protofire: asked the display and refused a 3d context\n");
 
     sys_exit(first)

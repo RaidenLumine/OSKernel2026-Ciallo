@@ -33,12 +33,30 @@ echo "missing  $(comm -13 /tmp/served.txt /tmp/declared.txt | wc -l)"
 grep -E '^[0-9]+ ' scripts/layering.txt
 ```
 
-Four machines boot, and **194 of the 196 numbers are served**, after the memory,
-filesystem, process, time, network and driver levels.  That is the number the
-census command above answers, and it is the one to re-take rather than trust:
-it was 109 before shared memory landed and 102 before that, and the drift is
-the reason this paragraph names its command rather than stating the number
-twice.  The command is the authority; running it is how 121 was measured.
+Four machines boot, and **196 of the 196 numbers have a branch**, after the
+memory, filesystem, process, time, network and driver levels.  That is the
+number the census command above answers, and it is the one to re-take rather
+than trust: it was 109 before shared memory landed and 102 before that, and the
+drift is the reason this paragraph names its command rather than stating the
+number twice.
+
+**A branch is not a service, and this paragraph says which is which.**  Thirty
+numbers have a branch that answers `NotImplemented` by name, because this build
+has no meaning for them: `KernelLog`, `Ptrace`, `Seccomp`, `IoUringSetup`,
+`IoUringEnter`, `AppId`, `AppVersion`, `ManifestPath`, `ArgValue`, `EnvValue`,
+`CompactMemory`, `Mlock`, `Munlock`, `Madvise`, `RestartSyscall`,
+`RepairVolume`, `FuseMount`, the seven 3D `Gpu*` calls, `CpufreqSet`,
+`CpufreqSetGovernor`, `CpufreqGetTemp`, `ServiceDeclare`, `ServiceStartAll` and
+`InstallPackage`.  The list is written here rather than derived, because a
+script that guessed which branches refuse was measured doing it wrong: a first
+attempt reported `GetPid`, `Sleep` and `AcceptTcp` as refusals, all three of
+which serve.  **166 numbers serve and 30 refuse**, and the two lists are the
+claim.
+
+A refusal is a decision and is tested: each one's exercise asserts that the call
+answers an error, so a later commit that turned one into a success without
+implementing it would fail a boot.  What none of the thirty has is a mechanism
+behind it, and the family comment beside each says which mechanism is missing.
 
 The boot's own line, `syscall table installed, 100 number(s) served`, counts
 only the registry's half, the numbers whose handler functions live in

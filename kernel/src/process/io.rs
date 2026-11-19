@@ -262,6 +262,22 @@ pub(crate) fn serve_io(
         let _ = &mut context;
         return Some(CallOutcome::Return(length));
     }
+    if number == SyscallNumber::IoUringSetup as usize
+        || number == SyscallNumber::IoUringEnter as usize
+    {
+        // io_uring is a **shared-memory submission and completion ring**: a
+        // caller writes entries into a mapping the kernel polls, and the kernel
+        // writes completions back into another.  This kernel has neither the
+        // ring nor the per-opcode execution path behind it, and what it does
+        // have are the blocking calls that already do each operation.  A
+        // `Setup` that answered a descriptor for a ring nothing maintains, and
+        // an `Enter` that accepted submissions it never ran, would be a caller
+        // believing it had a second I/O path when it had a number.  Both are
+        // refused by name, which is the answer a caller can act on.
+        return Some(CallOutcome::Return(abi::syscall::encode_error(
+            abi::Error::NotImplemented,
+        )));
+    }
     if number == SyscallNumber::ListBlockDevices as usize {
         // `ListBlockDevices(index, record, length)`: one disk this boot found,
         // described into the caller's buffer.  The buffer is a ring-3 address,

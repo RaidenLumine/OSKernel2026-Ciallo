@@ -273,6 +273,10 @@ pub const SYS_EPOLL_CREATE: usize = SyscallNumber::EpollCreate as usize;
 pub const SYS_EPOLL_CTL: usize = SyscallNumber::EpollCtl as usize;
 /// `EpollWait`, the descriptors an instance finds ready.
 pub const SYS_EPOLL_WAIT: usize = SyscallNumber::EpollWait as usize;
+/// `IoUringSetup`, a submission ring this build does not have.
+pub const SYS_IO_URING_SETUP: usize = SyscallNumber::IoUringSetup as usize;
+/// `IoUringEnter`, submission and reaping this build does not have.
+pub const SYS_IO_URING_ENTER: usize = SyscallNumber::IoUringEnter as usize;
 /// `GpuDeviceInfo`, the display's size and state.
 pub const SYS_GPU_DEVICE_INFO: usize = SyscallNumber::GpuDeviceInfo as usize;
 /// `GpuSetScanout`, the display put back on the device.
