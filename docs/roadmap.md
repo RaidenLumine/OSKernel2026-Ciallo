@@ -166,34 +166,43 @@ whose "reachable" column used to say no, which is why this table is now short.
 
 | capability | in the kernel | reachable from a program |
 |---|---|---|
-| duplicate or poll a descriptor | the descriptor holds the handle and the rights | **no** |
+| duplicate or poll a descriptor | the descriptor holds the handle and the rights | **yes**, `Dup`, `Dup2`, `Fcntl`, `Poll` and `SetFdFlags` |
 | **the network** | the stack, IPv4, IPv6, ICMP, ICMPv6, NDP, UDP, TCP, and all 43 of its numbers served | **yes**, every one of them, the socket and address calls, the two status calls, the datagram, stream and local-domain calls, and the six protocols this level keeps behind a stated limit |
-| **shared memory** | no | no, `ShmGet` and its three siblings |
+| **shared memory** | the key-to-frames table, and an attach that maps it writable | **yes**, `ShmGet`, `ShmAt`, `ShmDt`, `ShmCtl` |
 | **threads** | no, one task per process | no |
-| **pass a handle to another process** | no, `Descriptor` has two variants | no |
-| mount, unmount, list mounts | the table exists | **no**, five numbers |
-| identity: uid, gid, users | no | no |
-| power, audit, io_uring, GPU, seccomp | `power`'s governors and `audit`'s ring exist, the rest do not | no |
+| **pass a handle to another process** | no, `Descriptor` has eighteen variants but none of them is one a program may give away | no |
+| mount, unmount, list mounts | the table, and `tmpfs` as the one type a call can make | **yes**, `Mount`, `Umount`, `ListMounts`; `RepairVolume` and `FuseMount` are refused |
+| identity: uid, gid, users | a user table, a per-task identity, and a password stored as a salt and a hash | **yes**, the six calls; no call verifies a password |
+| wait on an object | a `WaitKey` per object and a registration table for epoll | **yes**, `EventFd`, `TimerFd` and `Timer*`, `SignalFd`, `Epoll*`, `Mq*`, `Futex` |
+| power, audit, policy | the rate the machine reported, the audit ring, and the MAC path labels | **partly**: five of eleven serve, the rest are refused |
+| io_uring, GPU 3D, seccomp, ptrace | no | no, thirty numbers refused by name |
 
 ### The syscall census, by family
 
-Of 196 numbers, **194 are served**.  The 2 that are not fall into these
-groups; the count is the number of numbers in the group, not the work involved.
-The network has no row, and neither do the filesystem interface, the
-descriptors, shared memory or the extended attributes: every number in those
-families is served now, which is what closed Level 8's first two rows.  The
-enum's names are matched against the census command at the top of this file,
-and the rows below are what it printed on the day this paragraph was written.
+Of 196 numbers, **166 serve**.  Each of the other 30 has a branch that answers
+`NotImplemented`, and they are refused for a reason rather than left unserved:
+no architecture here sets a CPU's frequency, none reads a temperature, this
+tree has no service manager, no package manager, no shared submission ring, no
+debugger interface, no syscall filter, no pager and no compactor, and the
+display driver speaks 2D.  The list is in the paragraph above and each number
+is asserted in a boot.
+
+Every family whose numbers are all served has no row here: the filesystem
+interface, the descriptors, shared memory, the extended attributes, the
+network, the timers and notifications, multiplexing, the queues, identity and
+the app's own calls.  What is left is one family with a partial row and one
+refused pair:
 
 | family | numbers | in the kernel today |
 |---|---|---|
-| introspection and scheduling (`ListProcesses`, `ListThreads`, `ListProcessFaults`, `KernelLog`, `Prctl`, `Ptrace`, `Seccomp`, `SchedSetAffinity`, `SchedGetAffinity`) | 9 | the scheduler exists; these report on it or move a task |
+| introspection and scheduling (`ListProcesses`, `ListThreads`, `ListProcessFaults`, `KernelLog`, `Prctl`, `Ptrace`, `Seccomp`, `SchedSetAffinity`, `SchedGetAffinity`) | 9 | six serve and three refuse: the listing and the two affinity calls work, `KernelLog` has no ring, `Ptrace` has no debugger and `Seccomp` has no filter |
 | io_uring (`IoUringSetup`, `IoUringEnter`) | 2 | none, and it is a second way to do what the calls above already do |
 
-The eight rows sum to exactly 75, and that is a property rather than a
-coincidence: each number is assigned to one row by name, the edges between
-families (`ListThreads` is process introspection *and* scheduling) are settled
-by where the row's handler would live, and the census's one judgement call is
+The two rows sum to eleven, and the other nineteen refusals are spread across
+the families the paragraphs above name: seven 3D `Gpu*` calls, three CPU
+frequency calls, three package and service calls, three application-identity
+calls, and three memory calls.  Each number is assigned to one row by name, and
+the census's one judgement call is
 that assignment.  The counts come from the enum's names, which is how they can
 be re-taken: `comm -13` of the census command's two lists is the unserved set,
 and sorting it by hand into these eight rows is the only step that is not a
@@ -722,7 +731,7 @@ The measurements, taken from `16b5ef8` (the previous kernel's last commit):
 | `network` | 39,240 | **done**, the stack is one tenth of it: IPv4, IPv6, ICMP, ICMPv6, NDP, UDP, TCP, DHCP, DNS, SLAAC and the six protocols below it, with all 43 calls a program reaches |
 | `drivers` | 18,828 | **partial**, virtio-blk, virtio-net, the display, the NVMe controller and the AHCI controller; Level 7 states the order, and its first three items have landed |
 | `user` | 19,145 | **partial**, three programs; the old shell's body and command set are not here |
-| `syscall` | 15,647 | **partial**, 194 of 196 numbers |
+| `syscall` | 15,647 | **partial**, 166 of 196 numbers serve |
 | `abi` | 4,725 | **done**, the numbering, the records, the boot information |
 | `util` | 574 | folded into the crates that use it |
 
@@ -744,8 +753,9 @@ number's presence as a capability is the mistake this tree's `Handler::Unimpleme
 exists to avoid.
 
 This tree declares **196**, the same 194 plus `WaitProcessOf` (196) and
-`Ipv6Status` (197), with the same two retirements, and serves **102** of them.
-The other 94 are what the levels below are about.
+`Ipv6Status` (197), with the same two retirements, and **166 of them serve**.
+The other 30 are refused by name, each for a mechanism this tree does not have,
+and the levels below say why.
 
 That single number is the clearest statement of what is left.  The old tree's
 15,647-line syscall tree is the work list, and its modules are named by what
@@ -773,7 +783,7 @@ carried over and, where a write path was missing, built:
 | `xfs` | `fs/src/xfs/` | **read-only**; B+tree extent and directory readers, journal replay, and every mutation refused in its own `FileSystem` impl |
 | `fat32` | `fs/src/fat32/` | reads and writes; FAT12 12-bit packing, FSInfo, LFN sets |
 | `exfat` | `fs/src/exfat/` | reads and writes; the checksummed boot region, 32-bit FAT plus allocation bitmap, NoFatChain streams |
-| `iso9660` | `fs/src/iso9660/` | reads and writes; RFC 0011's whole write path, data, length, space from a block map, records, directories, rename, with path tables rebuilt from the tree |
+| `iso9660` | `fs/src/iso9660/` | reads and writes; whole write path, data, length, space from a block map, records, directories, rename, with path tables rebuilt from the tree |
 | `ntfs` | `fs/src/ntfs/` | reads and writes; MFT and attribute lists, index trees split and merged, the cluster bitmap, LZNT1 streams, and a harness judging it against a volume `mkntfs` made |
 | `squashfs` | `fs/src/squashfs/` | **read-only**; LZ4 and ZSTD metadata and data blocks, fragments |
 | `erofs` | `fs/src/erofs/` | **read-only**; compact inodes, flat block mapping, 16-byte fast symlinks |
@@ -796,7 +806,7 @@ The three batches this level was ordered by, and where each ended:
 | batch | formats | outcome |
 |---|---|---|
 | **already writable** | `ext4`, `f2fs`, `xfs` | `ext4` and `f2fs` port whole, journal and checkpoint copies included; `xfs` ports as the read-only driver it always was |
-| **designed, partly built** | `iso9660`, `ntfs` | both port whole: RFC 0011's write path lands in full, and RFC 0012's fixture comes with NTFS's write path |
+| **designed, partly built** | `iso9660`, `ntfs` | both port whole: the write path lands in full, and NTFS's fixture comes with it |
 | **read-only** | `fat32`, `exfat`, `btrfs`, `squashfs`, `erofs` | `fat32` and `exfat` gained write paths; `btrfs`, `squashfs` and `erofs` port as readers |
 
 `ReadOnlyFileSystem` in `fs/src/filesystem.rs` is the blanket impl a read-only
@@ -822,7 +832,7 @@ belong to their modules until a third user appears; and **a journal for the
 formats that need none**.  `ext4`'s journal is the template because it is the
 hardest case, not because every filesystem has to grow one.
 
-### Level 7, the drivers, **done**
+### Level 7, the drivers, **done but for two placeholders**
 
 The old tree's `drivers/` was 18,828 lines and this tree has virtio-blk and
 virtio-net.  The migration is **six bodies of work plus what the old tree did
@@ -1324,49 +1334,68 @@ each unblocks rather than by size.
    region, forks, and the child's write is what the parent reads back, printing
    `protofire: shared region crossed`; a probe mapping private copies in place
    of the region's frames printed nothing and exited 234.
-3. **Synchronisation**, `Futex`.  One number, and the wrong shape for a kernel
-   with a scheduler that already parks.
-4. **Timers and notifications**, `TimerFd`, `SignalFd`, `EventFd`,
-   `TimerCreate`, `TimerSetTime`, `TimerGetTime`, `TimerDelete`.
-5. **Multiplexing**, `EpollCreate`, `EpollCtl`, `EpollWait`.
-6. **Message queues**, `MqOpen`, `MqClose`, `MqSend`, `MqReceive`, `MqNotify`,
-   `MqUnlink`.
-7. **Identity**, `GetUid`, `GetGid`, `AddUser`, `RemoveUser`,
-   `SetUserPassword`, `SetSecurityDescriptor`.  `security` has the types and
-   nothing has asked them.
-8. **Introspection**, `ListProcesses`, `ListThreads`, `ListProcessFaults`,
-   `KernelLog`, `Prctl`, `Ptrace`, `Seccomp`, `SchedSetAffinity`,
-   `SchedGetAffinity`.
-9. **The app's own calls**, `ArgCount`, `ArgValue`, `EnvCount`, `EnvValue`,
-   `CurrentDir`, `SetCurrentDir`, `AppId`, `AppVersion`, `ImagePath`,
-   `ManifestPath`, `Yield`, `ListBlockDevices`, `ListMounts`, `Mount`,
-   `Umount`, `RepairVolume`, `FuseMount`, `Sync`, `RestartSyscall`,
-   `CompactMemory`, `Mlock`, `Munlock`, `Madvise`.  `WriteDebug` and
+3. **Synchronisation, `Futex`.  Done.**  One number over the scheduler's own
+   park, with the comparison under the same lock the wake takes; RFC 0002 is the
+   argument and the boot asserts the wake names one key and leaves the other
+   waiter parked.
+4. **Timers and notifications.  Done.**  Seven numbers over one mechanism, the
+   object's `WaitKey` from RFC 0003: an event's read parks with its call
+   rewound, a timer's read parks with its expiry in the deadline so the clock's
+   own pass ends it, and a signalfd's read takes the ring under the
+   descriptor's mask.
+5. **Multiplexing.  Done.**  Three numbers over the registration table RFC
+   0004 decides: an instance parks on its own key and every wake fans out to the
+   instances registered for the object that changed.
+6. **Message queues.  Done.**  Six numbers over a named queue whose send and
+   receive park on one key, with the notification registered in the queue rather
+   than in the fan-out table, which is the question RFC 0004 left open.
+7. **Identity.  Done.**  Six numbers: a per-task user and group that a fork
+   inherits, a user table with one account per uid and root refused, a password
+   stored as a per-write salt and a `pbkdf2` hash, and the file-owner call.  No
+   call in this ABI verifies a password, which `docs/status.md` records.
+8. **Introspection.  Six of nine.**  The three listings answer fixed records
+   and a fault history; `Prctl` serves its two name options and refuses the
+   rest; the two affinity calls store and read a mask the scheduler filters
+   placement by, and a fork inherits it.  `KernelLog`, `Ptrace` and `Seccomp`
+   are refused: no log ring, no debugger, no filter.
+9. **The app's own calls.  Eleven of twenty-three.**  `ImagePath` answers the
+   path the process was started from, `ArgCount` and `EnvCount` answer zero
+   because a program is handed a path and nothing else, `CurrentDir` and
+   `SetCurrentDir` move the directory `AT_FDCWD` resolves against, `Yield`
+   gives the CPU up, the three mount calls work, and `ListBlockDevices` and
+   `Sync` came with the device list.  Refused: `ArgValue`, `EnvValue`, `AppId`,
+   `AppVersion`, `ManifestPath`, `RestartSyscall`, `CompactMemory`, `Mlock`,
+   `Munlock`, `Madvise`, `RepairVolume` and `FuseMount`.  `WriteDebug` and
    `ReadConsole` were on this row and came off it with Level 7's console.
-10. **io_uring**, `IoUringSetup`, `IoUringEnter`.  Last because it is a second
-    way to do what every call above already does, and nothing needs it.
-11. **Power, audit, the policy's path rule, the service table and packages**,
-    `CpufreqGet`, `CpufreqSet`, `CpufreqGetRange`, `CpufreqSetGovernor`,
-    `CpufreqGetTemp`, `AuditSetEnable`, `AuditReadLog`, `MacSetPathType`,
-    `ServiceDeclare`, `ServiceStartAll`, `InstallPackage`.  Seven of these were
-    not on this list at all until it was re-taken against the enum, which is
-    the drift the census command above exists to catch.  `power` and `audit`
-    both have their mechanism; `ServiceDeclare` and `ServiceStartAll` are the
-    two numbers the parked service table would need (`docs/status.md` records
-    why that direction is unscheduled), and `InstallPackage` names a package
-    format this tree does not have.
+10. **io_uring.  Refused.**  Last because it is a second way to do what every
+    call above already does, and nothing needs it: the pair describes a shared
+    submission and completion ring this build does not keep, so both answer
+    `NotImplemented` rather than a descriptor for a ring nothing maintains.
+11. **Power, audit and the policy's path rule.  Five of eleven.**
+    `CpufreqGet` answers the rate the machine reported, `CpufreqGetRange` a
+    range whose two ends are that same number because no architecture here sets
+    a frequency, `AuditSetEnable` and `AuditReadLog` drive the ring
+    `libs/audit` already held, and `MacSetPathType` labels a path for the
+    policy `security` keeps.  Refused: the two frequency setters and
+    `CpufreqGetTemp`, because there is no interface and no sensor;
+    `ServiceDeclare` and `ServiceStartAll`, because this tree has no service
+    manager; and `InstallPackage`, because it names a package format this tree
+    does not have.  Seven of these were not on this list at all until it was
+    re-taken against the enum, which is the drift the census command above
+    exists to catch.
 
 The network is no longer on this list.  It was item 11, `ResolveHostname`
 beyond a hosts table, `TlsConnect`, `Ipsec*`, `Mrt*`, `Filter*`, `Dccp*`; all
 43 of the level's numbers are served, so the row is gone rather than shrunk.
 
-What this level does not promise: **the GPU calls**, all nine of them,
-`GpuCtxCreate`, `GpuCtxDestroy`, `GpuDeviceInfo`, `GpuResCreate3d`,
-`GpuResUnref`, `GpuSetScanout`, `GpuSubmit3d`, `GpuTransferFromHost3d` and
-`GpuTransferToHost3d`.  They describe a VIRGL context, which is a device this
-tree does not have and a protocol above it, and they belong with Level 7's
-`virtio_gpu` if that ever lands, not here.  They are named one by one because
-"and its eight siblings" is what let them fall off this list the first time.
+**The GPU calls are two served and seven refused.**  `GpuDeviceInfo` and
+`GpuSetScanout` are real, because Level 7's `virtio_gpu` is: the boot brings the
+device up, paints through it and presents.  The other seven, `GpuCtxCreate`,
+`GpuCtxDestroy`, `GpuResCreate3d`, `GpuResUnref`, `GpuSubmit3d`,
+`GpuTransferFromHost3d` and `GpuTransferToHost3d`, describe a VIRGL context,
+and this kernel's display driver speaks 2D commands only.  They are named one
+by one because "and its seven siblings" is what let them fall off a list the
+first time.
 
 ### Level 7.5, the defects a contributor found
 
@@ -1526,8 +1555,9 @@ switch covering both arms, the CPU that marks the task finished can release its
 space immediately after the switch.  `exec` follows the same rule, so repeated
 exec no longer has an eight-space ceiling.  `reap_finished` remains as a
 boot-end fallback for a failed kernel-root install, not as the normal path.  The
-boot requires `address spaces reaped at switch = 10`, so the cumulative total
-cannot hide spaces that were only collected by the fallback.
+boot requires `address spaces reaped at switch = 21`, which is the boot's
+program count, so the cumulative total cannot hide spaces that were only
+collected by the fallback.
 
 **The engineering problems, which are not kernel defects and are not smaller.**
 

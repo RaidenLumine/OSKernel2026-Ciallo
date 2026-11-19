@@ -1,6 +1,6 @@
 # RFC 0002: Wake the waiters a futex word names, not every blocked task
 
-- **Status:** Accepted
+- **Status:** Implemented
 - **Author(s):** Raiden Lumine <2557597107@qq.com>
 - **Date:** 2026-11-17
 - **Supersedes:** none

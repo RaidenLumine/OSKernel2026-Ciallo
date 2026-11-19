@@ -2859,8 +2859,8 @@ than the list.
 |---|---|---|
 | the memory layer | **done**, `Mmap`, `Munmap`, `Brk`, `ReclaimPages` served | the `program memory call` lines below |
 | a process a program can start | **done**, `SpawnProcess` plus the six signal calls | `process 1 spawned /bin/shell as pid 5` |
-| a way to reach the table from ring 3 | **done**, 121 numbers reachable, the registry holding 100 of them | `syscall table installed, 100 number(s) served` |
-| **a handle that can be given away** | **not started** | `Descriptor` still has two variants, `File` and `Pipe` |
+| a way to reach the table from ring 3 | **done**, 196 numbers have a branch, 166 serve, the registry holding 100 of them | `syscall table installed, 100 number(s) served` |
+| **a handle that can be given away** | **not started** | `Descriptor` has eighteen variants, and not one of them is something a program may hand to another process |
 
 The last one is the one that matters now, and the fourth line of the old list
 explains why it waited: a service handle is a `Descriptor` variant carrying the
@@ -3089,8 +3089,8 @@ side's build rather than drifting until a host test notices.
 
 Verified by the lines above on every machine, by the gate's required lines
 for the spawn, the two waits and the suspend, and by `protofire: syscall
-table installed, 100 number(s) served` with the census at **122 of 196**
-reachable from ring 3.
+table installed, 100 number(s) served` with **166 of the 196** reachable from
+ring 3 and 30 refused by name.
 
 **The clock and the generator.**  `GetTimeOfDay` (70), `GetRandom` (75),
 `SystemInfo` (53) and `AbiInfo` (39) answer from three different places, and
@@ -3137,7 +3137,7 @@ Two defects the first ring-3 boot of this found:
 
 Verified by the six lines above on every machine, by the gate's required lines
 for all four calls, and by `protofire: syscall table installed, 81 number(s)
-served` with the census at **122 of 196**.
+served` with **166 of the 196** served and 30 refused by name.
 
 **The second CPU.**  A task is not pinned, so one that is preempted or woken
 is placed again, and the boot counts and names the placement.  Placement
@@ -3182,8 +3182,11 @@ program's root installed; release then faulted 186 times in six boots of eight.
 The idle path now installs the kernel root before release, and a switch to a
 next task installs that task's root first.  This also removes the eight-entry
 bound on spaces replaced by `exec`.  The boot requires
-`address spaces reaped at switch = 10`: all ten finished process spaces took
-the normal path, and none was merely collected by the final fallback sweep.
+`address spaces reaped at switch = 21`: all twenty-one finished process spaces
+took the normal path, and none was merely collected by the final fallback
+sweep.  The count moves with the boot's program count, and this paragraph names
+the number the gate reads today rather than the ten it read when the rule
+landed.
 
 ## The IPv6 side of the network
 
@@ -3261,10 +3264,11 @@ and mount it, so no test depends on an image nobody rebuilt:
   the two checkpoint copies.
 - `cargo test -p fs fat32` and `exfat`, 9 and 6, including FAT12's 12-bit
   packing written into both FAT copies and exFAT's NoFatChain runs.
-- `cargo test -p fs iso9660`, 92, RFC 0011's stages in the order it took
-  them, with the block map, the tail rule and the two-tree refusals.
-- `cargo test -p fs ntfs`, 106, over a fixture built to RFC 0012's shapes;
-  two more are `#[ignore]`d and driven by the harness below.
+- `cargo test -p fs iso9660`, 92, the write path's stages in the order it
+  took them, with the block map, the tail rule and the two-tree refusals.
+- `cargo test -p fs ntfs`, 106, over a fixture built to the structures the
+  write path touches; two more are `#[ignore]`d and driven by the harness
+  below.
 - `cargo test -p fs xfs`, `squashfs`, `erofs`, `btrfs`, 9, 40, 17 and 12.
 
 **The one foreign judge.**  `sh scripts/check-ntfs-image.sh` makes a volume
