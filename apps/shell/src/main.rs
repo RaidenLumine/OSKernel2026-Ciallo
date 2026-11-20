@@ -35,6 +35,8 @@ use user_abi::insist;
 #[cfg(target_os = "none")]
 use user_abi::sys_close;
 #[cfg(target_os = "none")]
+use user_abi::sys_current_dir;
+#[cfg(target_os = "none")]
 use user_abi::sys_exit;
 #[cfg(target_os = "none")]
 use user_abi::sys_get_ppid;
@@ -44,6 +46,8 @@ use user_abi::sys_open;
 use user_abi::sys_read;
 #[cfg(target_os = "none")]
 use user_abi::sys_read_console_within;
+#[cfg(target_os = "none")]
+use user_abi::sys_read_dir;
 #[cfg(target_os = "none")]
 use user_abi::sys_send_signal;
 #[cfg(target_os = "none")]
@@ -70,6 +74,38 @@ const BUFFER_LEN: usize = 32;
 /// for returns rather than parking the boot.
 #[cfg(target_os = "none")]
 const ONE_SECOND_US: usize = 1_000_000;
+
+/// How long the command loop waits between keys once it has one.
+///
+/// The same reasoning as [`ONE_SECOND_US`] and the same number: a shell whose
+/// keyboard has gone quiet returns to its caller rather than blocking the boot
+/// on a key nobody will type.
+#[cfg(target_os = "none")]
+const IDLE_US: usize = 1_000_000;
+
+/// The longest line this shell edits, in bytes.
+#[cfg(target_os = "none")]
+const LINE_BYTES: usize = 96;
+
+/// A path buffer, including its NUL terminator.
+#[cfg(target_os = "none")]
+const PATH_BYTES: usize = 256;
+
+/// A directory entry's record, which is the ABI's four words plus the name.
+#[cfg(target_os = "none")]
+const ENTRY_BYTES: usize = 64;
+
+/// One read of a file, in bytes.
+#[cfg(target_os = "none")]
+const CHUNK_BYTES: usize = 128;
+
+/// What `help` prints.
+#[cfg(target_os = "none")]
+const HELP_TEXT: &[u8] = b"help           this list\n\
+echo <text>    print the text\n\
+pwd            the current directory\n\
+ls [path]      list a directory\n\
+cat <path>     print a file\nexit           leave the shell\n";
 
 /// What a panic does in a program with no unwinder: stop.
 #[cfg(target_os = "none")]
@@ -150,7 +186,204 @@ pub extern "C" fn _start() -> ! {
         arch_write(b"protofire: shell read console answered nothing\n");
     }
 
+    // The commands, run from the one key read above.
+    //
+    // The loop is the shell's real body and the key above is its first
+    // keystroke: `run_commands` takes that byte as the start of a line and then
+    // keeps reading, so this program does what a shell does rather than reading
+    // one byte and exiting.  On a machine with no keyboard the reads return
+    // zero at once (the kernel says so rather than parking), the line never
+    // ends, and the loop exits without running anything: a shell on a
+    // console-less machine prints its prompt and stops, which is the honest
+    // behaviour rather than a hang.
+    run_commands(if typed == 1 { Some(key[0]) } else { None });
+
     sys_exit(read)
+}
+
+/// Read lines and run them, starting from a byte already read.
+///
+/// The first byte comes from the caller because `_start` had to read one anyway
+/// to prove the console reaches ring 3; passing it in is what keeps that
+/// evidence and the shell's own first keystroke from being two reads of one
+/// key.
+#[cfg(target_os = "none")]
+fn run_commands(first: Option<u8>) {
+    let mut line = [0u8; LINE_BYTES];
+    let mut filled = 0usize;
+    let mut pending = first;
+
+    loop {
+        // Take the pending byte if there is one, otherwise park for the next.
+        let byte = match pending.take() {
+            Some(byte) => byte,
+            None => {
+                let mut one = [0u8; 1];
+                if insist(sys_read_console_within(&mut one, IDLE_US)) == 0 {
+                    // Nothing typed within the idle window.  A boot whose
+                    // reader has no key left returns here rather than waiting
+                    // for ever, which is what makes two shells on one keyboard
+                    // safe.
+                    return;
+                }
+                one[0]
+            }
+        };
+
+        let character = scancode_to_ascii(byte);
+        match character {
+            // Enter runs the line, which is the whole of the editing model this
+            // shell has: no history, no arrows, no cursor movement.
+            b'\n' => {
+                run_line(&line[..filled]);
+                filled = 0;
+            }
+            // Backspace removes the last byte the program put in, which is the
+            // program's buffer and not the driver's queue: the kernel's byte
+            // for backspace and the one for `Delete` are different keys.
+            0x08 => {
+                if filled > 0 {
+                    filled -= 1;
+                }
+            }
+            // A key with no character, which is every break code and every key
+            // the table above does not name.
+            0 => {}
+            _ => {
+                if filled < LINE_BYTES {
+                    line[filled] = character;
+                    filled += 1;
+                }
+            }
+        }
+    }
+}
+
+/// Split one line into a command and its argument, and run the command.
+///
+/// The split is at the **first** run of spaces, so `cat /a b` passes `/a b` as
+/// one argument: a shell that split every word would need quoting to say a path
+/// with a space in it, and this build has no quoting.  One argument is what the
+/// commands below take.
+#[cfg(target_os = "none")]
+fn run_line(line: &[u8]) {
+    if line.is_empty() {
+        return;
+    }
+    let mut at = 0usize;
+    while at < line.len() && line[at] != b' ' {
+        at += 1;
+    }
+    let command = &line[..at];
+    let mut argument_at = at;
+    while argument_at < line.len() && line[argument_at] == b' ' {
+        argument_at += 1;
+    }
+    let argument = &line[argument_at..];
+
+    if command == b"help" {
+        arch_write(HELP_TEXT);
+    } else if command == b"echo" {
+        arch_write(argument);
+        arch_write(b"\n");
+    } else if command == b"pwd" {
+        // The directory `AT_FDCWD` resolves against, which is the task's own
+        // and moves with `SetCurrentDir`.
+        let mut buffer = [0u8; PATH_BYTES];
+        let written = insist(sys_current_dir(&mut buffer));
+        if written > 0 {
+            arch_write(&buffer[..written.min(buffer.len())]);
+            arch_write(b"\n");
+        }
+    } else if command == b"ls" {
+        list_directory(argument);
+    } else if command == b"cat" {
+        print_file(argument);
+    } else if command == b"exit" {
+        sys_exit(0);
+    } else {
+        arch_write(b"shell: no such command: ");
+        arch_write(command);
+        arch_write(b"\n");
+    }
+}
+
+/// List the entries of a directory, or of the current one when none is named.
+#[cfg(target_os = "none")]
+fn list_directory(path: &[u8]) {
+    // A path the kernel reads is NUL-terminated, and the caller's words are
+    // not: the copy is what gives the kernel the terminator without asking the
+    // caller to type one.
+    let mut name = [0u8; PATH_BYTES];
+    let wanted: &[u8] = if path.is_empty() { b"." } else { path };
+    if wanted.len() >= name.len() {
+        arch_write(b"shell: path too long\n");
+        return;
+    }
+    name[..wanted.len()].copy_from_slice(wanted);
+    name[wanted.len()] = 0;
+
+    let mut entry = [0u8; ENTRY_BYTES];
+    let mut index = 0usize;
+    loop {
+        let written = insist(sys_read_dir(name.as_ptr() as usize, index, &mut entry));
+        if written == 0 {
+            return;
+        }
+        let (offset, length) = entry_name(&entry);
+        if offset + length > written {
+            arch_write(b"shell: malformed entry\n");
+            return;
+        }
+        arch_write(&entry[offset..offset + length]);
+        arch_write(b"\n");
+        index += 1;
+    }
+}
+
+/// Print a file's bytes, or say why it could not be read.
+#[cfg(target_os = "none")]
+fn print_file(path: &[u8]) {
+    if path.is_empty() {
+        arch_write(b"shell: cat needs a file\n");
+        return;
+    }
+    let mut name = [0u8; PATH_BYTES];
+    if path.len() >= name.len() {
+        arch_write(b"shell: path too long\n");
+        return;
+    }
+    name[..path.len()].copy_from_slice(path);
+    name[path.len()] = 0;
+
+    let opened = sys_open(name.as_ptr() as usize, OPEN_READ);
+    if user_abi::is_error(opened) {
+        arch_write(b"shell: cannot open ");
+        arch_write(path);
+        arch_write(b"\n");
+        return;
+    }
+    let mut chunk = [0u8; CHUNK_BYTES];
+    loop {
+        let read = insist(sys_read(opened, &mut chunk));
+        if read == 0 {
+            break;
+        }
+        arch_write(&chunk[..read]);
+    }
+    insist(sys_close(opened));
+    arch_write(b"\n");
+}
+
+/// The name a directory entry's record names: `(offset, length)` into the
+/// buffer.
+#[cfg(target_os = "none")]
+fn entry_name(entry: &[u8; ENTRY_BYTES]) -> (usize, usize) {
+    let mut offset = [0u8; 8];
+    let mut length = [0u8; 8];
+    offset.copy_from_slice(&entry[16..24]);
+    length.copy_from_slice(&entry[24..32]);
+    (usize::from_le_bytes(offset), usize::from_le_bytes(length))
 }
 
 /// PS/2 Set 1 make codes to the character they type, for the keys this shell

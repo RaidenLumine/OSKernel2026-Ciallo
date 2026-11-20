@@ -1103,6 +1103,15 @@ impl Machine {
                 // letter: the kernel hands over a byte and the layout lives in
                 // the program, which is why both halves are on one line.
                 ("protofire: shell read console byte 1e, character 'a'", true),
+                // The command set, run from the keys the host typed.  `help`
+                // is the one command whose answer is a fixed text, so requiring
+                // it says the whole loop ran: a line was buffered, `ret`
+                // submitted it, the parser split it and the command printed.
+                // The line before it is the shell rejecting the stray `a`,
+                // which is what a reader sees when the first keystroke was
+                // pressed without a command behind it.
+                ("shell: no such command: a", true),
+                ("help           this list", true),
                 (
                     "protofire: filesystem mounted and read /greeting.txt through syscall open/read/close, label ",
                     false,

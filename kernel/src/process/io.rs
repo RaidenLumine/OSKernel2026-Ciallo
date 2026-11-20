@@ -386,21 +386,52 @@ pub(crate) fn serve_io(
             }
             return Some(CallOutcome::Return(read));
         }
-        // A deadline in counter ticks, or `None` for "for ever".  The rate is
-        // the counter's and not the timer's, the distinction `devices.rs`
-        // records.
-        let deadline = match timeout_us {
-            0 => None,
-            micros => {
-                // SAFETY: reads the machine's clock rate, which the boot
-                // measured before any program ran and nothing writes
-                // afterwards.
-                let rate = unsafe { arch::clock_frequency() }?;
-                // SAFETY: a counter read with no side effect; the counter has
-                // been running since the machine powered on.
-                let now = unsafe { arch::timer_counter() };
-                Some(now.saturating_add(arch::ticks_for_microseconds(rate, micros as u64)))
+        // The deadline, and the re-entry's problem with it.
+        //
+        // A wait is the rewinding kind: parking stores the frame with its
+        // resume point moved back to this call, and the wake re-executes it.  A
+        // *relative* timeout recomputed on that second pass is a **new** wait,
+        // so a reader asking for one second would park for one second, wake,
+        // compute one more, and never see its deadline expire.  Measured: the
+        // command loop this serves spun park/wake/park until the boot's window
+        // ran out.
+        //
+        // So the first entry converts once and stores the reading; the re-entry
+        // takes it and asks whether it has passed.  That slot is `Task`'s, the
+        // same one the epoll wait and the futex use, and `docs/status.md`
+        // records the measurement that made it necessary.
+        let stored = crate::scheduler::take_wait_deadline();
+        let deadline = match stored {
+            Some(until) => {
+                // The second pass: the wait that produced this re-entry is
+                // over, and what matters is whether it ended because the
+                // deadline passed or because a key arrived.  The queue is asked
+                // first, which is the whole recheck, and it answered nothing
+                // above.
+                let now = crate::scheduler::clock_now().unwrap_or(until);
+                if now >= until {
+                    crate::scheduler::clear_wait_deadline();
+                    arch::serial::write_str(
+                        "protofire: console read answered nothing on its deadline\n",
+                    );
+                    return Some(CallOutcome::Return(0));
+                }
+                Some(until)
             }
+            None if timeout_us == 0 => None,
+            None => match crate::scheduler::deadline_in_microseconds(timeout_us as u64) {
+                Some(until) => {
+                    crate::scheduler::store_wait_deadline(until);
+                    Some(until)
+                }
+                // A build with no clock cannot honour a timeout, the answer
+                // `Sleep` gives on the same build.
+                None => {
+                    return Some(CallOutcome::Return(abi::syscall::encode_error(
+                        abi::Error::NotImplemented,
+                    )));
+                }
+            },
         };
         let key = crate::xhci::KeyboardQueue::key();
         // The question runs inside the scheduler's lock, so a key cannot arrive
@@ -425,6 +456,9 @@ pub(crate) fn serve_io(
             }
             return Some(crate::scheduler::switch_without_saving(frame));
         };
+        // The wait is answered, so the slot it used is cleared: a later wait in
+        // this same task must not take a deadline that belonged to this one.
+        crate::scheduler::clear_wait_deadline();
         // SAFETY: the range was admitted writable above for `length` bytes, and
         // `read` never passes it.
         unsafe {

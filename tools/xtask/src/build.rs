@@ -454,6 +454,27 @@ pub(crate) fn run(
                 std::thread::sleep(std::time::Duration::from_millis(200));
             }
             send_key_over_qmp(&qmp_for_keys, "b");
+            // A **command**, typed into the shell the `a` above reached.
+            //
+            // The shell reads a line and runs it, so this is the only way to
+            // prove the command set works end to end: `h e l p` fills its line
+            // buffer, `ret` submits it, and the shell prints the command list.
+            // Typed through the monitor rather than QMP because that is the
+            // channel the USB keyboard hears, which is the one the first shell
+            // holds.  One key at a time with a gap, because the driver reads a
+            // report per key and two in one window would be one report.
+            {
+                use std::io::Write as _;
+                // `ret` first, because the `a` the keyboard report carried is
+                // already in the shell's line buffer: without it the line reads
+                // `ahelp` and the shell reports a command nobody typed.
+                // Measured.
+                for key in ["ret", "h", "e", "l", "p", "ret"] {
+                    let _ = writeln!(stdin, "sendkey {key}");
+                    let _ = stdin.flush();
+                    std::thread::sleep(std::time::Duration::from_millis(120));
+                }
+            }
             // The monitor stays open; QEMU owns the pipe from here.
             std::mem::forget(stdin);
         });
