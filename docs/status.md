@@ -3165,6 +3165,49 @@ for the spawn, the two waits and the suspend, and by `protofire: syscall
 table installed, 100 number(s) served` with **166 of the 196** reachable from
 ring 3 and 30 refused by name.
 
+**A shell that runs commands, and the console read behind it.**  `/bin/shell`
+buffers the bytes the keyboard sends, submits a line on `ret`, splits it at the
+first run of spaces, and serves six commands: `help`, `echo`, `pwd`, `ls`, `cat`
+and `exit`.  Each rides a call this tree already had, so the command set is a
+program and the console is the one kernel change behind it.
+
+`ReadConsole` **parks**, and its third argument is a timeout in microseconds
+where zero waits for ever.  The key it hands over is the driver's byte and not a
+character, by decision: a PS/2 scancode from the USB keyboard and an evdev code
+from the virtio one are different numbers for the same key, so a table in the
+kernel would be the kernel choosing a layout for every program.  The shell
+carries the table, and one line proves the whole path and the split:
+
+```
+protofire: shell read console byte 1e, character 'a'
+```
+
+`1e` is PS/2 Set 1's make code for `a`, so a key travelled from the emulated
+device through the driver, the queue, a wake, a park and ring 3; `'a'` is the
+shell's own table reading it.  The gate types `a`, then `ret` to submit it, then
+`help`, and requires `shell: no such command: a` and `help           this list`,
+which together say the loop buffered, submitted, parsed and ran.
+
+Three things this needed, and each was a defect measured rather than reasoned:
+
+- **A relative timeout recomputed on the re-entry is a new wait.**  A park is
+  the rewinding kind, so the wake re-executes the call; converting the timeout
+  again on that pass made the loop park, wake, compute another second and never
+  see its deadline expire.  The log was `console parked a reader on its key`
+  repeated until the checker's window ran out.  The repair is `Task`'s deadline
+  slot: the first entry converts and stores, the re-entry takes that reading and
+  asks whether it has passed.  It is the epoll wait's mechanism, not a second
+  one.
+- **Two shells and one key is a parked reader.**  A boot starts `/bin/shell`
+  twice and the host types one key, so a reader with no deadline parked the
+  second shell for ever and the boot never finished.  The deadline is what makes
+  that safe: the second reader returns zero.
+- **A machine with no keyboard has no key coming, and it says so.**  aarch64 and
+  riscv64 are configured with no keyboard at all, so `ReadConsole` asks both
+  drivers and answers an immediate zero there rather than waiting out a deadline
+  that no device can satisfy.  That is "nothing can be typed", which is what
+  such a machine has to offer and not the same answer as a caller's own timeout.
+
 **The clock and the generator.**  `GetTimeOfDay` (70), `GetRandom` (75),
 `SystemInfo` (53) and `AbiInfo` (39) answer from three different places, and
 the boot says which of them it has: the machine's counter divided by the rate

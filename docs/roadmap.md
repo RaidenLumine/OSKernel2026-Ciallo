@@ -1630,13 +1630,28 @@ is why it is the commit after all five.
 
 The old tree's shell was 2,639 lines and its command set 528 more, across
 `env`, `gpu`, `network`, `process` and `user`.  This tree's shell reads the
-greeting and announces itself, which is the smallest program whose exit status
-proves the kernel loaded and ran a second image.
+greeting, announces itself, and **runs commands from a typed line**: it buffers
+what the keyboard sends, submits on `ret`, splits at the first run of spaces and
+serves `help`, `echo`, `pwd`, `ls`, `cat` and `exit`.  Every one of those rides a
+call this tree already had, so the level's first part is a program and not a
+kernel change.
 
-What this level is: a shell a person can use.  It needs the mechanisms above
-a console to read from, a command set to run, an environment to read, so it is
-last by dependency and not by importance.  `service_manager` grows a body in the
-same level, because supervising is the other half of what a program with the
+What that needed from the kernel was one thing, and it is the shape a console
+has to have: **`ReadConsole` parks, and a caller can put a deadline on the
+wait.**  It answered a count and returned before, which left a shell with no way
+to wait for a key except by spinning on an immediate zero.  The timeout is what
+makes two programs on one keyboard possible, and it is the epoll wait's deadline
+slot rather than a second mechanism, which is why the second entry into the call
+takes the stored reading instead of converting a fresh relative one.
+
+What this level still is: a shell a person can use.  The command set above is
+six commands against a console that is one stream of bytes, and what is missing
+is everything a usable shell assumes: **arguments** (`ArgCount` answers zero
+because the kernel hands a program a path and nothing else, so a command's
+argument is whatever the parser split out), **quoting**, **redirection**,
+**history**, a **prompt** on a console whose output is the kernel's own log, and
+the environment an `env` command would read.  `service_manager` still grows a
+body here, because supervising is the other half of what a program with the
 process calls can do.
 
 ### Level 10, the device model, and what "everything is a service" would mean
