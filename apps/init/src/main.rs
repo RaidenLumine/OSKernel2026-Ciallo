@@ -199,6 +199,8 @@ use user_abi::sys_sigsuspend;
 #[cfg(target_os = "none")]
 use user_abi::sys_spawn;
 #[cfg(target_os = "none")]
+use user_abi::sys_spawn_with;
+#[cfg(target_os = "none")]
 use user_abi::sys_stat;
 #[cfg(target_os = "none")]
 #[cfg(target_os = "none")]
@@ -252,6 +254,14 @@ static NOTES_DIR: &[u8] = b"/tmp/notes\0";
 /// volume this program's own bytes came from.
 #[cfg(target_os = "none")]
 static SHELL_PATH: &[u8] = b"/bin/shell\0";
+/// The argument the second shell is started with, NUL-terminated.
+///
+/// One word and no spaces, because the kernel does not split what a spawner
+/// passes: the child reads one string and splits it itself, which is where
+/// quoting would live.  The shell prints it, so the boot's log carries the
+/// evidence that the string survived the trip.
+#[cfg(target_os = "none")]
+static SHELL_ARGUMENT: &[u8] = b"second-child\0";
 /// The status the shell answers when it ran: the greeting's length, which
 /// no constant this process carries can fake.
 #[cfg(target_os = "none")]
@@ -905,7 +915,16 @@ pub extern "C" fn _start() -> ! {
     // queued record, and puts this process's mask back.  The delivery and
     // the exit follow as they did above.
     let _previous = insist(sys_set_signal_mask(1 << SIGUSR1));
-    let second = insist(sys_spawn(SHELL_PATH.as_ptr() as usize));
+    // The second child is started **with an argument**, which is the only way
+    // to prove the pair end to end: `SpawnProcess`'s second word is the
+    // caller's own string, the child's `ArgCount` is one because of it, and the
+    // child prints what `ArgValue` answered.  The first child above is started
+    // with no argument, so the two spawns also prove that a caller which passes
+    // nothing gets what it always did.
+    let second = insist(sys_spawn_with(
+        SHELL_PATH.as_ptr() as usize,
+        SHELL_ARGUMENT.as_ptr() as usize,
+    ));
     let mut record = [0u8; 24];
     insist(sys_sigsuspend(0, &mut record));
     let (signal, sender, payload) = user_abi::signal_words(&record);

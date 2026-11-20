@@ -165,7 +165,17 @@ pub(crate) fn serve_lifecycle(
                 abi::Error::InvalidArgument,
             )));
         };
-        match crate::scheduler::spawn_process(path) {
+        let mut argument_bytes = [0u8; OPEN_PATH_MAX];
+        let arguments =
+            match crate::process::fill_optional_text(call.arguments[1], &mut argument_bytes) {
+                Ok(length) => core::str::from_utf8(&argument_bytes[..length]).unwrap_or(""),
+                Err(_) => {
+                    return Some(CallOutcome::Return(abi::syscall::encode_error(
+                        abi::Error::InvalidArgument,
+                    )));
+                }
+            };
+        match crate::scheduler::spawn_process(path, arguments) {
             Some(pid) => {
                 // The one line that says the machine grew: the caller, the
                 // file it named, and the pid the kernel answered, the
@@ -204,22 +214,35 @@ pub(crate) fn serve_lifecycle(
                 abi::Error::InvalidArgument,
             )));
         };
-        return Some(match crate::scheduler::exec_current(frame, path) {
-            Some(pid) => {
-                // The one line that says the mechanism ran: the task that
-                // called is the task named, and the file is the one it asked
-                // to become.  A reader can pair this with the exit statuses
-                // the exec'd task's status is the first byte of the file it
-                // read, which only a task that ran could report.
-                arch::serial::write_str("protofire: process ");
-                arch::serial::write_u32(pid);
-                arch::serial::write_str(" exec'd ");
-                arch::serial::write_str(path);
-                arch::serial::write_str("\n");
-                CallOutcome::Return(0)
-            }
-            None => CallOutcome::Return(abi::syscall::encode_error(abi::Error::OutOfMemory)),
-        });
+        let mut argument_bytes = [0u8; OPEN_PATH_MAX];
+        let arguments =
+            match crate::process::fill_optional_text(call.arguments[1], &mut argument_bytes) {
+                Ok(length) => core::str::from_utf8(&argument_bytes[..length]).unwrap_or(""),
+                Err(_) => {
+                    return Some(CallOutcome::Return(abi::syscall::encode_error(
+                        abi::Error::InvalidArgument,
+                    )));
+                }
+            };
+        return Some(
+            match crate::scheduler::exec_current(frame, path, arguments) {
+                Some(pid) => {
+                    // The one line that says the mechanism ran: the task that
+                    // called is the task named, and the file is the one it
+                    // asked to become.  A reader can pair this with the exit
+                    // statuses the exec'd task's status is the first byte of
+                    // the file it read, which only a task that ran could
+                    // report.
+                    arch::serial::write_str("protofire: process ");
+                    arch::serial::write_u32(pid);
+                    arch::serial::write_str(" exec'd ");
+                    arch::serial::write_str(path);
+                    arch::serial::write_str("\n");
+                    CallOutcome::Return(0)
+                }
+                None => CallOutcome::Return(abi::syscall::encode_error(abi::Error::OutOfMemory)),
+            },
+        );
     }
 
     // Who is asking, and who started them.

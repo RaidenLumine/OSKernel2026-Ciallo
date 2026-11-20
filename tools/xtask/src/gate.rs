@@ -549,6 +549,14 @@ impl Machine {
                 // table's, so prefixes.
                 ("protofire: process 1 spawned /bin/shell as pid ", false),
                 ("protofire: a wait answered status 23 for process ", false),
+                // The arguments, all the way through.  One of the two shells is
+                // started with a string, and this line is that string coming
+                // back out of `ArgValue`: the spawner's bytes, the exec block's
+                // copy, the task's copy, and the syscall's answer, in that
+                // order.  The other shell is started with nothing and prints
+                // nothing, which is what makes the pair an assertion rather
+                // than a constant.
+                ("protofire: shell was started with 'second-child'", true),
                 (
                     "protofire: a signal wait answered signal 10 from process ",
                     false,

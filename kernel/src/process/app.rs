@@ -45,9 +45,16 @@ pub(crate) fn serve_app(
         return Some(image_path(call));
     }
     if number == SyscallNumber::ArgCount as usize {
-        // A program is handed a path and nothing else, so its argument count
-        // is zero.  Zero is a fact, not a missing implementation.
-        return Some(CallOutcome::Return(0));
+        // One string or none, and never a split: `SpawnProcess` and
+        // `ExecProcess` hand the kernel the caller's argument text unchanged,
+        // and splitting it on spaces is quoting's job.  So a program was given
+        // one argument when its text is not empty, and zero when it is, which
+        // is what an existing caller that passed nothing still sees.
+        let count = match crate::scheduler::current_arguments() {
+            Some(arguments) if !arguments.is_empty() => 1,
+            _ => 0,
+        };
+        return Some(CallOutcome::Return(count));
     }
     if number == SyscallNumber::EnvCount as usize {
         return Some(CallOutcome::Return(0));
@@ -61,8 +68,10 @@ pub(crate) fn serve_app(
     if number == SyscallNumber::Yield as usize {
         return Some(yield_cpu(frame));
     }
-    if number == SyscallNumber::ArgValue as usize
-        || number == SyscallNumber::EnvValue as usize
+    if number == SyscallNumber::ArgValue as usize {
+        return Some(argument_value(call));
+    }
+    if number == SyscallNumber::EnvValue as usize
         || number == SyscallNumber::AppId as usize
         || number == SyscallNumber::AppVersion as usize
         || number == SyscallNumber::ManifestPath as usize
@@ -116,6 +125,52 @@ fn image_path(call: arch::CallFrame) -> CallOutcome {
     }
     arch::serial::write_str("protofire: answered the image path\n");
     CallOutcome::Return(path.len())
+}
+
+/// Serve `ArgValue(buffer, length)`: the arguments this process was started
+/// with.
+///
+/// One string, or zero bytes when it was given none.  The kernel copies what
+/// the spawner passed and nothing else: it does not split, so a program that
+/// wants words does its own splitting, which is where quoting would live if
+/// this tree had quoting.
+fn argument_value(call: arch::CallFrame) -> CallOutcome {
+    // `a0` is the index, `a1` the buffer and `a2` its length, which is the
+    // order `user_abi::sys_arg_value` writes.  There is one argument, so an
+    // index past zero names nothing and answers zero bytes rather than an
+    // error: a caller walking the indices until the answer is empty would
+    // otherwise be told its loop is wrong.
+    let index = call.arguments[0];
+    let buffer = call.arguments[1];
+    let length = call.arguments[2];
+    if index != 0 {
+        return CallOutcome::Return(0);
+    }
+    if length > IMAGE_PATH_MAX {
+        return CallOutcome::Return(abi::syscall::encode_error(Error::InvalidArgument));
+    }
+    let Some(arguments) = crate::scheduler::current_arguments() else {
+        return CallOutcome::Return(abi::syscall::encode_error(Error::NotImplemented));
+    };
+    if arguments.is_empty() {
+        // No arguments is zero bytes and not an error, the same fact `ArgCount`
+        // reports.  A buffer of any length is enough for it.
+        return CallOutcome::Return(0);
+    }
+    if length < arguments.len() + 1 {
+        return CallOutcome::Return(abi::syscall::encode_error(Error::InvalidArgument));
+    }
+    if !crate::address_space::user_range(buffer, length, true) {
+        return CallOutcome::Return(abi::syscall::encode_error(Error::InvalidArgument));
+    }
+    // SAFETY: the range was admitted writable above, and the arguments plus
+    // their terminator fit inside `length` by the check above.
+    unsafe {
+        core::ptr::copy_nonoverlapping(arguments.as_ptr(), buffer as *mut u8, arguments.len());
+        core::ptr::write_volatile((buffer + arguments.len()) as *mut u8, 0);
+    }
+    arch::serial::write_str("protofire: answered the arguments\n");
+    CallOutcome::Return(arguments.len())
 }
 
 /// Serve `CurrentDir(buffer, length)`: the caller's directory.

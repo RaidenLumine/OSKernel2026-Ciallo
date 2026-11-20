@@ -312,6 +312,19 @@ pub struct Task {
     /// gate that refuses a dead field has nothing to complain about.
     #[cfg(target_os = "none")]
     pub(crate) image_path_len: usize,
+    /// The arguments the program was started with, as bytes.
+    ///
+    /// The exec block carries the same string in the program's own stack, and
+    /// this copy exists for the reason `image_path`'s does: `ArgValue` is a
+    /// syscall and a syscall has no program stack pointer to read the block
+    /// through.  The bytes are the caller's, unchanged, which is what makes
+    /// `ArgCount` one and `ArgValue(0)` the whole of what was passed: splitting
+    /// on spaces is quoting's job and quoting is a program's decision.
+    #[cfg(target_os = "none")]
+    pub(crate) arguments: [u8; CURRENT_DIR_MAX],
+    /// How many of `arguments`' bytes are the arguments.
+    #[cfg(target_os = "none")]
+    pub(crate) arguments_len: usize,
     /// The directory a relative path is resolved against, as bytes.
     ///
     /// `AT_FDCWD` used to mean "the root" everywhere, which made
@@ -319,7 +332,7 @@ pub struct Task {
     /// would have changed nothing.  The directory is a fixed buffer rather
     /// than a `String` because a task is not allowed to allocate, and a path
     /// past the buffer is refused by the call that would set it rather than
-    /// truncated here.
+    /// /// truncated here.
     pub(crate) current_dir: [u8; CURRENT_DIR_MAX],
     /// How many of `current_dir`'s bytes are the path.
     pub(crate) current_dir_len: usize,
@@ -530,6 +543,10 @@ impl Task {
             image_path: [0; CURRENT_DIR_MAX],
             #[cfg(target_os = "none")]
             image_path_len: 0,
+            #[cfg(target_os = "none")]
+            arguments: [0; CURRENT_DIR_MAX],
+            #[cfg(target_os = "none")]
+            arguments_len: 0,
             current_dir: {
                 let mut dir = [0u8; CURRENT_DIR_MAX];
                 dir[0] = b'/';
@@ -573,6 +590,10 @@ impl Task {
             image_path: [0; CURRENT_DIR_MAX],
             #[cfg(target_os = "none")]
             image_path_len: 0,
+            #[cfg(target_os = "none")]
+            arguments: [0; CURRENT_DIR_MAX],
+            #[cfg(target_os = "none")]
+            arguments_len: 0,
             current_dir: {
                 let mut dir = [0u8; CURRENT_DIR_MAX];
                 dir[0] = b'/';
@@ -672,6 +693,20 @@ impl Task {
         let length = bytes.len().min(self.image_path.len());
         self.image_path[..length].copy_from_slice(&bytes[..length]);
         self.image_path_len = length;
+    }
+
+    /// Record the arguments this program was started with.
+    ///
+    /// Truncated rather than refused, for the reason `set_image_path` does the
+    /// same: the exec block already holds the caller's string whole and a
+    /// program that reads it through the block gets all of it, so this copy is
+    /// the syscall's view and a bound on it is a bound on `ArgValue`'s answer.
+    #[cfg(target_os = "none")]
+    pub(crate) fn set_arguments(&mut self, arguments: &str) {
+        let bytes = arguments.as_bytes();
+        let length = bytes.len().min(self.arguments.len());
+        self.arguments[..length].copy_from_slice(&bytes[..length]);
+        self.arguments_len = length;
     }
 
     #[cfg(any(test, target_os = "none"))]

@@ -205,6 +205,32 @@ pub fn current_image_path() -> Option<alloc::vec::Vec<u8>> {
     }
 }
 
+/// The arguments the running task was started with, as bytes.
+///
+/// The same reading as [`current_image_path`], from the task's own copy rather
+/// than from the exec block: `ArgValue` is a syscall, and a syscall has no
+/// program stack pointer to reach the block through.
+///
+/// `None` when no task is running, which a host build always is and a boot is
+/// only before the first program.  An empty answer is "no arguments", which is
+/// the ordinary case and not a failure.
+pub fn current_arguments() -> Option<alloc::vec::Vec<u8>> {
+    #[cfg(target_os = "none")]
+    {
+        let cpu = this_cpu();
+        with_scheduler(|scheduler| {
+            let scheduler = scheduler.as_ref()?;
+            let index = scheduler.running.get(cpu).copied().flatten()?;
+            let task = scheduler.tasks.get(index)?;
+            Some(task.arguments[..task.arguments_len].to_vec())
+        })
+    }
+    #[cfg(not(target_os = "none"))]
+    {
+        None
+    }
+}
+
 /// The address the caller's image path sits at, read out of its own hand-over
 /// block.
 ///
@@ -1487,14 +1513,18 @@ pub fn fork_current(_frame: &arch::Context) -> Option<u32> {
 /// The caller answers an error rather than inventing a pid, and the process
 /// keeps running the program it was running.
 #[cfg(target_os = "none")]
-pub fn exec_current(frame: &mut arch::Context, path: &str) -> Option<u32> {
+pub fn exec_current(frame: &mut arch::Context, path: &str, arguments: &str) -> Option<u32> {
     let cpu = this_cpu();
-    with_scheduler(|scheduler| scheduler.as_mut()?.exec_current(cpu, frame, path))
+    with_scheduler(|scheduler| {
+        scheduler
+            .as_mut()?
+            .exec_current(cpu, frame, path, arguments)
+    })
 }
 
 /// A host has no file to become and no window to become it in.
 #[cfg(not(target_os = "none"))]
-pub fn exec_current(_frame: &mut arch::Context, _path: &str) -> Option<u32> {
+pub fn exec_current(_frame: &mut arch::Context, _path: &str, _arguments: &str) -> Option<u32> {
     None
 }
 
@@ -1504,15 +1534,15 @@ pub fn exec_current(_frame: &mut arch::Context, _path: &str) -> Option<u32> {
 /// caller can wait for: [`WaitProcessOf`] names a pid, and a supervisor that
 /// started the child is the caller that knows which pid to name.
 #[cfg(target_os = "none")]
-pub fn spawn_process(path: &str) -> Option<u32> {
+pub fn spawn_process(path: &str, arguments: &str) -> Option<u32> {
     let caller = current_pid()?;
-    with_scheduler(|scheduler| scheduler.as_mut()?.spawn_from_file(path, caller))
+    with_scheduler(|scheduler| scheduler.as_mut()?.spawn_from_file(path, arguments, caller))
 }
 
 /// A host has no scheduler to grow and no filesystem to read the program
 /// from.
 #[cfg(not(target_os = "none"))]
-pub fn spawn_process(_path: &str) -> Option<u32> {
+pub fn spawn_process(_path: &str, _arguments: &str) -> Option<u32> {
     None
 }
 

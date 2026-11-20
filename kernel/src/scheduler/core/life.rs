@@ -201,7 +201,10 @@ impl Scheduler {
     /// frame behind for every attempt, and any ring-3 program can attempt
     /// it as often as it likes.
     #[cfg(target_os = "none")]
-    fn build_image_space(path: &str) -> Option<(crate::address_space::AddressSpace, usize, usize)> {
+    fn build_image_space(
+        path: &str,
+        arguments: &str,
+    ) -> Option<(crate::address_space::AddressSpace, usize, usize)> {
         // The file, whole, from the filesystem the registry serves.  The read
         // is bounded by the loader's own ceiling, a program bigger than this
         // is one the caller refuses before it maps.
@@ -452,12 +455,30 @@ impl Scheduler {
             // program reads [sp] and passes it straight to `Open`, so the
             // pointer is the one value that has to name the bytes.
             block.write((block_top + crate::process::EXEC_PATH_OFFSET) as u64);
-            block.add(1).write(0);
             let path_at = (block.cast::<u8>()).add(crate::process::EXEC_PATH_OFFSET);
             for (index, byte) in path.as_bytes().iter().enumerate() {
                 path_at.add(index).write(*byte);
             }
             path_at.add(path.len()).write(0);
+
+            // The arguments, after the path's NUL.  What the kernel stores is
+            // the caller's string **unchanged**: it does not split on spaces,
+            // because splitting is quoting's job and quoting is a program's
+            // decision, and a kernel that split would be deciding that a path
+            // with a space in it cannot be named.  `ArgCount` answers one when
+            // this string is not empty, which makes `ArgValue(0)` the whole of
+            // what was passed.
+            let arguments_at = path_at.add(path.len() + 1);
+            for (index, byte) in arguments.as_bytes().iter().enumerate() {
+                arguments_at.add(index).write(*byte);
+            }
+            arguments_at.add(arguments.len()).write(0);
+            block.add(1).write(u64::from(!arguments.is_empty()));
+            block.add(2).write(if arguments.is_empty() {
+                0
+            } else {
+                (block_top + crate::process::EXEC_PATH_OFFSET + path.len() + 1) as u64
+            });
         }
 
         Some((space, image.entry, block_top))
@@ -480,20 +501,27 @@ impl Scheduler {
     /// that asks for work claims it; nothing here runs it directly, because
     /// the caller keeps the CPU it is on and the answer it is waiting for.
     #[cfg(target_os = "none")]
-    pub fn spawn_from_file(&mut self, path: &str, parent_pid: u32) -> Option<u32> {
-        let (space, entry, block_top) = Self::build_image_space(path)?;
+    pub fn spawn_from_file(&mut self, path: &str, arguments: &str, parent_pid: u32) -> Option<u32> {
+        let (space, entry, block_top) = Self::build_image_space(path, arguments)?;
         let pid = self.next_pid;
         self.next_pid += 1;
 
         let mut child = Task::new("child", entry, block_top, space);
         child.identify(pid, parent_pid);
         child.set_image_path(path);
+        child.set_arguments(arguments);
         self.admit_task(child);
         Some(pid)
     }
 
     #[cfg(target_os = "none")]
-    pub fn exec_current(&mut self, cpu: usize, frame: &mut Context, path: &str) -> Option<u32> {
+    pub fn exec_current(
+        &mut self,
+        cpu: usize,
+        frame: &mut Context,
+        path: &str,
+        arguments: &str,
+    ) -> Option<u32> {
         let task_index = self.running.get(cpu).copied().flatten()?;
 
         // The image, built: read, parsed, mapped, stacked, and carrying the
@@ -501,7 +529,7 @@ impl Scheduler {
         // which is what a spawned task shares, the one thing an exec and a
         // spawn both need is the whole of this, and neither half of it is
         // exec's alone.
-        let (space, entry, block_top) = Self::build_image_space(path)?;
+        let (space, entry, block_top) = Self::build_image_space(path, arguments)?;
 
         let new_root = space.root();
         // Every exit from here releases the space it built.  The task index
@@ -542,6 +570,7 @@ impl Scheduler {
         // `exec` replaced what the task runs, so the path it was started from
         // is this call's argument and not the previous image's.
         task.set_image_path(path);
+        task.set_arguments(arguments);
         // A fresh context, not a copy: the program starts at its own first
         // instruction, on a stack that carries the exec block and nothing from
         // the program it replaced.

@@ -303,6 +303,8 @@ pub const SYS_AUDIT_READ_LOG: usize = SyscallNumber::AuditReadLog as usize;
 pub const SYS_MAC_SET_PATH_TYPE: usize = SyscallNumber::MacSetPathType as usize;
 /// `ArgCount`, the program's argument count.
 pub const SYS_ARG_COUNT: usize = SyscallNumber::ArgCount as usize;
+/// The argument string a program was started with.
+pub const SYS_ARG_VALUE: usize = SyscallNumber::ArgValue as usize;
 /// `EnvCount`, the program's environment count.
 pub const SYS_ENV_COUNT: usize = SyscallNumber::EnvCount as usize;
 /// `CurrentDir`, where a relative path resolves.
@@ -1240,7 +1242,20 @@ pub fn sys_get_ppid() -> usize {
 /// having: the wait that supervises names it.
 #[cfg(target_os = "none")]
 pub fn sys_spawn(path: usize) -> usize {
+    // Flagged zero: "no arguments" said the old way, so this call is byte for
+    // byte what it was before the argument existed.
     syscall6(SYS_SPAWN_PROCESS, path, 0, 0, 0, 0, 0)
+}
+
+/// `spawn_process(path, arguments)`: the same, with arguments the child reads.
+///
+/// `arguments` is a user pointer to a NUL-terminated string, or **zero** for
+/// none, and the kernel stores it unchanged: it is one string and not a list,
+/// so the child's `ArgCount` is one and `ArgValue(0)` is the whole of it.  A
+/// program that wants words splits them itself, which is where quoting lives.
+#[cfg(target_os = "none")]
+pub fn sys_spawn_with(path: usize, arguments: usize) -> usize {
+    syscall6(SYS_SPAWN_PROCESS, path, arguments, 0, 0, 0, 0)
 }
 
 /// `fork()`: the child learns zero, the parent learns the child's pid.
@@ -1353,13 +1368,31 @@ pub fn sys_mac_set_path_type(path: &str, label: usize) -> usize {
     )
 }
 
-/// `arg_count()`: how many arguments this program was started with.
+/// `arg_count()`: one when the program was started with arguments, else zero.
 ///
-/// Zero, and that is the fact: this kernel hands a program a path and
-/// nothing else.
+/// One and not a word count: what a spawner passes is a single string and the
+/// kernel stores it unchanged, so a program that wants separate words splits
+/// the string [`sys_arg_value`] answers.
 #[cfg(target_os = "none")]
 pub fn sys_arg_count() -> usize {
     syscall6(SYS_ARG_COUNT, 0, 0, 0, 0, 0, 0)
+}
+
+/// `arg_value(buffer)`: the argument string, NUL-terminated, and its length.
+///
+/// Zero bytes when the program was given none, which is the same fact
+/// [`sys_arg_count`] reports as zero.
+#[cfg(target_os = "none")]
+pub fn sys_arg_value(buffer: &mut [u8]) -> usize {
+    syscall6(
+        SYS_ARG_VALUE,
+        0,
+        buffer.as_mut_ptr() as usize,
+        buffer.len(),
+        0,
+        0,
+        0,
+    )
 }
 
 /// `env_count()`: how many environment strings this program has.  Zero.

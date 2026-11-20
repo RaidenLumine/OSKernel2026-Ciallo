@@ -33,6 +33,10 @@ use user_abi::SIGUSR1;
 #[cfg(target_os = "none")]
 use user_abi::insist;
 #[cfg(target_os = "none")]
+use user_abi::sys_arg_count;
+#[cfg(target_os = "none")]
+use user_abi::sys_arg_value;
+#[cfg(target_os = "none")]
 use user_abi::sys_close;
 #[cfg(target_os = "none")]
 use user_abi::sys_current_dir;
@@ -184,6 +188,19 @@ pub extern "C" fn _start() -> ! {
         arch_write(b"'\n");
     } else {
         arch_write(b"protofire: shell read console answered nothing\n");
+    }
+
+    // What this program was started with, when it was started with anything.
+    // The pair is the argument machinery's whole evidence from ring 3:
+    // `ArgCount` is one because a spawner passed a string, and `ArgValue` gives
+    // the string back.  A program started with nothing prints nothing here,
+    // which is what makes the two spawns in `init` distinguishable in one log.
+    if insist(sys_arg_count()) > 0 {
+        let mut argument = [0u8; 64];
+        let written = insist(sys_arg_value(&mut argument));
+        arch_write(b"protofire: shell was started with '");
+        arch_write(&argument[..written.min(argument.len())]);
+        arch_write(b"'\n");
     }
 
     // The commands, run from the one key read above.

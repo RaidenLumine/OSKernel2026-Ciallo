@@ -77,9 +77,20 @@ pub const fn program_stack_page(number: u16) -> usize {
 /// The stack's top is a boundary, not storage, the same rule the boot's
 /// hand-over keeps, so `exec` writes its words below it and starts the image
 /// with the pointer moved down to them.  The block is the one inheritance an
-/// `exec` has: `[sp]` is a user pointer to a NUL-terminated path the kernel
-/// placed at [`EXEC_PATH_OFFSET`], and an image that wants no path simply
-/// never reads it.
+/// `exec` has, and it is four words followed by strings:
+///
+/// | word | what |
+/// |---|---|
+/// | `[sp + 0]` | a user pointer to the NUL-terminated path |
+/// | `[sp + 8]` | how many arguments the program was given |
+/// | `[sp + 16]` | a user pointer to the first argument's bytes |
+/// | `[sp + 24]` | the arguments' bytes, each NUL-terminated, in order |
+///
+/// The path sits at [`EXEC_PATH_OFFSET`] and the arguments after it, so a
+/// program that only wants the path reads the word it always did.  A program
+/// with no arguments gets a zero count and an argument pointer that names the
+/// empty string, which is why `ArgCount` answering zero is a fact rather than
+/// a refusal.
 ///
 /// The 96 is deliberate: a program's own push writes below its hand-over
 /// pointer, 16 bytes down on aarch64 and riscv64, 8 on x86_64, and the
@@ -88,10 +99,17 @@ pub const fn program_stack_page(number: u16) -> usize {
 /// the pointer's own bytes, the copy read a truncated string, and the exec
 /// failed with a path nobody could have guessed.  The block now ends 32
 /// bytes below the hand-over pointer, past every machine's push write.
-pub const EXEC_BLOCK_BYTES: usize = 96;
+pub const EXEC_BLOCK_BYTES: usize = 256;
 
 /// Where in the `exec` block the path's bytes begin.
-pub const EXEC_PATH_OFFSET: usize = 16;
+///
+/// Past the four words the block starts with: the path pointer, the argument
+/// count, the argument pointer and one word of alignment.  The first version
+/// left this at 16, which is where the argument pointer now sits, and writing
+/// one over the other destroyed the path: measured, a program that read `[sp]`
+/// got a pointer to a string whose first byte was part of a word that had been
+/// overwritten.
+pub const EXEC_PATH_OFFSET: usize = 32;
 
 /// What the kernel does with a program's supervisor call.
 ///
@@ -324,6 +342,57 @@ fn copy_user_path(path_ptr: usize, bytes: &mut [u8; OPEN_PATH_MAX]) -> Result<&s
         length += 1;
     }
     core::str::from_utf8(&bytes[..length]).map_err(|_| abi::Error::InvalidArgument)
+}
+
+/// Fill `bytes` with the arguments a spawn or an exec was given.
+///
+/// A pointer of **zero** is "no arguments" and not an error, which is what lets
+/// an existing caller pass nothing in the slot and keep working: `SpawnProcess`
+/// and `ExecProcess` gained an argument where their second word used to be
+/// reserved zero, so every call in this tree that already passed zero there
+/// means what it always did.  The answer is then an empty string, which is also
+/// what a program sees as `ArgCount == 0`.
+///
+/// A non-zero pointer is copied through [`copy_user_path`], so the bound, the
+/// window check and the per-page mapping walk are the ones a path gets: an
+/// address from ring 3 is a number until something validates it, and a second
+/// copy routine would be a second place to get that wrong.
+///
+/// The answer borrows `bytes` rather than returning a string, because the text
+/// lives in the caller's buffer and a `&'static str` would be a claim that it
+/// does not.
+/// The same, but a pointer the caller did not mean is not an error.
+///
+/// `SpawnProcess` and `ExecProcess` gained their argument in the slot that used
+/// to be reserved zero, and the boot's own ring-3 programs are **machine code**
+/// written against the old signature: they pass a path in `a0` and leave `a1`
+/// holding whatever their own code had there.  Measured: one left `4` in it,
+/// and treating that as a pointer printed a refusal the boot's log had never
+/// carried.
+///
+/// A slot that does not name a readable string is therefore "no arguments"
+/// rather than a refusal, which is what makes the change additive: every caller
+/// this tree shipped before the argument existed keeps the behaviour it had,
+/// and one that passes a real pointer gets it read.  The cost is that a program
+/// whose argument pointer is genuinely wrong is told "none" rather than
+/// refused; that is the safer direction, because the alternative is refusing a
+/// call whose caller never meant to pass anything.
+#[cfg(target_os = "none")]
+fn fill_optional_text(
+    pointer: usize,
+    bytes: &mut [u8; OPEN_PATH_MAX],
+) -> Result<usize, abi::Error> {
+    if pointer == 0 || !crate::address_space::is_user_range(pointer, 1) {
+        bytes[0] = 0;
+        return Ok(0);
+    }
+    match copy_user_path(pointer, bytes) {
+        Ok(text) => Ok(text.len()),
+        Err(_) => {
+            bytes[0] = 0;
+            Ok(0)
+        }
+    }
 }
 
 /// Take one datagram from a bound socket, answering the call's status word.
