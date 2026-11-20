@@ -593,6 +593,36 @@ pub(crate) fn run(
                         "ret",
                     ],
                 );
+                // An input redirection, `<` being `shift-comma` on a US
+                // layout.  `cat` with no file named reads from where the
+                // operator pointed, so the greeting's bytes reach the console
+                // through a descriptor the shell opened rather than a path the
+                // command was given.
+                type_keys(
+                    &mut stdin,
+                    &[
+                        "c",
+                        "a",
+                        "t",
+                        "spc",
+                        "shift-comma",
+                        "spc",
+                        "slash",
+                        "g",
+                        "r",
+                        "e",
+                        "e",
+                        "t",
+                        "i",
+                        "n",
+                        "g",
+                        "dot",
+                        "t",
+                        "x",
+                        "t",
+                        "ret",
+                    ],
+                );
             }
             // The monitor stays open; QEMU owns the pipe from here.
             std::mem::forget(stdin);

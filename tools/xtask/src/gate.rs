@@ -1164,6 +1164,12 @@ impl Machine {
                 // roadmap named this as what quoting is for; `quoted` is the
                 // file's content and only a dequoted path can have opened it.
                 ("quoted", true),
+                // An input redirection, end to end.  `cat < /greeting.txt`
+                // opens the file itself and reads it, so the greeting's bytes
+                // on the console are a descriptor's and not a path's: the
+                // command was given no argument, and a shell that had fed
+                // `<` to it as one would have answered `cannot open`.
+                ("the quick brown pyrofox", true),
                 (
                     "protofire: filesystem mounted and read /greeting.txt through syscall open/read/close, label ",
                     false,

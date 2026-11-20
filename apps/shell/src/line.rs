@@ -54,8 +54,11 @@ pub const WORDS_BYTES: usize = 96;
 pub enum Error {
     /// A quoted run that never closed.
     Unterminated,
-    /// A `>` with no path after it.
+    /// A `>` or a `<` with no path after it.
     EmptyRedirect,
+    /// A line that named one redirection kind twice, so one of the two paths is
+    /// not the one the typist can see.
+    TwoOfAKind,
     /// A dequoted run longer than the buffer it was read into.
     TooLong,
 }
@@ -69,7 +72,8 @@ impl Error {
     pub fn message(self) -> &'static [u8] {
         match self {
             Self::Unterminated => b"shell: unterminated quote",
-            Self::EmptyRedirect => b"shell: > needs a path",
+            Self::EmptyRedirect => b"shell: a redirection needs a path",
+            Self::TwoOfAKind => b"shell: one < and one > is the most a line carries",
             Self::TooLong => b"shell: line too long",
         }
     }
@@ -83,19 +87,22 @@ impl Error {
 /// say.
 ///
 /// An empty range is a piece the line did not have: `> /tmp/x` alone has no
-/// command, and `help` alone has no argument.
+/// command, `help` alone has no argument, and an empty output or input range is
+/// a redirection the line did not name.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Parsed {
     /// The command, dequoted, as a range into the words buffer.
     pub command: core::ops::Range<usize>,
     /// The argument, dequoted, as a range into the words buffer.
     pub argument: core::ops::Range<usize>,
-    /// The redirection's path, dequoted, as a range into the path buffer.
-    pub path: core::ops::Range<usize>,
-    /// Whether a redirection was named at all.
-    pub redirected: bool,
-    /// Whether that redirection appends rather than truncates.
-    pub append: bool,
+    /// The output path, dequoted, as a range into the path buffer.  Empty when
+    /// the line named no `>`.
+    pub output: core::ops::Range<usize>,
+    /// Whether the output redirection appends rather than truncates.
+    pub appending: bool,
+    /// The input path, dequoted, as a range into the path buffer.  Empty when
+    /// the line named no `<`.
+    pub input: core::ops::Range<usize>,
 }
 
 /// The first `needle` the line does not quote.
@@ -130,59 +137,134 @@ pub fn find(line: &[u8], needle: u8) -> Option<usize> {
     None
 }
 
-/// Read one line into its three pieces.
+/// Read one line into its pieces.
 ///
 /// `words` receives the command and then the argument, back to back; `path`
-/// receives the redirection's path.  Both are the caller's, because a `no_std`
-/// shell has no allocator and a line's lifetime is one iteration of the command
-/// loop.
+/// receives the redirections' paths, in the order the line names them.  Both
+/// buffers are the caller's, because a `no_std` shell has no allocator and a
+/// line's lifetime is one iteration of the command loop.
+///
+/// The line is walked as the segments between its unquoted operators, which is
+/// what lets one line carry both kinds: `cat < a > b` is a copy, and the walk
+/// is what keeps either operator's path from swallowing the other's operator.
+/// A second operator of one kind has no reading this shell can defend, two
+/// outputs name two files and one command writes one, so it is refused rather
+/// than resolved by order.
 pub fn parse(line: &[u8], words: &mut [u8], path: &mut [u8]) -> Result<Parsed, Error> {
-    // The redirection first, because it changes where a command's output goes
-    // and because the command line is what remains once its bytes are out.  A
-    // `>` inside quotes is not here at all: `find` skips quoted runs.
-    let mut redirected = false;
-    let mut append = false;
-    let mut path_length = 0;
-    let mut command_line = line;
-    if let Some(at) = find(line, b'>') {
-        redirected = true;
-        append = at + 1 < line.len() && line[at + 1] == b'>';
-        let mut start = if append { at + 2 } else { at + 1 };
-        while start < line.len() && line[start] == b' ' {
-            start += 1;
+    let mut output: Option<(core::ops::Range<usize>, bool)> = None;
+    let mut input: Option<core::ops::Range<usize>> = None;
+    // Where the first unquoted operator sits, which is where the command's
+    // argument ends: an argument that ran past it would be carrying the
+    // operator and another command's path as its own bytes.
+    let mut first_operator: Option<usize> = None;
+    let mut written = 0usize;
+    // The read position, and the operator waiting for the segment that follows
+    // it: `Some((input, appends))` after `<`, `>` or `>>` is met, `None` while
+    // the line has only said its command.
+    let mut at = 0usize;
+    let mut waiting: Option<(bool, bool)> = None;
+    // Where the command segment ends: the first one's trimmed length, and the
+    // whole line when it named no operator at all.
+    let mut command_segment_end = 0usize;
+
+    loop {
+        let greater = find(&line[at..], b'>').map(|offset| offset + at);
+        let lesser = find(&line[at..], b'<').map(|offset| offset + at);
+        let operator = match (greater, lesser) {
+            (None, None) => None,
+            (Some(greater), None) => Some(greater),
+            (None, Some(lesser)) => Some(lesser),
+            (Some(greater), Some(lesser)) => Some(greater.min(lesser)),
+        };
+
+        // The segment this pass opens with: everything up to the operator, or
+        // the rest of the line when no operator is left.
+        let segment_end = operator.unwrap_or(line.len());
+        let segment = &line[at..segment_end];
+        match waiting {
+            None => {
+                // The command segment, with its trailing spaces taken off: a
+                // command line that ended in spaces never ran them as bytes.
+                let mut end = segment.len();
+                while end > 0 && segment[end - 1] == b' ' {
+                    end -= 1;
+                }
+                command_segment_end = end;
+            }
+            Some((wants_input, appends)) => {
+                // The segment's trailing spaces are separators, the same rule
+                // the command segment follows: a path that ends in them ends
+                // there whether or not an operator follows, and a quoted path
+                // keeps its spaces because the quote is what names them.
+                let mut end = segment.len();
+                while end > 0 && segment[end - 1] == b' ' {
+                    end -= 1;
+                }
+                let start = written;
+                written = dequote(&segment[..end], path, written)?;
+                if start == written {
+                    return Err(Error::EmptyRedirect);
+                }
+                if wants_input {
+                    if input.is_some() {
+                        return Err(Error::TwoOfAKind);
+                    }
+                    input = Some(start..written);
+                } else {
+                    if output.is_some() {
+                        return Err(Error::TwoOfAKind);
+                    }
+                    output = Some((start..written, appends));
+                }
+            }
         }
-        // The rest of the line, like a command's argument: one path, and a
-        // space inside it was never ambiguous here because this shell has no
-        // second command to append after one.
-        path_length = dequote(&line[start..], path, 0)?;
-        if path_length == 0 {
-            return Err(Error::EmptyRedirect);
+
+        let Some(position) = operator else {
+            break;
+        };
+        if first_operator.is_none() {
+            first_operator = Some(position);
         }
-        let mut end = at;
-        while end > 0 && line[end - 1] == b' ' {
-            end -= 1;
+        // What the operator is: `<`, or `>` with a second beside it making the
+        // appending kind.  The read continues past whichever was named.
+        let wants_input = line[position] == b'<';
+        let appends = !wants_input && position + 1 < line.len() && line[position + 1] == b'>';
+        waiting = Some((wants_input, appends));
+        at = position + if appends { 2 } else { 1 };
+        // Spaces between an operator and its path are separators and not bytes:
+        // a path with leading spaces names them quoted or not at all.
+        while at < line.len() && line[at] == b' ' {
+            at += 1;
         }
-        command_line = &line[..end];
     }
 
-    // The command, and then the rest of the line as its one argument.  The run
-    // of spaces after the command is skipped rather than passed on: a command
-    // that received it would see a leading blank it never asked for, which is
-    // the behaviour the split at the first run of spaces already had.
-    let command_end = find(command_line, b' ').unwrap_or(command_line.len());
-    let command_length = dequote(&command_line[..command_end], words, 0)?;
-    let mut argument_at = command_end;
-    while argument_at < command_line.len() && command_line[argument_at] == b' ' {
+    // The command, and then the rest of its segment as the one argument.  The
+    // run of spaces after the command is skipped rather than passed on: a
+    // command that received it would see a leading blank it never asked for,
+    // The command word ends at its first unquoted space, and the argument is
+    // the rest of the command segment: the operator's path is not the
+    // argument's, and a command that received it would be carrying bytes the
+    // operator named.  The segment's trailing spaces are already off, which is
+    // the one trim: a command line that ended in spaces never ran them as
+    // bytes, whether or not an operator followed.
+    let command_word_end = find(&line[..command_segment_end], b' ').unwrap_or(command_segment_end);
+    let command_length = dequote(&line[..command_word_end], words, 0)?;
+    let mut argument_at = command_word_end;
+    while argument_at < command_segment_end && line[argument_at] == b' ' {
         argument_at += 1;
     }
-    let argument_end = dequote(&command_line[argument_at..], words, command_length)?;
+    let argument_end = dequote(
+        &line[argument_at..command_segment_end],
+        words,
+        command_length,
+    )?;
 
     Ok(Parsed {
         command: 0..command_length,
         argument: command_length..argument_end,
-        path: 0..path_length,
-        redirected,
-        append,
+        output: output.clone().map_or(0..0, |(range, _)| range),
+        appending: output.is_some_and(|(_, appends)| appends),
+        input: input.unwrap_or(0..0),
     })
 }
 
@@ -233,12 +315,13 @@ mod tests {
     /// A path buffer, wide enough that no test here is about its size.
     const PATH_BYTES: usize = 256;
 
-    /// Parse a line, answering its pieces as text.
+    /// A line's parse, as text: the command, the argument, the output path, the
+    /// input path, and whether the output appends.
     ///
     /// The buffers die with this function, so the answer is assembled as
     /// `String`s: a test that compared ranges into a dead buffer would be
     /// asserting nothing about the bytes.
-    fn parsed(line: &[u8]) -> Result<(String, String, String, bool, bool), Error> {
+    fn parsed(line: &[u8]) -> Result<(String, String, String, String, bool), Error> {
         let mut words = [0u8; WORDS_BYTES];
         let mut path = [0u8; PATH_BYTES];
         let parsed = parse(line, &mut words, &mut path)?;
@@ -248,19 +331,34 @@ mod tests {
         Ok((
             text(&words, parsed.command.clone()),
             text(&words, parsed.argument.clone()),
-            text(&path, parsed.path.clone()),
-            parsed.redirected,
-            parsed.append,
+            text(&path, parsed.output),
+            text(&path, parsed.input),
+            parsed.appending,
         ))
     }
 
     /// A line with no redirection.
-    fn plain(command: &str, argument: &str) -> (String, String, String, bool, bool) {
+    fn plain(command: &str, argument: &str) -> (String, String, String, String, bool) {
         (
             command.to_string(),
             argument.to_string(),
             String::new(),
+            String::new(),
             false,
+        )
+    }
+
+    /// A line with one redirection, of the kind the name says.
+    fn writing(
+        command: &str,
+        argument: &str,
+        output: &str,
+    ) -> (String, String, String, String, bool) {
+        (
+            command.to_string(),
+            argument.to_string(),
+            output.to_string(),
+            String::new(),
             false,
         )
     }
@@ -286,13 +384,33 @@ mod tests {
     /// stays **additive**: it does not reinterpret a line that already worked.
     #[test]
     fn the_argument_is_everything_after_the_first_run_of_spaces() {
+        // The one trailing space the line carries is the command segment's,
+        // and the segment's trailing spaces are separators with nothing after
+        // them, so they are not the argument's bytes.  The two inside are.
         assert_eq!(
             parsed(b"echo  a  b ").expect("nothing to refuse"),
-            plain("echo", "a  b ")
+            plain("echo", "a  b")
         );
         assert_eq!(
             parsed(b"cat /tmp/a b").expect("nothing to refuse"),
             plain("cat", "/tmp/a b")
+        );
+    }
+
+    /// The argument stops at the first operator: the path after an operator is
+    /// the operator's, and an argument that ran past it would be carrying
+    /// another command's bytes as its own.
+    #[test]
+    fn the_argument_ends_where_the_first_operator_begins() {
+        assert_eq!(
+            parsed(b"cat < /a").expect("one input"),
+            (
+                "cat".to_string(),
+                String::new(),
+                String::new(),
+                "/a".to_string(),
+                false
+            )
         );
     }
 
@@ -343,17 +461,36 @@ mod tests {
         );
     }
 
-    /// A redirection's path is dequoted, so a space in it survives.
+    /// A `<` inside quotes is a character by the same rule.
     #[test]
-    fn a_quoted_redirect_path_keeps_its_space() {
+    fn a_quoted_input_is_a_character() {
+        assert_eq!(find(b"echo \"a < b\"", b'<'), None);
+        assert_eq!(
+            parsed(b"echo \"a < b\"").expect("nothing to refuse"),
+            plain("echo", "a < b")
+        );
+    }
+
+    /// The output path is dequoted, so a space in it survives.
+    #[test]
+    fn a_quoted_output_path_keeps_its_space() {
+        assert_eq!(
+            parsed(b"echo hi > \"/tmp/q u\"").expect("one path"),
+            writing("echo", "hi", "/tmp/q u")
+        );
+    }
+
+    /// `<` names an input, and both kinds on one line is a copy.
+    #[test]
+    fn an_input_and_an_output_can_share_a_line() {
         let mut words = [0u8; WORDS_BYTES];
         let mut path = [0u8; PATH_BYTES];
-        let parsed = parse(b"echo hi > \"/tmp/q u\"", &mut words, &mut path).expect("one path");
-        assert_eq!(&words[parsed.command], b"echo");
-        assert_eq!(&words[parsed.argument], b"hi");
-        assert_eq!(&path[parsed.path], b"/tmp/q u");
-        assert!(parsed.redirected);
-        assert!(!parsed.append);
+        let parsed = parse(b"cat < /a > /b", &mut words, &mut path).expect("two paths");
+        assert_eq!(&words[parsed.command], b"cat");
+        assert!(parsed.argument.is_empty());
+        assert_eq!(&path[parsed.input], b"/a");
+        assert_eq!(&path[parsed.output], b"/b");
+        assert!(!parsed.appending);
     }
 
     /// `>>` appends, and the path starts after both bytes.
@@ -364,12 +501,11 @@ mod tests {
         let parsed = parse(b"cat a >> b", &mut words, &mut path).expect("one path");
         assert_eq!(&words[parsed.command], b"cat");
         assert_eq!(&words[parsed.argument], b"a");
-        assert_eq!(&path[parsed.path], b"b");
-        assert!(parsed.redirected);
-        assert!(parsed.append);
+        assert_eq!(&path[parsed.output], b"b");
+        assert!(parsed.appending);
     }
 
-    /// A `>` with no path is refused rather than read as an empty name.
+    /// A redirection with no path is refused rather than read as an empty name.
     #[test]
     fn a_redirect_needs_a_path() {
         let mut words = [0u8; WORDS_BYTES];
@@ -382,6 +518,32 @@ mod tests {
             parse(b"echo hi >  ", &mut words, &mut path).err(),
             Some(Error::EmptyRedirect)
         );
+        assert_eq!(
+            parse(b"cat <", &mut words, &mut path).err(),
+            Some(Error::EmptyRedirect)
+        );
+        // Two operators with nothing between them: the first one's path is the
+        // empty segment the second leaves behind.
+        assert_eq!(
+            parse(b"cat < > b", &mut words, &mut path).err(),
+            Some(Error::EmptyRedirect)
+        );
+    }
+
+    /// One redirection of each kind, and no more: a second of either kind names
+    /// a file the line's own command could never write or read.
+    #[test]
+    fn a_second_redirection_of_a_kind_is_refused() {
+        let mut words = [0u8; WORDS_BYTES];
+        let mut path = [0u8; PATH_BYTES];
+        assert_eq!(
+            parse(b"cat < a > b > c", &mut words, &mut path).err(),
+            Some(Error::TwoOfAKind)
+        );
+        assert_eq!(
+            parse(b"cat < a < b", &mut words, &mut path).err(),
+            Some(Error::TwoOfAKind)
+        );
     }
 
     /// A line with only a redirection has no command, and says so by having an
@@ -393,8 +555,7 @@ mod tests {
         let parsed = parse(b"> /tmp/x", &mut words, &mut path).expect("one path");
         assert!(parsed.command.is_empty());
         assert!(parsed.argument.is_empty());
-        assert_eq!(&path[parsed.path], b"/tmp/x");
-        assert!(parsed.redirected);
+        assert_eq!(&path[parsed.output], b"/tmp/x");
     }
 
     /// A line that does not fit is refused rather than truncated.

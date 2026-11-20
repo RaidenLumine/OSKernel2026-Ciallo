@@ -3172,9 +3172,15 @@ the program's, holds the letters, the digits and the punctuation, and treats
 shift as state, so a path can be typed.  It prompts before every line it reads,
 a `$` on a line of its own, because the console's output is the kernel's own log
 and a prompt without its newline would be glued to whatever the kernel printed
-next.  It redirects: `>` and `>>` send a command's output to a file, over one
-sink that is either the kernel's log or a descriptor, so `echo hi > /tmp/redir`
-writes and `cat` reads back what the other wrote.
+next.  It redirects both ways: `>` and `>>` send a command's output to a file, and
+`<` names where a command that reads reads from, over one output sink and one
+input sink that are each either nothing or a descriptor.  So `echo hi
+> /tmp/redir` writes and `cat` reads back what the other wrote, and
+`cat < /greeting.txt` prints the greeting through a descriptor the shell opened
+rather than a path the command was given -- `cat` is the one command that reads,
+so it is the one `<` serves.  One line may carry both kinds, because the parser
+walks the line as segments between unquoted operators, and a second operator of
+one kind is refused rather than resolved by order.
 
 Its syntax lives in `apps/shell/src/line.rs`, beside the layout table and for the
 same reason: what turns typed bytes into words is a program's decision, and a

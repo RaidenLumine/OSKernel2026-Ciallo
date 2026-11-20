@@ -1677,12 +1677,20 @@ which is why the log shows a bare `$` where a terminal would show a cursor; and
 the gate counts it, eight on x86_64, because a prompt that printed once and
 never again would be a decoration rather than the shell saying it is ready.
 
-What is left is smaller than it was and still real: **history**, **`<` and
-pipes**, the **environment** an `env` command would read (`EnvCount` and
-`EnvValue` are still refused, and the exec block has no room for one), and
-**line editing** beyond backspace.  `service_manager` still grows a body here,
-because supervising is the other half of what a program with the process calls
-can do.
+**The input redirection** landed beside the output one, and it is the same
+shape: `<` names where a command that reads reads from, over an input sink that
+is either nothing or a descriptor, so `cat < /greeting.txt` prints the greeting
+through a descriptor the shell opened rather than a path the command was given.
+`cat` is the one command that reads, which is why it is the one `<` serves; and
+one line may carry both kinds, `cat < a > b` being a copy, because the parser
+walks the line as segments between unquoted operators.  A second operator of one
+kind is refused rather than resolved by order.
+
+What is left is smaller than it was and still real: **history**, **pipes**, the
+**environment** an `env` command would read (`EnvCount` and `EnvValue` are still
+refused, and the exec block has no room for one), and **line editing** beyond
+backspace.  `service_manager` still grows a body here, because supervising is
+the other half of what a program with the process calls can do.
 
 ### Level 10, the device model, and what "everything is a service" would mean
 

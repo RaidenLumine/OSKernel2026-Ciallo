@@ -353,26 +353,62 @@ fn run_line(line: &[u8]) {
     let command = &words[parsed.command.clone()];
     let argument = &words[parsed.argument.clone()];
 
-    // The redirection's descriptor is opened before the command runs, so a path
-    // the filesystem refuses is a line that runs nothing rather than one that
-    // runs and then finds nowhere to write.  The path is the parser's, already
-    // dequoted, which is what makes `> "/tmp/a b"` open the file `a b`.
-    let opened = match parsed.redirected {
-        true => match open_for_write(&path[parsed.path.clone()], parsed.append) {
+    // The redirections' descriptors are opened before the command runs, so a
+    // path the filesystem refuses is a line that runs nothing rather than one
+    // that runs and then finds nowhere to write.  The paths are the parser's,
+    // already dequoted, which is what makes `> "/tmp/a b"` open the file `a b`.
+    let opened = if parsed.output.is_empty() {
+        SINK_CONSOLE
+    } else {
+        match open_for_write(&path[parsed.output.clone()], parsed.appending) {
             Some(descriptor) => descriptor,
             None => {
                 arch_write(b"shell: cannot write ");
-                arch_write(&path[parsed.path]);
+                arch_write(&path[parsed.output]);
                 arch_write(b"\n");
                 return;
             }
-        },
-        false => SINK_CONSOLE,
+        }
     };
+    // The input is the other half of the same idea: `<` names where a command
+    // that reads reads from, and a path the filesystem refuses is a line that
+    // runs nothing.  An output already opened is closed on the way out, which
+    // is why this branch returns through the same tail.
+    let mut input = NO_INPUT;
+    let mut refused = false;
+    if !parsed.input.is_empty() {
+        let mut name = [0u8; PATH_BYTES];
+        let input_path = &path[parsed.input.clone()];
+        if input_path.len() >= name.len() {
+            refused = true;
+        } else {
+            name[..input_path.len()].copy_from_slice(input_path);
+            let descriptor = sys_open(name.as_ptr() as usize, OPEN_READ);
+            if user_abi::is_error(descriptor) {
+                refused = true;
+            } else {
+                input = descriptor;
+            }
+        }
+        if refused {
+            arch_write(b"shell: cannot read ");
+            arch_write(&path[parsed.input]);
+            arch_write(b"\n");
+            SINK.store(SINK_CONSOLE, core::sync::atomic::Ordering::Release);
+            if opened != SINK_CONSOLE {
+                insist(sys_close(opened));
+            }
+            return;
+        }
+    }
 
     SINK.store(opened, core::sync::atomic::Ordering::Release);
 
-    if command == b"help" {
+    if command.is_empty() {
+        // A line that named only a redirection has nothing to run, and saying
+        // so would be a message with a hole where the command's name belongs.
+        // The descriptors it opened are still closed below.
+    } else if command == b"help" {
         arch_write(HELP_TEXT);
     } else if command == b"echo" {
         arch_write(argument);
@@ -389,7 +425,17 @@ fn run_line(line: &[u8]) {
     } else if command == b"ls" {
         list_directory(argument);
     } else if command == b"cat" {
-        print_file(argument);
+        if argument.is_empty() && input != NO_INPUT {
+            // No file named, and an input to read: the command's bytes come
+            // from where `<` pointed, which is the whole of what an input
+            // redirection is.  The ending newline is the one `print_file`
+            // writes, and for the same reason: an input that does not end in
+            // one would glue the next prompt onto its last line.
+            copy_input(input);
+            arch_write(b"\n");
+        } else {
+            print_file(argument);
+        }
     } else if command == b"exit" {
         sys_exit(0);
     } else {
@@ -399,11 +445,14 @@ fn run_line(line: &[u8]) {
     }
 
     // The console is where the next line's output goes, and a descriptor the
-    // redirection opened is closed here: a shell that left it open would leak
+    // redirections opened is closed here: a shell that left one open would leak
     // one per line, and this program never exits until it is asked to.
     SINK.store(SINK_CONSOLE, core::sync::atomic::Ordering::Release);
     if opened != SINK_CONSOLE {
         insist(sys_close(opened));
+    }
+    if input != NO_INPUT {
+        insist(sys_close(input));
     }
 }
 
@@ -485,16 +534,27 @@ fn print_file(path: &[u8]) {
         arch_write(b"\n");
         return;
     }
+    copy_input(opened);
+    insist(sys_close(opened));
+    arch_write(b"\n");
+}
+
+/// Copy an already-opened input to the output, to its end.
+///
+/// `cat` is the one command that reads, and its bytes come from wherever the
+/// line pointed: a named file here, an input redirection's descriptor there.
+/// The loop is shared because the two are the same read once the descriptor
+/// exists, and a second loop would be a second place for a short read to hide.
+#[cfg(target_os = "none")]
+fn copy_input(descriptor: usize) {
     let mut chunk = [0u8; CHUNK_BYTES];
     loop {
-        let read = insist(sys_read(opened, &mut chunk));
+        let read = insist(sys_read(descriptor, &mut chunk));
         if read == 0 {
-            break;
+            return;
         }
         arch_write(&chunk[..read]);
     }
-    insist(sys_close(opened));
-    arch_write(b"\n");
 }
 
 /// The name a directory entry's record names: `(offset, length)` into the
@@ -648,6 +708,11 @@ static SINK: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::
 /// The console's number in [`SINK`].
 #[cfg(target_os = "none")]
 const SINK_CONSOLE: usize = 0;
+
+/// What [`SINK_NO_INPUT`] means: the line named no `<`, so a command that reads
+/// has nowhere to read from but a file it names.
+#[cfg(target_os = "none")]
+const NO_INPUT: usize = 0;
 
 /// One byte as two lowercase hex digits, into the log.
 #[cfg(target_os = "none")]
