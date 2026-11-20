@@ -334,7 +334,7 @@ const PIPE_WRITER_PROGRAM: [u32; 24] = [
 /// parked with the boot unfinished.  The exit takes its status from that
 /// read's answer rather than a constant, so the number the boot reports is
 /// the one end-of-file gave.
-const PIPE_READER_PROGRAM: [u32; 42] = [
+const PIPE_READER_PROGRAM: [u32; 44] = [
     BUSY_LOOP[0],
     BUSY_LOOP[1],
     BUSY_LOOP[2],
@@ -345,21 +345,24 @@ const PIPE_READER_PROGRAM: [u32; 42] = [
     addi(REGISTER_A7 as u32, 0, abi::SyscallNumber::Write as i32),
     0x0000_0073,                        // ecall
     0x0001_3503,                        // ld a0, 0(sp)  (the read end)
-    addi(REGISTER_A1 as u32, 2, 8),     // addi a1, sp, #8 (the buffer)
-    addi(REGISTER_A0 as u32 + 2, 0, 4), // li a2, #4
+    addi(REGISTER_A1 as u32, 0, -1),    // li a1, #-1    (READ_OFFSET_CURRENT)
+    addi(REGISTER_A0 as u32 + 2, 2, 8), // addi a2, sp, #8 (the buffer)
+    addi(REGISTER_A0 as u32 + 3, 0, 4), // li a3, #4     (the length)
     addi(REGISTER_A7 as u32, 0, abi::SyscallNumber::Read as i32),
     0x0000_0073, // ecall
     // The length is cleared before the second announcement: `a2` still holds
-    // the read's four, and a write with a length to a pipe descriptor is a
+    // the read's buffer, and a write with a length to a pipe descriptor is a
     // pipe write, so the announcement would go into the pipe and print
-    // nothing.
+    // nothing.  The buffer's slot is Write's length slot, which is why it is
+    // this one and not `a3`.
     addi(REGISTER_A0 as u32 + 2, 0, 0), // li a2, #0     (announce has no length)
     addi(REGISTER_A1 as u32, 0, 3),     // li a1, #3     (Write, after the wait)
     addi(REGISTER_A7 as u32, 0, abi::SyscallNumber::Write as i32),
     0x0000_0073,                        // ecall
     0x0001_3503,                        // ld a0, 0(sp)  (the read end, again)
-    addi(REGISTER_A1 as u32, 2, 8),     // addi a1, sp, #8 (the buffer)
-    addi(REGISTER_A0 as u32 + 2, 0, 4), // li a2, #4
+    addi(REGISTER_A1 as u32, 0, -1),    // li a1, #-1    (READ_OFFSET_CURRENT)
+    addi(REGISTER_A0 as u32 + 2, 2, 8), // addi a2, sp, #8 (the buffer)
+    addi(REGISTER_A0 as u32 + 3, 0, 4), // li a3, #4     (the length)
     addi(REGISTER_A7 as u32, 0, abi::SyscallNumber::Read as i32),
     0x0000_0073, // ecall
     // Install a fault handler and take a fault on purpose.
@@ -371,6 +374,8 @@ const PIPE_READER_PROGRAM: [u32; 42] = [
     // the mapping.
     0x0000_0517, // auipc a0, 0     (this instruction's own address)
     addi(REGISTER_A0 as u32, REGISTER_A0 as u32, 44), // + to the handler
+    // The distance is the handler's words minus the `auipc`'s own, and both
+    // moved together when the reads grew, so the number is the one it was.
     addi(
         REGISTER_A7 as u32,
         0,
@@ -700,18 +705,25 @@ mod tests {
     #[test]
     fn the_reader_clears_the_length_before_it_announces_again() {
         let words = crate::program::PIPE_READER_PROGRAM;
-        assert_eq!(addi_immediate(words[11]), 4, "the read asked for four");
+        // The read, in the ABI's own slots: the offset current, the buffer,
+        // the length.
         assert_eq!(
-            addi_immediate(words[12]) as usize,
+            addi_immediate(words[10]),
+            -1,
+            "the offset slot carries READ_OFFSET_CURRENT"
+        );
+        assert_eq!(addi_immediate(words[12]), 4, "the read asked for four");
+        assert_eq!(
+            addi_immediate(words[13]) as usize,
             abi::SyscallNumber::Read as usize,
         );
         assert_eq!(
-            addi_immediate(words[14]),
+            addi_immediate(words[15]),
             0,
             "and the announce's length is zero"
         );
         assert_eq!(
-            addi_immediate(words[16]) as usize,
+            addi_immediate(words[17]) as usize,
             abi::SyscallNumber::Write as usize,
         );
     }
@@ -759,11 +771,16 @@ mod tests {
             "and its first word is the handler's own `li a1, #64`"
         );
         assert_eq!(
-            words[18], 0x0001_3503,
+            words[19], 0x0001_3503,
             "the second read's descriptor is loaded from the stack again"
         );
         assert_eq!(
-            addi_immediate(words[21]) as usize,
+            addi_immediate(words[20]),
+            -1,
+            "and it carries the current offset too"
+        );
+        assert_eq!(
+            addi_immediate(words[23]) as usize,
             abi::SyscallNumber::Read as usize,
             "and the second call is a Read"
         );

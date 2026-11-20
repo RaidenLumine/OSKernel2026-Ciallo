@@ -29,7 +29,7 @@ pub const PROGRAM_WORDS_FOR_TEST: usize = 34;
 /// longest, and the reader grew past thirty-two words when its reads, its wait
 /// and its status filled out.  Thirty-four leaves the announcing program's own
 /// thirty-two untouched and is what every image now fits inside.
-pub const PROGRAM_LEN: usize = 42 * 4;
+pub const PROGRAM_LEN: usize = 44 * 4;
 
 /// The `e_machine` this machine's programs carry, which the loader checks the
 /// image against before it maps one page of it.
@@ -121,7 +121,7 @@ const PIPE_WRITER_PROGRAM: [u32; 25] = [
 /// it.  The exit takes its status from the wait's answer, so a wait that
 /// answered an error puts that error in the boot's status line and the gate
 /// refuses it.
-const PIPE_READER_PROGRAM: [u32; 42] = [
+const PIPE_READER_PROGRAM: [u32; 44] = [
     0xD280_0803, // movz x3, #64
     0xD280_2002, // movz x2, #256
     0xF100_0442, // subs x2, x2, #1
@@ -132,20 +132,24 @@ const PIPE_READER_PROGRAM: [u32; 42] = [
     0xD280_00C8, // movz x8, #6     (Write)
     0xD400_0001, // svc #0
     0xF940_03E0, // ldr x0, [sp]    (the read end)
-    0x9100_23E1, // add x1, sp, #8  (the buffer)
-    0xD280_0082, // movz x2, #4
+    0x9280_0001, // movn x1, #0     (READ_OFFSET_CURRENT, all ones)
+    0x9100_23E2, // add x2, sp, #8  (the buffer)
+    0xD280_0083, // movz x3, #4     (the length)
     0xD280_00A8, // movz x8, #5     (Read)
     0xD400_0001, // svc #0
     // The length is cleared before the second announcement: `x2` still holds
-    // the read's four, and a write with a length to a pipe descriptor is a pipe
-    // write, so the announcement would go into the pipe and print nothing.
+    // the read's buffer, and a write with a length to a pipe descriptor is a
+    // pipe write, so the announcement would go into the pipe and print
+    // nothing.  The buffer's slot is Write's length slot, which is why it is
+    // this one and not `x3`.
     0xD280_0002, // movz x2, #0     (announce has no length)
     0xD280_0061, // movz x1, #3     (Write, after the wait)
     0xD280_00C8, // movz x8, #6
     0xD400_0001, // svc #0
     0xF940_03E0, // ldr x0, [sp]    (the read end, again)
-    0x9100_23E1, // add x1, sp, #8  (the buffer)
-    0xD280_0082, // movz x2, #4
+    0x9280_0001, // movn x1, #0     (READ_OFFSET_CURRENT, all ones)
+    0x9100_23E2, // add x2, sp, #8  (the buffer)
+    0xD280_0083, // movz x3, #4     (the length)
     0xD280_00A8, // movz x8, #5     (Read, the one end-of-file ends)
     0xD400_0001, // svc #0
     // **Install a fault handler** and then take a fault on purpose.  The
@@ -161,7 +165,7 @@ const PIPE_READER_PROGRAM: [u32; 42] = [
     // the handler answers by faulting again.  Measured: an endless run of
     // `handled its own fault at 0x68`.
     0x9000_0000, // adrp x0, #0     (this page's base)
-    0x91022000,  // add x0, x0, #136 (HANDLER_OFFSET)
+    0x91024000,  // add x0, x0, #144 (HANDLER_OFFSET)
     0xD280_02C8, // movz x8, #22    (InstallExceptionHandler)
     0xD400_0001, // svc #0
     0x9000_0000, // adrp x0, #0     (this code page's base)
@@ -203,7 +207,7 @@ const PIPE_READER_PROGRAM: [u32; 42] = [
 /// handler at, have to agree.  A test pins them together; a program whose
 /// handler offset drifted would install an address inside its own code and the
 /// fault it then took would be answered by whatever word happened to be there.
-pub const HANDLER_OFFSET: u32 = 136;
+pub const HANDLER_OFFSET: u32 = 144;
 
 /// Long enough to span several time slices, so the wake is observably later
 /// than the request rather than inside the same tick.  A sleep the timer could

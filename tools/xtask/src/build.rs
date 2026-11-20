@@ -623,6 +623,33 @@ pub(crate) fn run(
                         "ret",
                     ],
                 );
+                // A pipe, `|` being `shift-backslash` on a US layout.  The
+                // left command's output goes into the kernel's pipe and the
+                // right command reads it, so `piped` on the console is the
+                // read end's, and the write end was closed before the read
+                // began.
+                type_keys(
+                    &mut stdin,
+                    &[
+                        "e",
+                        "c",
+                        "h",
+                        "o",
+                        "spc",
+                        "p",
+                        "i",
+                        "p",
+                        "e",
+                        "d",
+                        "spc",
+                        "shift-backslash",
+                        "spc",
+                        "c",
+                        "a",
+                        "t",
+                        "ret",
+                    ],
+                );
             }
             // The monitor stays open; QEMU owns the pipe from here.
             std::mem::forget(stdin);

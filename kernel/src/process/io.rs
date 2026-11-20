@@ -803,19 +803,22 @@ pub(crate) fn serve_io(
         // `Read(descriptor, buffer, length)`, where the descriptor names a
         // pipe.
         //
-        // The registry's `Read` takes a path through `Arguments::path`, which
-        // is a borrow the boot can hand it because the boot owns the string.  A
-        // program does not: it passes an address, and an address from ring 3 is
-        // a number until something validates it.  So this is the call the
-        // validation exists for.
+        // The buffer is the third word and its length the fourth, the layout
+        // every other `Read` branch takes, because the second word is the
+        // offset slot and a ring-3 caller passes `READ_OFFSET_CURRENT` there,
+        // which is `usize::MAX` and a pointer no window contains.  Measured:
+        // this branch read the buffer from the offset slot, the boot's own
+        // reader never noticed because its frames are hand-built, and the
+        // first ring-3 `Read` on a pipe was refused with
+        // `refused a pointer outside the user window at 0xffffffffffffffff`.
         //
         // `try_read` answers `Block` only when the pipe could still fill, no
         // bytes now, and a writer alive.  That is the one case where waiting is
         // right: a drained pipe whose writers are gone answers `Done(0)` and a
         // program's loop ends, which is what end-of-file is.
         let descriptor = call.arguments[0];
-        let buffer = call.arguments[1];
-        let length = call.arguments[2];
+        let buffer = call.arguments[2];
+        let length = call.arguments[3];
         if !crate::address_space::user_range(buffer, length, true) {
             return Some(CallOutcome::Return(abi::syscall::encode_error(
                 abi::Error::InvalidArgument,

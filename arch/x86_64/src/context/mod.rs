@@ -455,7 +455,7 @@ mod tests;
 /// The longer of the four images.  A program is copied into a whole page, so
 /// the exact length matters only to the copy; a shorter array would truncate
 /// the announcing program's last instruction.
-pub const PROGRAM_LEN: usize = 188;
+pub const PROGRAM_LEN: usize = 200;
 
 /// Long enough to span several time slices, so the wake is observably later
 /// than the request rather than inside the same tick.
@@ -587,7 +587,7 @@ const PIPE_WRITER_PROGRAM: [u8; 91] = [
 /// ever" can answer it: a read that returned would have to be end-of-file,
 /// and a close that never moved the pipe's count would leave this program
 /// parked with the boot unfinished.
-const PIPE_READER_PROGRAM: [u8; 148] = [
+const PIPE_READER_PROGRAM: [u8; 162] = [
     0x41, 0xB8, 0x40, 0x00, 0x00, 0x00, // mov r8d, 0x40
     0x41, 0xB9, 0x00, 0x10, 0x00, 0x00, // mov r9d, 0x1000
     0x41, 0x83, 0xE9, 0x01, // sub r9d, 1
@@ -598,22 +598,25 @@ const PIPE_READER_PROGRAM: [u8; 148] = [
     0xB8, 0x06, 0x00, 0x00, 0x00, // mov eax, 6          (Write)
     0xCD, 0x80, // int 0x80
     0x8B, 0x3C, 0x24, // mov edi, [rsp]      (the read end)
-    0x48, 0x8D, 0x74, 0x24, 0x08, // lea rsi, [rsp + 8]  (the buffer)
-    0xBA, 0x04, 0x00, 0x00, 0x00, // mov edx, 4
+    0x48, 0xC7, 0xC6, 0xFF, 0xFF, 0xFF, 0xFF, // mov rsi, -1         (READ_OFFSET_CURRENT)
+    0x48, 0x8D, 0x54, 0x24, 0x08, // lea rdx, [rsp + 8]  (the buffer)
+    0xB9, 0x04, 0x00, 0x00, 0x00, // mov ecx, 4          (the length)
     0xB8, 0x05, 0x00, 0x00, 0x00, // mov eax, 5          (Read)
     0xCD, 0x80, // int 0x80
     // The length is cleared before the second announcement.  `edx` still holds
-    // the read's four, and a write with a length to a descriptor that names a
+    // the read's buffer, and a write with a length to a descriptor that names a
     // pipe is a pipe write, so the announcement would go into the pipe and
-    // print nothing.  This is the same confusion the kernel's length test
-    // exists to end, seen from the program's side.
+    // print nothing.  The buffer's slot is Write's length slot, which is why it
+    // is this one and not `rcx`.  This is the same confusion the kernel's
+    // length test exists to end, seen from the program's side.
     0x31, 0xD2, // xor edx, edx        (announce has no length)
     0xBE, 0x03, 0x00, 0x00, 0x00, // mov esi, 3          (Write, after the wait)
     0xB8, 0x06, 0x00, 0x00, 0x00, // mov eax, 6
     0xCD, 0x80, // int 0x80
     0x8B, 0x3C, 0x24, // mov edi, [rsp]      (the read end, again)
-    0x48, 0x8D, 0x74, 0x24, 0x08, // lea rsi, [rsp + 8]  (the buffer)
-    0xBA, 0x04, 0x00, 0x00, 0x00, // mov edx, 4
+    0x48, 0xC7, 0xC6, 0xFF, 0xFF, 0xFF, 0xFF, // mov rsi, -1         (READ_OFFSET_CURRENT)
+    0x48, 0x8D, 0x54, 0x24, 0x08, // lea rdx, [rsp + 8]  (the buffer)
+    0xB9, 0x04, 0x00, 0x00, 0x00, // mov ecx, 4          (the length)
     0xB8, 0x05, 0x00, 0x00, 0x00, // mov eax, 5          (Read, the one end-of-file ends)
     0xCD, 0x80, // int 0x80
     // The wait: its answer is the status, so nothing clears `eax` between the

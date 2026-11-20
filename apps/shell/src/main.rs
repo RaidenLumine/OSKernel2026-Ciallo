@@ -56,6 +56,8 @@ use user_abi::sys_get_ppid;
 #[cfg(target_os = "none")]
 use user_abi::sys_open;
 #[cfg(target_os = "none")]
+use user_abi::sys_pipe;
+#[cfg(target_os = "none")]
 use user_abi::sys_read;
 #[cfg(target_os = "none")]
 use user_abi::sys_read_console_within;
@@ -340,6 +342,18 @@ fn run_line(line: &[u8]) {
     if line.is_empty() {
         return;
     }
+    // A pipe splits the line in two before anything parses it: each side is its
+    // own command line, with one descriptor between them and no redirection of
+    // its own, which is a limit the parse refuses rather than guesses around.
+    if let Ok(Some((left_line, right_line))) = crate::line::split_pipe(line) {
+        run_pipe(left_line, right_line);
+        return;
+    } else if let Err(error) = crate::line::split_pipe(line) {
+        arch_write(error.message());
+        arch_write(b"\n");
+        return;
+    }
+
     let mut words = [0u8; crate::line::WORDS_BYTES];
     let mut path = [0u8; PATH_BYTES];
     let parsed = match crate::line::parse(line, &mut words, &mut path) {
@@ -403,11 +417,32 @@ fn run_line(line: &[u8]) {
     }
 
     SINK.store(opened, core::sync::atomic::Ordering::Release);
+    run_command(command, argument, input);
 
+    // The console is where the next line's output goes, and a descriptor the
+    // redirections opened is closed here: a shell that left one open would leak
+    // one per line, and this program never exits until it is asked to.
+    SINK.store(SINK_CONSOLE, core::sync::atomic::Ordering::Release);
+    if opened != SINK_CONSOLE {
+        insist(sys_close(opened));
+    }
+    if input != NO_INPUT {
+        insist(sys_close(input));
+    }
+}
+
+/// Run one command, its output already in [`SINK`] and its input already open.
+///
+/// The dispatch is its own function because a pipe runs it twice: the left
+/// command with the pipe's write end as its sink, the right one with the read
+/// end as its input.  A command that reads and finds nothing there has the
+/// same answer as one whose file was empty, which is the whole of what a pipe
+/// changes.
+#[cfg(target_os = "none")]
+fn run_command(command: &[u8], argument: &[u8], input: usize) {
     if command.is_empty() {
         // A line that named only a redirection has nothing to run, and saying
         // so would be a message with a hole where the command's name belongs.
-        // The descriptors it opened are still closed below.
     } else if command == b"help" {
         arch_write(HELP_TEXT);
     } else if command == b"echo" {
@@ -427,8 +462,8 @@ fn run_line(line: &[u8]) {
     } else if command == b"cat" {
         if argument.is_empty() && input != NO_INPUT {
             // No file named, and an input to read: the command's bytes come
-            // from where `<` pointed, which is the whole of what an input
-            // redirection is.  The ending newline is the one `print_file`
+            // from where the line pointed, `<` or a pipe, which is the whole
+            // of what an input is.  The ending newline is the one `print_file`
             // writes, and for the same reason: an input that does not end in
             // one would glue the next prompt onto its last line.
             copy_input(input);
@@ -443,17 +478,68 @@ fn run_line(line: &[u8]) {
         arch_write(command);
         arch_write(b"\n");
     }
+}
 
-    // The console is where the next line's output goes, and a descriptor the
-    // redirections opened is closed here: a shell that left one open would leak
-    // one per line, and this program never exits until it is asked to.
+/// Run a line that named a `|`: the left command's output becomes the right
+/// command's input, through a pipe the kernel makes.
+///
+/// The two commands run in this task, one after the other, which is what makes
+/// the closing order the whole mechanism: the write end is closed **before**
+/// the right command reads, because a reader sees end-of-file only when every
+/// writer is gone, and a shell that read first would park on its own pipe for
+/// ever.  A left command whose output outgrows the kernel's ring would park
+/// with no reader; this shell's commands answer in bytes, not pages, and the
+/// limit is the ring's and not this function's.
+#[cfg(target_os = "none")]
+fn run_pipe(left_line: &[u8], right_line: &[u8]) {
+    let mut left_words = [0u8; crate::line::WORDS_BYTES];
+    let mut left_path = [0u8; PATH_BYTES];
+    let mut right_words = [0u8; crate::line::WORDS_BYTES];
+    let mut right_path = [0u8; PATH_BYTES];
+    let (left, right) = match (
+        crate::line::parse(left_line, &mut left_words, &mut left_path),
+        crate::line::parse(right_line, &mut right_words, &mut right_path),
+    ) {
+        (Ok(left), Ok(right)) => (left, right),
+        (Err(error), _) | (_, Err(error)) => {
+            arch_write(error.message());
+            arch_write(b"\n");
+            return;
+        }
+    };
+    // A side that named a redirection is a command with somewhere else to
+    // write or read, and the pipe would be a second somewhere.  Refused, so a
+    // line that meant one thing is never read as two.
+    if !left.output.is_empty()
+        || !left.input.is_empty()
+        || !right.output.is_empty()
+        || !right.input.is_empty()
+    {
+        arch_write(b"shell: a pipe carries a command, and a redirection names another\n");
+        return;
+    }
+
+    let both = insist(sys_pipe());
+    let read_end = both & 0xFFFF;
+    let write_end = both >> 16;
+
+    SINK.store(write_end, core::sync::atomic::Ordering::Release);
+    run_command(
+        &left_words[left.command.clone()],
+        &left_words[left.argument.clone()],
+        NO_INPUT,
+    );
     SINK.store(SINK_CONSOLE, core::sync::atomic::Ordering::Release);
-    if opened != SINK_CONSOLE {
-        insist(sys_close(opened));
-    }
-    if input != NO_INPUT {
-        insist(sys_close(input));
-    }
+    // The write end goes before the read: this is the order that turns "no
+    // bytes yet" into "no bytes ever" once the buffer drains.
+    insist(sys_close(write_end));
+
+    run_command(
+        &right_words[right.command.clone()],
+        &right_words[right.argument.clone()],
+        read_end,
+    );
+    insist(sys_close(read_end));
 }
 
 /// Open a path for a redirection, answering the descriptor.

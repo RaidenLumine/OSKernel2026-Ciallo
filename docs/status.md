@@ -3180,7 +3180,24 @@ input sink that are each either nothing or a descriptor.  So `echo hi
 rather than a path the command was given -- `cat` is the one command that reads,
 so it is the one `<` serves.  One line may carry both kinds, because the parser
 walks the line as segments between unquoted operators, and a second operator of
-one kind is refused rather than resolved by order.
+one kind is refused rather than resolved by order.  A `|` joins two commands
+through the kernel's own `Pipe`: the left command's sink is the write end, the
+write end closes, and the right command reads to the end-of-file that close
+makes, so `echo piped | cat` prints what the pipe carried.
+
+The pipe's first ring-3 read caught a kernel defect in the open: the pipe
+branch of `Read` took the buffer from the offset slot, which a ring-3 caller
+carries as `READ_OFFSET_CURRENT`, and the boot's own pipe reader had never
+noticed because its frames are hand-built machine code.  The branch takes the
+ABI's own slots now, and the three boot readers take them with it:
+
+```
+protofire: pipe made, read 6, write 7
+piped
+```
+
+`piped` on the console is the read end's, and it cannot be the echo's, because
+the echo's sink was the pipe.
 
 Its syntax lives in `apps/shell/src/line.rs`, beside the layout table and for the
 same reason: what turns typed bytes into words is a program's decision, and a

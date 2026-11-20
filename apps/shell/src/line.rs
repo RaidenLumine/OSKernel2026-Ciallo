@@ -59,6 +59,10 @@ pub enum Error {
     /// A line that named one redirection kind twice, so one of the two paths is
     /// not the one the typist can see.
     TwoOfAKind,
+    /// A `|` with a command missing on one side of it.
+    EmptyPipe,
+    /// A second `|`, which is a chain this shell does not run.
+    PipeChain,
     /// A dequoted run longer than the buffer it was read into.
     TooLong,
 }
@@ -74,6 +78,8 @@ impl Error {
             Self::Unterminated => b"shell: unterminated quote",
             Self::EmptyRedirect => b"shell: a redirection needs a path",
             Self::TwoOfAKind => b"shell: one < and one > is the most a line carries",
+            Self::EmptyPipe => b"shell: a pipe needs a command on both sides",
+            Self::PipeChain => b"shell: one | is the most a line carries",
             Self::TooLong => b"shell: line too long",
         }
     }
@@ -268,6 +274,41 @@ pub fn parse(line: &[u8], words: &mut [u8], path: &mut [u8]) -> Result<Parsed, E
     })
 }
 
+/// The two command lines a pipe splits a line into.
+pub type PipeSides<'a> = (&'a [u8], &'a [u8]);
+
+/// Split a line at its unquoted `|`, answering the two command lines.
+///
+/// A pipe is one command's output becoming another command's input, and the
+/// split is quote-aware by the same [`find`] the redirections walk through: a
+/// `|` inside quotes is a character the argument carries, which is what makes
+/// `echo "a | b"` a print and not a pipe.  `None` is a line with no pipe in it,
+/// which is the common case and the one every line before this function took.
+pub fn split_pipe(line: &[u8]) -> Result<Option<PipeSides<'_>>, Error> {
+    let Some(at) = find(line, b'|') else {
+        return Ok(None);
+    };
+    let mut left_end = at;
+    while left_end > 0 && line[left_end - 1] == b' ' {
+        left_end -= 1;
+    }
+    let mut right_start = at + 1;
+    while right_start < line.len() && line[right_start] == b' ' {
+        right_start += 1;
+    }
+    if left_end == 0 || right_start == line.len() {
+        return Err(Error::EmptyPipe);
+    }
+    let right = &line[right_start..];
+    // One pipe per line.  A second `|` would make the right side's argument
+    // carry a command this shell never runs, which is a silence worse than a
+    // refusal.
+    if find(right, b'|').is_some() {
+        return Err(Error::PipeChain);
+    }
+    Ok(Some((&line[..left_end], right)))
+}
+
 /// Copy a run into `out` starting at `at`, without its quotes, answering where
 /// the copied bytes end.
 ///
@@ -311,6 +352,7 @@ mod tests {
     use super::WORDS_BYTES;
     use super::find;
     use super::parse;
+    use super::split_pipe;
 
     /// A path buffer, wide enough that no test here is about its size.
     const PATH_BYTES: usize = 256;
@@ -567,6 +609,27 @@ mod tests {
             parse(b"abcd e", &mut words, &mut path).err(),
             Some(Error::TooLong)
         );
+    }
+
+    /// A `|` splits the line in two, and a quoted one is a character.
+    #[test]
+    fn a_pipe_splits_the_line_and_a_quoted_one_is_a_character() {
+        assert_eq!(
+            split_pipe(b"echo piped | cat").expect("one pipe"),
+            Some(((&b"echo piped"[..]), (&b"cat"[..])))
+        );
+        // The split trims the spaces each side carries, which is what makes
+        // `echo piped|cat` and the spaced form the same two commands.
+        assert_eq!(
+            split_pipe(b"echo piped |cat").expect("one pipe"),
+            Some(((&b"echo piped"[..]), (&b"cat"[..])))
+        );
+        assert_eq!(split_pipe(b"echo \"a | b\"").expect("no pipe"), None);
+        // A `|` with a command missing on a side is refused.
+        assert_eq!(split_pipe(b"| cat").err(), Some(Error::EmptyPipe));
+        assert_eq!(split_pipe(b"echo hi |").err(), Some(Error::EmptyPipe));
+        // A second `|` is a chain this shell does not run.
+        assert_eq!(split_pipe(b"a | b | c").err(), Some(Error::PipeChain));
     }
 
     /// The parse borrows nothing, which is what lets a caller reuse one buffer

@@ -1686,7 +1686,26 @@ one line may carry both kinds, `cat < a > b` being a copy, because the parser
 walks the line as segments between unquoted operators.  A second operator of one
 kind is refused rather than resolved by order.
 
-What is left is smaller than it was and still real: **history**, **pipes**, the
+**The pipe** landed after that, and it is the kernel's own `Pipe` doing the
+work: `echo piped | cat` makes one pipe, runs the left command with the write
+end as its sink, closes that end, and runs the right command with the read end
+as its input, because a reader sees end-of-file only when every writer is gone.
+The two commands run in this task, one after the other, so a left command whose
+output outgrew the kernel's ring would park with no reader; the ring holds 16
+KiB and the shell's commands answer in bytes, and the limit is stated rather
+than hidden.  A `|` inside quotes is a character, and a side that named a
+redirection of its own is refused, because a pipe would be a second somewhere.
+
+The pipe's first boot also caught a kernel defect the boot's own reader had
+been hiding for as long as it existed: the pipe branch of `Read` took the
+caller's buffer from the **offset slot**, which a ring-3 `Read` carries as
+`READ_OFFSET_CURRENT`, so the first real read was refused with
+`refused a pointer outside the user window at 0xffffffffffffffff`.  The boot's
+own reader never noticed because its frames are hand-built machine code, and
+the three programs now take the ABI's own slots, which is what makes one
+convention rather than two.
+
+What is left is smaller than it was and still real: **history**, the
 **environment** an `env` command would read (`EnvCount` and `EnvValue` are still
 refused, and the exec block has no room for one), and **line editing** beyond
 backspace.  `service_manager` still grows a body here, because supervising is

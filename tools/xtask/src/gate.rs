@@ -1170,6 +1170,13 @@ impl Machine {
                 // command was given no argument, and a shell that had fed
                 // `<` to it as one would have answered `cannot open`.
                 ("the quick brown pyrofox", true),
+                // A pipe, end to end.  `echo piped | cat` writes into the
+                // kernel's pipe and reads it back through the other end, so
+                // `piped` on the console came from a descriptor and not from
+                // the echo: the left command's sink was the write end, and a
+                // shell that printed before piping would have put `piped`
+                // beside the line that typed it, not after it.
+                ("piped", true),
                 (
                     "protofire: filesystem mounted and read /greeting.txt through syscall open/read/close, label ",
                     false,
