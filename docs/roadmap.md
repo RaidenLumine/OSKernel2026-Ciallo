@@ -1669,12 +1669,20 @@ line the old parser read wrongly, and requires `a > b` on a line of its own; wit
 the quote-skipping deleted from `find` the gate fails with
 `the serial log has no line "a > b"`, which is that test's mutation.
 
+**The prompt** landed after that, and its shape is the console's, not a
+terminal's.  The console's output is the kernel's own log, so a prompt printed
+without its newline would be glued to whatever the kernel printed next, and `$ `
+prefixing a log line would be two facts sharing one.  The prompt ends its line,
+which is why the log shows a bare `$` where a terminal would show a cursor; and
+the gate counts it, eight on x86_64, because a prompt that printed once and
+never again would be a decoration rather than the shell saying it is ready.
+
 What is left is smaller than it was and still real: **history**, **`<` and
-pipes**, a **prompt** on a console whose output is the kernel's own log, the
-**environment** an `env` command would read (`EnvCount` and `EnvValue` are still
-refused, and the exec block has no room for one), and **line editing** beyond
-backspace.  `service_manager` still grows a body here, because supervising is the
-other half of what a program with the process calls can do.
+pipes**, the **environment** an `env` command would read (`EnvCount` and
+`EnvValue` are still refused, and the exec block has no room for one), and
+**line editing** beyond backspace.  `service_manager` still grows a body here,
+because supervising is the other half of what a program with the process calls
+can do.
 
 ### Level 10, the device model, and what "everything is a service" would mean
 

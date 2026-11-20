@@ -345,7 +345,21 @@ impl Machine {
     /// it once.
     pub(crate) fn repeated_lines(self) -> &'static [(&'static str, usize)] {
         match self {
-            Self::X8664 | Self::Aarch64 | Self::Riscv64 | Self::Riscv64Aia => &[(" says hello", 6)],
+            Self::X8664 => &[
+                (" says hello", 6),
+                // The prompt, once per line the shell reads: one before the
+                // stray `a`, and one after every line the host submits, seven
+                // of them, plus the one before the read that times the shell
+                // out, and one from the second shell before it finds no key.
+                // A count and not a presence, because a prompt that printed
+                // once and never again would be a decoration rather than the
+                // shell saying it is ready: the count is what says every line
+                // began with one.  The prompt is written with a trailing
+                // space, which the line matcher trims, so the fragment is the
+                // dollar alone.
+                ("$", 8),
+            ],
+            Self::Aarch64 | Self::Riscv64 | Self::Riscv64Aia => &[(" says hello", 6)],
         }
     }
 

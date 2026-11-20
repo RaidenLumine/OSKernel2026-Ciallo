@@ -231,6 +231,17 @@ pub extern "C" fn _start() -> ! {
     sys_exit(read)
 }
 
+/// What the shell prints when it is ready for a line.
+///
+/// The console's output is the kernel's own log, so the prompt is a line of
+/// its own and not a prefix on one: a prompt printed without its newline would
+/// be glued to whatever the kernel printed next, and a log that read
+/// `$ protofire: console parked a reader on its key` would be two facts
+/// sharing a line.  Ending it is what keeps every other line in the log
+/// whole, which matters more here than looking like a terminal.
+#[cfg(target_os = "none")]
+const PROMPT: &[u8] = b"$ \n";
+
 /// Read lines and run them, starting from a byte already read.
 ///
 /// The first byte comes from the caller because `_start` had to read one anyway
@@ -243,8 +254,15 @@ fn run_commands(first: Option<u8>) {
     let mut filled = 0usize;
     let mut pending = first;
     let mut shifted = false;
+    // The prompt is a per-line fact and this is its flag: printed before the
+    // first line and again after every submit, and never twice inside one.
+    let mut prompted = false;
 
     loop {
+        if !prompted {
+            arch_write(PROMPT);
+            prompted = true;
+        }
         // Take the pending byte if there is one, otherwise park for the next.
         let byte = match pending.take() {
             Some(byte) => byte,
@@ -284,6 +302,10 @@ fn run_commands(first: Option<u8>) {
             b'\n' => {
                 run_line(&line[..filled]);
                 filled = 0;
+                // The line is over, so the next one gets its own prompt: the
+                // flag, and not a write here, because the write happens at the
+                // top of the loop where a fresh line begins.
+                prompted = false;
             }
             // Backspace removes the last byte the program put in, which is the
             // program's buffer and not the driver's queue: the kernel's byte

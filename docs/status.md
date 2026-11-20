@@ -3169,10 +3169,12 @@ ring 3 and 30 refused by name.
 buffers the bytes the keyboard sends, submits a line on `ret`, and serves six
 commands: `help`, `echo`, `pwd`, `ls`, `cat` and `exit`.  Its layout table is
 the program's, holds the letters, the digits and the punctuation, and treats
-shift as state, so a path can be typed.  It redirects: `>` and `>>` send a
-command's output to a file, over one sink that is either the kernel's log or a
-descriptor, so `echo hi > /tmp/redir` writes and `cat` reads back what the other
-wrote.
+shift as state, so a path can be typed.  It prompts before every line it reads,
+a `$` on a line of its own, because the console's output is the kernel's own log
+and a prompt without its newline would be glued to whatever the kernel printed
+next.  It redirects: `>` and `>>` send a command's output to a file, over one
+sink that is either the kernel's log or a descriptor, so `echo hi > /tmp/redir`
+writes and `cat` reads back what the other wrote.
 
 Its syntax lives in `apps/shell/src/line.rs`, beside the layout table and for the
 same reason: what turns typed bytes into words is a program's decision, and a
