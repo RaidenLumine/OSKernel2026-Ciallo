@@ -1407,6 +1407,17 @@ pub fn ipsec_probe() -> bool {
 /// whose rejection path ran only under a mutation.  And it does not prove the
 /// syscall's connection to a server, because there is none.  `docs/status.md`
 /// says all three.
+///
+/// ## Why every exit prints which one it was
+///
+/// This probe answers one bool, and its caller stops the whole network chain on
+/// a false.  A silent `return false` is therefore a boot that stops with no
+/// line naming the step, and a reader cannot distinguish it from a probe that
+/// never ran: the only visible symptom is a line missing forty steps later,
+/// which is the shape `docs/status.md` records for a hunt that spent most of
+/// its time here.  So each branch names itself, and the two that used to fold
+/// distinct failures into an empty value (`write_record` and `read_record`
+/// joined by `.ok()`) now say which of the pair refused.
 pub fn tls_probe() -> bool {
     use net::tls;
 
@@ -1437,13 +1448,26 @@ pub fn tls_probe() -> bool {
     transcript.add(&client_hello);
     transcript.add(&server_hello);
 
+    // Every exit below **says which one it was**.  This probe answers one bool
+    // and its caller stops the network chain on a false, so a silent `return
+    // false` here is a boot that stops with no line naming the step, and a
+    // reader cannot tell it from a probe that never ran.  That is not
+    // hypothetical: a hunt for an aarch64 fault spent most of its time here,
+    // because six branches returned false in silence and the only visible
+    // symptom was a missing line forty steps later.
     let Ok(client_shared) = tls::shared_secret(&client_secret, &server_offer.key) else {
+        arch::serial::write_str("protofire: tls probe: the client's shared secret was refused\n");
         return false;
     };
     let Ok(server_shared) = tls::shared_secret(&server_secret, &client_offer.key) else {
+        arch::serial::write_str("protofire: tls probe: the server's shared secret was refused\n");
         return false;
     };
+    // Both sides derive from the same secret, because keygen is deterministic,
+    // so an inequality here is one call answering two ways.  It was a real
+    // symptom once, and the line says so rather than being a bare false.
     if client_shared != server_shared {
+        arch::serial::write_str("protofire: tls probe: the two sides derived different secrets\n");
         return false;
     }
 
@@ -1466,12 +1490,15 @@ pub fn tls_probe() -> bool {
     );
     let Ok(record) = tls::write_record(tls::CONTENT_HANDSHAKE, &mut server_write, &server_finished)
     else {
+        arch::serial::write_str("protofire: tls probe: sealing the Finished failed\n");
         return false;
     };
     let Ok((plaintext, content_type, _)) = tls::read_record(&mut client_read, &record) else {
+        arch::serial::write_str("protofire: tls probe: opening the Finished's record failed\n");
         return false;
     };
     let Ok((messages, _)) = tls::read_handshakes(&plaintext) else {
+        arch::serial::write_str("protofire: tls probe: the opened plaintext is not handshakes\n");
         return false;
     };
     // The Finished check is its own value, and it is the one the line reports:
@@ -1486,7 +1513,10 @@ pub fn tls_probe() -> bool {
         );
     let verified = content_type == tls::CONTENT_HANDSHAKE && finished_ok;
 
-    // The application keys, and one record each way under them.
+    // The application keys, and one record each way under them.  Each step
+    // says which one failed rather than folding both into an empty result: a
+    // write that could not seal and a read that could not open are different
+    // defects, and `.ok()` over the pair reports them as the same nothing.
     transcript.add(&server_finished);
     let client_app = tls::Schedule::new(client_shared, transcript.hash(), transcript.hash());
     let server_app = tls::Schedule::new(server_shared, transcript.hash(), transcript.hash());
@@ -1498,12 +1528,30 @@ pub fn tls_probe() -> bool {
         &server_app.client_application(),
         tls::Suite::Aes128GcmSha256,
     );
-    let carried = tls::write_record(tls::CONTENT_APPLICATION_DATA, &mut client_write, b"hello")
-        .ok()
-        .and_then(|record| tls::read_record(&mut server_read, &record).ok())
-        .map(|(plaintext, _, _)| plaintext)
-        .unwrap_or_default();
+    let carried =
+        match tls::write_record(tls::CONTENT_APPLICATION_DATA, &mut client_write, b"hello") {
+            Ok(record) => match tls::read_record(&mut server_read, &record) {
+                Ok((plaintext, _, _)) => plaintext,
+                Err(_) => {
+                    arch::serial::write_str(
+                        "protofire: tls probe: the peer could not open the application record\n",
+                    );
+                    return false;
+                }
+            },
+            Err(_) => {
+                arch::serial::write_str(
+                    "protofire: tls probe: the client could not seal an application record\n",
+                );
+                return false;
+            }
+        };
 
+    // The line reports both numbers and the verdict, and `verified no` is
+    // itself the diagnosis: a Finished that did not verify means the two sides
+    // disagreed about the schedule or the transcript, which the two shared
+    // secrets being equal has already ruled out.  A `carried` that is short is
+    // the record layer's answer and the count says how short.
     let correct = verified && carried == b"hello";
     arch::serial::write_str("protofire: tls handshake finished verified ");
     arch::serial::write_str(if verified { "yes" } else { "no" });
