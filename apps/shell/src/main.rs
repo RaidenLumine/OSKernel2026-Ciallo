@@ -20,8 +20,15 @@
 //! two programs that spell the gate separately are two places for one fact
 //! to drift, which is why the crate exists.
 
-#![cfg_attr(target_os = "none", no_std)]
 #![cfg_attr(target_os = "none", no_main)]
+// The syntax is compiled on the host as well as on the machine, and the host is
+// where its tests run: `cargo test -p shell` links a program that has a `main`,
+// so the parser cannot live behind `cfg(target_os = "none")` with the rest.
+// `no_std` is the machine's, and it is the only thing that is: the parser names
+// `core` and an array, and a test of it needs nothing either.
+#![cfg_attr(target_os = "none", no_std)]
+
+pub mod line;
 
 #[cfg(target_os = "none")]
 use core::panic::PanicInfo;
@@ -301,44 +308,45 @@ fn run_commands(first: Option<u8>) {
 
 /// Split one line into a command and its argument, and run the command.
 ///
-/// The split is at the **first** run of spaces, so `cat /a b` passes `/a b` as
-/// one argument: a shell that split every word would need quoting to say a path
-/// with a space in it, and this build has no quoting.  One argument is what the
-/// commands below take.
+/// The syntax is [`crate::line`]'s and not this function's: the split is a
+/// language, the language has tests that run on the host, and this function is
+/// what a machine does with what those tests prove.  The two buffers are here
+/// because a `no_std` program has no allocator, and one line's lifetime is one
+/// iteration of the command loop.
 #[cfg(target_os = "none")]
 fn run_line(line: &[u8]) {
     if line.is_empty() {
         return;
     }
-    // The redirection first, because it changes where everything after it goes
-    // and because a `>` inside an argument would otherwise be taken as one.
-    // A single `>` and one path: appending (`>>`) and input redirection (`<`)
-    // are not in this shell, and a line that used them is refused rather than
-    // guessed at.
-    let (line, redirect) = split_redirect(line);
-    let opened = match redirect {
-        Some((path, append)) => match open_for_write(path, append) {
+    let mut words = [0u8; crate::line::WORDS_BYTES];
+    let mut path = [0u8; PATH_BYTES];
+    let parsed = match crate::line::parse(line, &mut words, &mut path) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            arch_write(error.message());
+            arch_write(b"\n");
+            return;
+        }
+    };
+    let command = &words[parsed.command.clone()];
+    let argument = &words[parsed.argument.clone()];
+
+    // The redirection's descriptor is opened before the command runs, so a path
+    // the filesystem refuses is a line that runs nothing rather than one that
+    // runs and then finds nowhere to write.  The path is the parser's, already
+    // dequoted, which is what makes `> "/tmp/a b"` open the file `a b`.
+    let opened = match parsed.redirected {
+        true => match open_for_write(&path[parsed.path.clone()], parsed.append) {
             Some(descriptor) => descriptor,
             None => {
                 arch_write(b"shell: cannot write ");
-                arch_write(path);
+                arch_write(&path[parsed.path]);
                 arch_write(b"\n");
                 return;
             }
         },
-        None => SINK_CONSOLE,
+        false => SINK_CONSOLE,
     };
-
-    let mut at = 0usize;
-    while at < line.len() && line[at] != b' ' {
-        at += 1;
-    }
-    let command = &line[..at];
-    let mut argument_at = at;
-    while argument_at < line.len() && line[argument_at] == b' ' {
-        argument_at += 1;
-    }
-    let argument = &line[argument_at..];
 
     SINK.store(opened, core::sync::atomic::Ordering::Release);
 
@@ -375,39 +383,6 @@ fn run_line(line: &[u8]) {
     if opened != SINK_CONSOLE {
         insist(sys_close(opened));
     }
-}
-
-/// Split a command line at its `>` redirection, answering the line without it.
-///
-/// The answer is `(command line, Some((path, append)))` when the line named
-/// one, and the path is the last word: `cat a > b` writes `a`'s bytes to `b`.
-/// A `>` with nothing after it, or a second one, is refused by treating the
-/// whole line as having no redirection, so the command sees a `>` it does not
-/// understand rather than the shell quietly writing to a path nobody named.
-#[cfg(target_os = "none")]
-fn split_redirect(line: &[u8]) -> (&[u8], Option<(&[u8], bool)>) {
-    let mut at = 0usize;
-    while at < line.len() {
-        if line[at] == b'>' {
-            let append = at + 1 < line.len() && line[at + 1] == b'>';
-            let path_at = if append { at + 2 } else { at + 1 };
-            let mut start = path_at;
-            while start < line.len() && line[start] == b' ' {
-                start += 1;
-            }
-            let path = &line[start..];
-            if path.is_empty() || path.contains(&b'>') {
-                return (line, None);
-            }
-            let mut end = at;
-            while end > 0 && line[end - 1] == b' ' {
-                end -= 1;
-            }
-            return (&line[..end], Some((path, append)));
-        }
-        at += 1;
-    }
-    (line, None)
 }
 
 /// Open a path for a redirection, answering the descriptor.

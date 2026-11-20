@@ -477,43 +477,122 @@ pub(crate) fn run(
                 // A redirection, typed the way a person types one: `>` is
                 // `shift-dot` on a US layout, which is the shift handling's own
                 // evidence as well as the redirection's.
-                for key in [
-                    "e",
-                    "c",
-                    "h",
-                    "o",
-                    "spc",
-                    "h",
-                    "i",
-                    "spc",
-                    "shift-dot",
-                    "spc",
-                    "slash",
-                    "t",
-                    "m",
-                    "p",
-                    "slash",
-                    "r",
-                    "e",
-                    "d",
-                    "i",
-                    "r",
-                    "ret",
-                ] {
-                    let _ = writeln!(stdin, "sendkey {key}");
-                    let _ = stdin.flush();
-                    std::thread::sleep(std::time::Duration::from_millis(90));
-                }
+                type_keys(
+                    &mut stdin,
+                    &[
+                        "e",
+                        "c",
+                        "h",
+                        "o",
+                        "spc",
+                        "h",
+                        "i",
+                        "spc",
+                        "shift-dot",
+                        "spc",
+                        "slash",
+                        "t",
+                        "m",
+                        "p",
+                        "slash",
+                        "r",
+                        "e",
+                        "d",
+                        "i",
+                        "r",
+                        "ret",
+                    ],
+                );
                 // And read it back, so the file the redirection wrote is proven
                 // by a different call than the one that wrote it.
-                for key in [
-                    "c", "a", "t", "spc", "slash", "t", "m", "p", "slash", "r", "e", "d", "i", "r",
-                    "ret",
-                ] {
-                    let _ = writeln!(stdin, "sendkey {key}");
-                    let _ = stdin.flush();
-                    std::thread::sleep(std::time::Duration::from_millis(90));
-                }
+                type_keys(
+                    &mut stdin,
+                    &[
+                        "c", "a", "t", "spc", "slash", "t", "m", "p", "slash", "r", "e", "d", "i",
+                        "r", "ret",
+                    ],
+                );
+                // **Quoting**, typed as a person types it: `"` is
+                // `shift-apostrophe` on a US layout, and the line is the exact
+                // one the parser this build replaced read wrongly.
+                //
+                // That parser scanned for `>` with no notion of quotes, so this
+                // line became a command writing `b"` into a file and an `echo`
+                // of `"a`: the console got nothing and a stray file appeared.
+                // The line required below is `a > b`, which only a parser that
+                // skips quoted runs can print.
+                type_keys(
+                    &mut stdin,
+                    &[
+                        "e",
+                        "c",
+                        "h",
+                        "o",
+                        "spc",
+                        "shift-apostrophe",
+                        "a",
+                        "spc",
+                        "shift-dot",
+                        "spc",
+                        "b",
+                        "shift-apostrophe",
+                        "ret",
+                    ],
+                );
+                // A path with a space in it, which the roadmap named as the one
+                // thing quoting exists for.  Written through a quoted
+                // redirection and read back through a quoted argument, so the
+                // dequoted bytes are the filesystem's and not the parser's.
+                type_keys(
+                    &mut stdin,
+                    &[
+                        "e",
+                        "c",
+                        "h",
+                        "o",
+                        "spc",
+                        "q",
+                        "u",
+                        "o",
+                        "t",
+                        "e",
+                        "d",
+                        "spc",
+                        "shift-dot",
+                        "spc",
+                        "shift-apostrophe",
+                        "slash",
+                        "t",
+                        "m",
+                        "p",
+                        "slash",
+                        "q",
+                        "spc",
+                        "u",
+                        "shift-apostrophe",
+                        "ret",
+                    ],
+                );
+                type_keys(
+                    &mut stdin,
+                    &[
+                        "c",
+                        "a",
+                        "t",
+                        "spc",
+                        "shift-apostrophe",
+                        "slash",
+                        "t",
+                        "m",
+                        "p",
+                        "slash",
+                        "q",
+                        "spc",
+                        "u",
+                        "shift-apostrophe",
+                        "ret",
+                    ],
+                );
             }
             // The monitor stays open; QEMU owns the pipe from here.
             std::mem::forget(stdin);
@@ -625,6 +704,22 @@ fn send_key_over_qmp(qmp_path: &std::path::Path, qcode: &str) {
         let _ = writeln!(stream, "{event}");
         let _ = stream.read(&mut reply);
         std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// Type one key at the USB keyboard, through QEMU's monitor.
+///
+/// One key at a time with a gap, because the driver reads a report per key and
+/// two reports inside one window would be one report: a burst of six keys has
+/// been measured to reach the guest as fewer than six.  The gap is a constant
+/// here because every caller wants the same one, and the loop is a function so
+/// that a run of keys reads as the line it types rather than as six lines of
+/// `writeln`.
+fn type_keys(stdin: &mut impl std::io::Write, keys: &[&str]) {
+    for key in keys {
+        let _ = writeln!(stdin, "sendkey {key}");
+        let _ = stdin.flush();
+        std::thread::sleep(std::time::Duration::from_millis(90));
     }
 }
 

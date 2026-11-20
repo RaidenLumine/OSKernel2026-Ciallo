@@ -1655,13 +1655,26 @@ punctuation and shift became state, which is what makes a path typeable at all.
 log or a descriptor, so `echo hi > /tmp/redir` writes a file and `cat` reads it
 back.
 
-What is left is smaller than it was and still real: **quoting** (a path with a
-space in it cannot be typed, because there is no syntax for one), **history**,
-**`<` and pipes**, a **prompt** on a console whose output is the kernel's own
-log, the **environment** an `env` command would read (`EnvCount` and `EnvValue`
-are still refused, and the exec block has no room for one), and **line editing**
-beyond backspace.  `service_manager` still grows a body here, because supervising
-is the other half of what a program with the process calls can do.
+**Quoting** landed after those, and the defect it fixed was not the one this
+page predicted.  The prediction was that a path with a space could not be typed,
+and the tree already refuted it: a command's argument is the rest of the line
+after the first run of spaces, so `cat /tmp/a b` named that file from the day the
+commands landed.  What was actually broken was the redirection, which scanned for
+`>` with no notion of quotes: `echo "a > b"` became a command writing `b"` into a
+file and echoing `"a`.  Quoting is therefore **additive**: a `"` run keeps every
+byte inside it and reinterprets nothing outside, an unterminated quote is refused
+rather than guessed at, and the syntax lives in `apps/shell/src/line.rs`, where
+eleven host tests reach it in a second instead of a boot.  The gate types the
+line the old parser read wrongly, and requires `a > b` on a line of its own; with
+the quote-skipping deleted from `find` the gate fails with
+`the serial log has no line "a > b"`, which is that test's mutation.
+
+What is left is smaller than it was and still real: **history**, **`<` and
+pipes**, a **prompt** on a console whose output is the kernel's own log, the
+**environment** an `env` command would read (`EnvCount` and `EnvValue` are still
+refused, and the exec block has no room for one), and **line editing** beyond
+backspace.  `service_manager` still grows a body here, because supervising is the
+other half of what a program with the process calls can do.
 
 ### Level 10, the device model, and what "everything is a service" would mean
 

@@ -3166,13 +3166,40 @@ table installed, 100 number(s) served` with **166 of the 196** reachable from
 ring 3 and 30 refused by name.
 
 **A shell that runs commands, and the console read behind it.**  `/bin/shell`
-buffers the bytes the keyboard sends, submits a line on `ret`, splits it at the
-first run of spaces, and serves six commands: `help`, `echo`, `pwd`, `ls`, `cat`
-and `exit`.  Its layout table is the program's, holds the letters, the digits and
-the punctuation, and treats shift as state, so a path can be typed.  It
-redirects: `>` and `>>` send a command's output to a file, over one sink that is
-either the kernel's log or a descriptor, so `echo hi > /tmp/redir` writes and
-`cat` reads back what the other wrote.
+buffers the bytes the keyboard sends, submits a line on `ret`, and serves six
+commands: `help`, `echo`, `pwd`, `ls`, `cat` and `exit`.  Its layout table is
+the program's, holds the letters, the digits and the punctuation, and treats
+shift as state, so a path can be typed.  It redirects: `>` and `>>` send a
+command's output to a file, over one sink that is either the kernel's log or a
+descriptor, so `echo hi > /tmp/redir` writes and `cat` reads back what the other
+wrote.
+
+Its syntax lives in `apps/shell/src/line.rs`, beside the layout table and for the
+same reason: what turns typed bytes into words is a program's decision, and a
+parser is testable without a boot.  Eleven host tests run in a second, and the
+interesting one is the defect that made the module.  A command's argument is the
+rest of the line after the first run of spaces, so `cat /tmp/a b` was never
+ambiguous; the redirection was, because it scanned for `>` with no notion of
+quotes.  `echo "a > b"` was read as a command writing `b"` into a file and
+echoing `"a`.  Quoting is **additive** rather than a second language: a `"` run
+keeps every byte inside it, an unterminated quote is refused instead of guessed
+at, and `cat /tmp/a b` and `cat "/tmp/a b"` reach the same file.
+
+The gate types the line the old parser read wrongly and requires its answer, and
+it types a quoted path with a space in it, writes through it and reads it back:
+
+```
+a > b
+protofire: process 5 opened /tmp/q u
+quoted
+```
+
+`a > b` on a line of its own can only be printed by a parser that skipped the
+quoted run; `opened /tmp/q u` is the kernel's own line for a path whose space
+survived dequoting, and `quoted` is that file's content read back.  With the
+quote-skipping deleted from `find`, the boot fails the gate with
+`the serial log has no line "a > b"`, which is the mutation that keeps this
+paragraph honest.
 
 **Arguments** are the kernel's other contribution to the level.  `SpawnProcess`
 and `ExecProcess` take a caller's string in the word that used to be reserved

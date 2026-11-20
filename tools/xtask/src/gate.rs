@@ -1136,6 +1136,20 @@ impl Machine {
                 // it evidence: `hi` is on its own line, which only the file can
                 // produce.
                 ("hi", true),
+                // Quoting, and the two lines that only it can print.
+                //
+                // `echo "a > b"` is the line the parser this build replaced
+                // read wrongly: it found the `>` inside the quotes, wrote `b"`
+                // into a file and echoed `"a`.  `a > b` on a line of its own
+                // therefore proves the parser skipped a quoted run, and it
+                // cannot be produced by the log of a redirection because there
+                // is no file to read it back from.
+                ("a > b", true),
+                // A path with a space in it, written through a quoted
+                // redirection and read back through a quoted argument.  The
+                // roadmap named this as what quoting is for; `quoted` is the
+                // file's content and only a dequoted path can have opened it.
+                ("quoted", true),
                 (
                     "protofire: filesystem mounted and read /greeting.txt through syscall open/read/close, label ",
                     false,
