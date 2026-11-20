@@ -1644,15 +1644,24 @@ makes two programs on one keyboard possible, and it is the epoll wait's deadline
 slot rather than a second mechanism, which is why the second entry into the call
 takes the stored reading instead of converting a fresh relative one.
 
-What this level still is: a shell a person can use.  The command set above is
-six commands against a console that is one stream of bytes, and what is missing
-is everything a usable shell assumes: **arguments** (`ArgCount` answers zero
-because the kernel hands a program a path and nothing else, so a command's
-argument is whatever the parser split out), **quoting**, **redirection**,
-**history**, a **prompt** on a console whose output is the kernel's own log, and
-the environment an `env` command would read.  `service_manager` still grows a
-body here, because supervising is the other half of what a program with the
-process calls can do.
+Three more things landed after that, and two of them are mechanisms rather than
+programs.  **Arguments**: `SpawnProcess` and `ExecProcess` take a caller's
+string in the word that used to be reserved zero, the exec block carries it, and
+`ArgCount` and `ArgValue` hand it to the program unchanged.  The kernel does not
+split it, because splitting is quoting's job and quoting is the program's
+decision.  **Shift and punctuation**: the layout table gained the digits and the
+punctuation and shift became state, which is what makes a path typeable at all.
+**A redirection**: `>` and `>>`, over one output sink that is either the kernel's
+log or a descriptor, so `echo hi > /tmp/redir` writes a file and `cat` reads it
+back.
+
+What is left is smaller than it was and still real: **quoting** (a path with a
+space in it cannot be typed, because there is no syntax for one), **history**,
+**`<` and pipes**, a **prompt** on a console whose output is the kernel's own
+log, the **environment** an `env` command would read (`EnvCount` and `EnvValue`
+are still refused, and the exec block has no room for one), and **line editing**
+beyond backspace.  `service_manager` still grows a body here, because supervising
+is the other half of what a program with the process calls can do.
 
 ### Level 10, the device model, and what "everything is a service" would mean
 

@@ -3168,8 +3168,25 @@ ring 3 and 30 refused by name.
 **A shell that runs commands, and the console read behind it.**  `/bin/shell`
 buffers the bytes the keyboard sends, submits a line on `ret`, splits it at the
 first run of spaces, and serves six commands: `help`, `echo`, `pwd`, `ls`, `cat`
-and `exit`.  Each rides a call this tree already had, so the command set is a
-program and the console is the one kernel change behind it.
+and `exit`.  Its layout table is the program's, holds the letters, the digits and
+the punctuation, and treats shift as state, so a path can be typed.  It
+redirects: `>` and `>>` send a command's output to a file, over one sink that is
+either the kernel's log or a descriptor, so `echo hi > /tmp/redir` writes and
+`cat` reads back what the other wrote.
+
+**Arguments** are the kernel's other contribution to the level.  `SpawnProcess`
+and `ExecProcess` take a caller's string in the word that used to be reserved
+zero, the exec block carries it to the new image, and `ArgCount` and `ArgValue`
+answer it unchanged: one string, not a list, because splitting is quoting's job
+and quoting is a program's decision.  `init` starts one shell with nothing and
+one with `second-child`, and the second prints
+
+```
+protofire: shell was started with 'second-child'
+```
+
+which is the spawner's bytes, the exec block's copy, the task's copy and the
+syscall's answer, in that order.  The gate requires it.
 
 `ReadConsole` **parks**, and its third argument is a timeout in microseconds
 where zero waits for ever.  The key it hands over is the driver's byte and not a
