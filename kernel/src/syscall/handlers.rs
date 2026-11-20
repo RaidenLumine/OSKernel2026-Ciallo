@@ -357,55 +357,6 @@ pub fn write_debug(_table: &mut SyscallTable, arguments: &mut Arguments<'_>) -> 
     Ok(Dispatch::complete(buffer.len()))
 }
 
-/// Read one line from the console into the caller's buffer.
-///
-/// Arguments: the buffer, its length, then four reserved slots that must be
-/// zero.  Answers how many bytes were written, **including** the terminating
-/// newline, or zero when nothing is waiting.
-///
-/// This build has no console input device, so the answer is always zero, and
-/// that is a fact about the machine rather than about the call: a key has to
-/// come from a USB or PS/2 keyboard, and neither driver exists yet.  The
-/// alternative, blocking until a byte arrives, would park the caller for ever
-/// on this machine, which is worse than a word it can check.
-///
-/// It is served rather than left `NotImplemented` because the difference
-/// matters to a program: `NotImplemented` says "this ABI has no such call",
-/// and zero says "there is nothing to read yet", which is a statement a shell
-/// can loop on and an implementation that a later keyboard driver fills in
-/// without changing the call's shape.
-pub fn read_console(_table: &mut SyscallTable, arguments: &mut Arguments<'_>) -> Result<Dispatch> {
-    let length = arguments.context.arg(1);
-    validate_zeroed_args(arguments.context, 2)?;
-    if length == 0 {
-        return Ok(Dispatch::complete(0));
-    }
-    // The address is **not** validated here.  `Arguments::buffer` is already a
-    // borrow: the caller that built it turned the ring-3 word into a slice
-    // behind the one check that makes the turn sound, so a second look at the
-    // raw argument would be checking a number the handler cannot see.  The
-    // ring-3 branch validates the range before it builds the borrow, which is
-    // where every buffer-taking call keeps that rule.
-    let Some(buffer) = arguments.buffer.as_deref_mut() else {
-        return Ok(Dispatch::complete(0));
-    };
-    // The keyboard's queue, when the machine has a USB keyboard.  What a
-    // program reads is the scancodes its typing produced; a queue nothing
-    // typed into answers zero, which is the same answer this call gave before
-    // there was a keyboard at all, and the one a shell loops on.
-    let mut read = 0usize;
-    while read < buffer.len() {
-        match crate::xhci::KeyboardQueue::take() {
-            Some(byte) => {
-                buffer[read] = byte;
-                read += 1;
-            }
-            None => break,
-        }
-    }
-    Ok(Dispatch::complete(read))
-}
-
 /// Flush a descriptor's file to stable storage.
 ///
 /// Arguments: the descriptor, then five reserved slots that must be zero.

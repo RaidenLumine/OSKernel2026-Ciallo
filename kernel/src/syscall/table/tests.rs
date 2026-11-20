@@ -867,21 +867,20 @@ fn write_debug_with_reserved_arguments_set_is_refused() {
     assert_eq!(table.dispatch(&mut arguments), Err(Error::InvalidArgument));
 }
 
-/// `ReadConsole` answers zero rather than refusing, and zero at length zero.
+/// `ReadConsole` is not in the table, and its absence is the assertion.
 ///
-/// The difference is the whole point of serving it: `NotImplemented` says this
-/// ABI has no such call, and zero says there is nothing to read yet.  A host
-/// has no keyboard queue to drain, which is the second, and a shell loops on
-/// it. The bare-metal evidence that the queue is real is the gate's two typed
-/// keys, not this test.
+/// It parks when the console queue is empty, and a handler in this table runs
+/// under the registry's lock, so a registration here would be a call that holds
+/// that lock across a sleep.  The ring-3 branch in `process/io.rs` serves it
+/// instead, which is where the parking machinery is.  This test is what keeps a
+/// later edit from putting it back: a `ReadConsole` registered here would fail
+/// this line rather than deadlock a boot.
 #[test]
-fn read_console_answers_nothing_rather_than_refusing() {
+fn read_console_is_not_a_registered_handler() {
     let mut table = SyscallTable::new();
-    table.register(SyscallNumber::ReadConsole, read_console);
-
-    // The address is a real one, because the handler validates the range: a
-    // test that passed zero would be asserting the refusal rather than the
-    // answer.
+    // Dispatch is how "is it registered" is asked: an unregistered number
+    // answers `NotImplemented`, which is the word this call must never get from
+    // the registry because the ring-3 branch serves it.
     let mut buffer = [0u8; 8];
     let address = buffer.as_mut_ptr() as usize;
     let mut context = SyscallContext::new(
@@ -896,27 +895,9 @@ fn read_console_answers_nothing_rather_than_refusing() {
         second_buffer: None,
     };
     assert_eq!(
-        table
-            .dispatch(&mut arguments)
-            .map(|dispatch| dispatch.value),
-        Ok(0)
-    );
-
-    // A zero length is zero without looking at the address, which is what makes
-    // it safe to call with no buffer at all.
-    let mut context = SyscallContext::new(SyscallNumber::ReadConsole as usize, [0, 0, 0, 0, 0, 0]);
-    let mut arguments = Arguments {
-        context: &mut context,
-        path: None,
-        second_path: None,
-        buffer: None,
-        second_buffer: None,
-    };
-    assert_eq!(
-        table
-            .dispatch(&mut arguments)
-            .map(|dispatch| dispatch.value),
-        Ok(0)
+        table.dispatch(&mut arguments),
+        Err(Error::NotImplemented),
+        "ReadConsole parks, so it is served by the ring-3 branch and not here"
     );
 }
 

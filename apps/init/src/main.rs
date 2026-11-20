@@ -425,16 +425,17 @@ pub extern "C" fn _start() -> ! {
         sys_exit(240);
     }
 
-    // The two console calls, and the pair is deliberately checked together:
-    // `WriteDebug` puts a line on the screen and the serial port, and
-    // `ReadConsole` answers whatever the keyboard queue holds at this moment.
+    // The two console calls, and only one of them is exercised here.
+    // `WriteDebug` puts a line on the screen and the serial port, and its
+    // answer is the length it was given.
     //
-    // Zero here is not "this machine has no keyboard": both keyboards landed
-    // with Level 7, and the gate types a key into each.  What this asserts is
-    // narrower and still worth asserting, that the call is **served** and
-    // answers a count rather than parking.  Nothing has typed into this boot by
-    // the time it runs, so zero is the honest answer; the program that loops on
-    // the call until it is non-zero is Level 9's shell.
+    // `ReadConsole` is **not** called at this point, and that is the change
+    // blocking made necessary: it now parks until a key arrives, and a boot
+    // that called it here would wait for a key the gate types much later, if at
+    // all. What proves the call is served is a zero-length read, which answers
+    // zero before it looks at any queue and therefore cannot wait.  The
+    // evidence that a key actually reaches a reader is Level 9's shell, which
+    // is the program that loops on the call.
     let said_line = b"protofire: init says this through write_debug\n";
     let said = insist(sys_write_debug(said_line));
     // The length is the program's own constant, so the assertion is that the
@@ -442,9 +443,10 @@ pub extern "C" fn _start() -> ! {
     if said != said_line.len() {
         sys_exit(254);
     }
-    let mut line = [0u8; 32];
-    let typed = insist(sys_read_console(&mut line));
-    if typed != 0 {
+    // A zero length is answered zero without a queue and without a park, which
+    // is what makes it safe to call in a boot nobody has typed into.
+    let mut empty: [u8; 0] = [];
+    if insist(sys_read_console(&mut empty)) != 0 {
         sys_exit(255);
     }
 

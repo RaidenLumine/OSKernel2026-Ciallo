@@ -282,10 +282,11 @@ fn install_registry(namespace: fs::MountTable) {
         ::syscall::SyscallNumber::WriteDebug,
         crate::syscall::write_debug,
     );
-    table.register(
-        ::syscall::SyscallNumber::ReadConsole,
-        crate::syscall::read_console,
-    );
+    // `ReadConsole` is **not** registered in this table, and that is
+    // deliberate: the ring-3 branch in `process/io.rs` serves it, because it
+    // parks and a handler here runs under the registry's lock.  A registration
+    // would be a call wired into the table and never executed, which is the
+    // shape this tree's gates exist to catch.
     // The device list and the whole-machine flush.  `ListBlockDevices` answers
     // the disks the boot found, in the order it found them, and `Sync` is the
     // explicit half of durability where `Fsync` is the per-file half.

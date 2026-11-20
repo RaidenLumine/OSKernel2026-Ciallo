@@ -326,12 +326,22 @@ pub(crate) fn serve_io(
         return Some(outcome);
     }
     if number == SyscallNumber::ReadConsole as usize {
-        // `ReadConsole(buffer, length)`: the line a reader typed.  This machine
-        // has no input device yet, so the handler answers zero, and the branch
-        // exists anyway: a call the registry serves but the dispatcher does not
-        // forward is a call that answers `NotImplemented`, which is a different
-        // word from "nothing typed" and the one a shell would treat as a kernel
-        // that has no console at all.
+        // `ReadConsole(buffer, length)`: the bytes a reader typed.
+        //
+        // This is a **blocking** read when the queue is empty.  It used to
+        // answer zero and return, on the argument that a machine with no
+        // keyboard had nothing to give; once two keyboards existed that answer
+        // became a program spinning a core, because a shell has no other way to
+        // wait for a key.  Parking here is the pipe's and the event counter's
+        // shape: the queue's own key names the wait, and the producer wakes it.
+        //
+        // What a program gets is the bytes the driver put there, unchanged.
+        // The kernel does not interpret them: a PS/2 scancode from the USB
+        // keyboard and an evdev code from the virtio one are different numbers
+        // for the same key, and a translation in here would be this kernel
+        // choosing a keyboard layout on behalf of every program.  A program
+        // that wants characters carries its own table, which is where a layout
+        // decision belongs.
         let buffer = call.arguments[0];
         let length = call.arguments[1];
         if length == 0 {
@@ -342,19 +352,45 @@ pub(crate) fn serve_io(
                 abi::Error::InvalidArgument,
             )));
         }
-        let mut context = syscall::SyscallContext::new(number, call.arguments)
-            .with_identity(security::mac::MAC_TYPE_SYSTEM)
-            .with_caller(crate::scheduler::current_pid().unwrap_or(crate::programs::BOOT_PROCESS));
-        // SAFETY: the range is inside the user window and mapped in the calling
-        // task's own root, which `user_range` checked.  The handler writes the
-        // bytes it read and nothing past the length.
-        let destination = unsafe { core::slice::from_raw_parts_mut(buffer as *mut u8, length) };
-        return Some(through_registry(
-            &mut context,
-            None,
-            None,
-            Some(destination),
-        ));
+        let key = crate::xhci::KeyboardQueue::key();
+        // The question runs inside the scheduler's lock, so a key cannot arrive
+        // between the answer and the park.  The wait is the **rewinding** kind:
+        // when the wake fires the task re-enters this call, and the second time
+        // the queue has the byte.  Taking the first byte here and the rest
+        // after is deliberate: one byte is a keystroke, and a caller asking for
+        // more than the queue holds gets what is there rather than a wait for
+        // the rest of a buffer nobody promised to fill.
+        let Some(first) = crate::scheduler::block_on_object(key, None, frame, || {
+            crate::xhci::KeyboardQueue::take()
+        }) else {
+            // Parked, and the pipe's shape from here: **switch without
+            // saving**.  `advance` would save the frame it is given over the
+            // rewound copy `block_on_object` made, and the wake would resume
+            // the program after the call instead of at it, which is a read that
+            // never completes.
+            arch::serial::write_str("protofire: console parked a reader on its key\n");
+            if !crate::scheduler::has_selectable() {
+                crate::scheduler::idle_until_woken();
+            }
+            return Some(crate::scheduler::switch_without_saving(frame));
+        };
+        // SAFETY: the range was admitted writable above for `length` bytes, and
+        // `read` never passes it.
+        unsafe {
+            let destination = core::slice::from_raw_parts_mut(buffer as *mut u8, length);
+            destination[0] = first;
+            let mut read = 1usize;
+            while read < length {
+                match crate::xhci::KeyboardQueue::take() {
+                    Some(byte) => {
+                        destination[read] = byte;
+                        read += 1;
+                    }
+                    None => break,
+                }
+            }
+            return Some(CallOutcome::Return(read));
+        }
     }
     if number == SyscallNumber::Write as usize
         && crate::syscall::table::event_at(call.arguments[0], caller).is_some()

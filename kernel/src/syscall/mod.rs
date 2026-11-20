@@ -134,7 +134,6 @@ pub use handlers::permission_metadata_at;
 pub use handlers::permission_metadata_fd;
 pub use handlers::poll;
 pub use handlers::read;
-pub use handlers::read_console;
 pub use handlers::read_dir;
 pub use handlers::read_dir_fd;
 pub use handlers::reclaim_pages;

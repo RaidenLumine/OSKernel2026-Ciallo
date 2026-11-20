@@ -33,7 +33,10 @@ use abi::Result;
 use core::fmt::Write;
 use core::ptr::read_volatile;
 use core::ptr::write_volatile;
+use core::sync::atomic::AtomicU64;
 use xhci::*;
+
+use crate::scheduler::task::WaitKey;
 
 /// The DMA buffer a USB transfer rides through: page-aligned frames, zeroed,
 /// freed when dropped.
@@ -147,12 +150,29 @@ macro_rules! usb_log {
 /// A ring of bytes, no allocation, behind a lock -- the same shape the pipe
 /// and the mouse core use, because the question is the same: a producer the
 /// device runs and a consumer a program runs, meeting in a fixed-size ring.
+///
+/// ## Why it has a `WaitKey`
+///
+/// `ReadConsole` parks when the ring is empty, because a program that loops on
+/// an immediately-answered call is a program spinning a core.  A park needs a
+/// name to be filed under, and the name belongs to **the queue** rather than to
+/// a caller: every program that reads the console is waiting for the same
+/// bytes, so a key per caller would make one keypress wake one of them at
+/// random.  The queue is one object and the key is its.
 pub struct KeyboardQueue {
     bytes: [u8; KEYBOARD_QUEUE_BYTES],
     read_at: usize,
     write_at: usize,
     filled: usize,
 }
+
+/// The key a `ReadConsole` parked on an empty console queue is filed under.
+///
+/// Issued lazily and stored, because [`WaitKey::issue`] is not `const` and the
+/// queue is built in a `const` initialiser.  One key for the console and not
+/// one per caller: every program reading the console waits for the same bytes,
+/// so a key per caller would make one keypress wake one of them at random.
+static CONSOLE_KEY: AtomicU64 = AtomicU64::new(0);
 
 /// How many scancodes the queue holds.
 ///
@@ -169,16 +189,51 @@ static KEYBOARD_QUEUE: spin::Mutex<KeyboardQueue> = spin::Mutex::new(KeyboardQue
 });
 
 impl KeyboardQueue {
-    /// Put one scancode in, or drop it when the queue is full.
-    pub fn inject(scancode: u8) {
-        let mut queue = KEYBOARD_QUEUE.lock();
-        if queue.filled == KEYBOARD_QUEUE_BYTES {
-            return;
+    /// The key a `ReadConsole` parked on an empty queue is filed under.
+    ///
+    /// Issued on first use and never issued twice, so every caller and every
+    /// wake names one object.  A `compare_exchange` rather than a
+    /// load-then-store because two CPUs can reach a first `ReadConsole` at
+    /// once, and two keys for one queue is a wake that lands on somebody else's
+    /// park.
+    pub fn key() -> WaitKey {
+        let existing = CONSOLE_KEY.load(Ordering::Acquire);
+        if existing != 0 {
+            return WaitKey::from_counter(existing);
         }
-        let at = queue.write_at;
-        queue.bytes[at] = scancode;
-        queue.write_at = (at + 1) % KEYBOARD_QUEUE_BYTES;
-        queue.filled += 1;
+        let issued = WaitKey::issue().value();
+        // A zero value would read back as "not issued yet", and
+        // `WaitKey::issue` starts at one, so the constant is only the sentinel
+        // here.
+        match CONSOLE_KEY.compare_exchange(0, issued, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => WaitKey::from_counter(issued),
+            Err(other) => WaitKey::from_counter(other),
+        }
+    }
+
+    /// Put one scancode in, or drop it when the queue is full.
+    ///
+    /// Wakes a parked reader **after** the lock is down, for the reason every
+    /// other wake in this kernel is outside its producer's lock: the woken task
+    /// re-enters `ReadConsole`, which takes this queue's lock to get its byte,
+    /// and a wake inside the guard would have it spin on a lock this frame
+    /// holds.
+    pub fn inject(scancode: u8) {
+        let stored = {
+            let mut queue = KEYBOARD_QUEUE.lock();
+            if queue.filled == KEYBOARD_QUEUE_BYTES {
+                false
+            } else {
+                let at = queue.write_at;
+                queue.bytes[at] = scancode;
+                queue.write_at = (at + 1) % KEYBOARD_QUEUE_BYTES;
+                queue.filled += 1;
+                true
+            }
+        };
+        if stored {
+            crate::scheduler::wake_object(Self::key(), usize::MAX);
+        }
     }
 
     /// Empty the queue, for a test that starts from a known-clean state.
