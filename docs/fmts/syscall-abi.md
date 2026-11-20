@@ -19,8 +19,11 @@ carries the short version; where the two disagree, this document wins.
 
 ## 1. Principles
 
-1. **ABI stability first.** Stable slots are frozen. Correctness and
-   compatibility outrank convenience, naming taste, and consolidation.
+1. **ABI stability first.** A shipped 1.0 freezes its slots, and from then on
+   correctness and compatibility outrank convenience, naming taste, and
+   consolidation.  Before 1.0 nothing is frozen (§3.2), and correctness
+   outranks everything: a call whose shape was wrong is corrected rather than
+   left wrong behind a second call that does what the first should.
 2. **One source of truth.** A syscall number is written down exactly once. The
    kernel enum and the userspace wrapper are both derived from the same
    manifest; they cannot drift because they do not hold independent copies.
@@ -86,22 +89,32 @@ are already shipped on the demo disk.
 
 ### 3.2 Stability classes
 
-`0..=120` is **Stable**, and frozen: semantics, argument order, and record
-layouts do not change, and additive *optional* behaviour is the only permitted
-change.  `121..=SYSCALL_COUNT - 1` is **Experimental**: behaviour, arguments,
-and record layouts may still be adjusted on a **minor** version bump.
+**The freeze begins at 1.0, and nothing is frozen before it.**  Until this tree
+ships a 1.0, every number in the range is **Experimental**: semantics, argument
+order and record layouts may still be adjusted.  From 1.0 onward the whole range
+is **Stable** in the sense below, assigned once, and a change to what an existing
+number means is a major bump.
 
-The **Experimental** line is the one that lets an argument change without a
-major bump: a slot no program outside this tree is built against can be
-redefined, and `SYSCALL_ABI_VERSION_MINOR` is what says it was.  A version in
-the frozen range never moves that way, there the paragraph above applies as
-written, and a redefinition is a major bump.
+The rule is written as a version boundary and not as a number boundary on
+purpose, because a range cannot express it.  `0..=120` was called frozen while
+this tree is pre-1.0 and its own programs are its only clients: the only thing
+that range protected was this build's own kernel against this build's own
+programs, and a rule that protects a tree from itself is a rule that stops the
+tree from fixing a call whose shape was wrong.  `ReadConsole` is the case that
+made this concrete: it answers a count and never waits, which was right when
+there was no keyboard and wrong once one existed, and calling it frozen would
+have left a second call doing what the first should do.
 
-A number at or below 120 is stable by being frozen: assigned once, never
-renumbered, never reused. Above it, a new number is experimental in the plain
-sense that only this build's kernel and this build's programs agree on it;
-there is no stability function to call, and the boundary is the frozen-range
-rule itself, pinned by the tests at the bottom of `abi/src/number.rs`.
+**`3.1` still holds and is not affected by this.**  A number is never
+renumbered, never reused after retirement, and never inserted in the middle of
+the range.  Those protect a program built against a *previous* build of this
+tree, which is a real external client even before 1.0; what this section
+loosens is only whether an existing number's *behaviour* may be corrected.
+
+Nothing outside this tree is built against these numbers yet, which is what
+makes the loosening honest rather than convenient.  The moment a 1.0 ships, the
+paragraph above stops being true and this section becomes the frozen policy it
+describes: the version is the boundary, and there is no second one.
 
 Beyond `PUBLIC_SYSCALL_COUNT` no slot exists at all: the dispatch table is
 sized from the count, so an unassigned number has nothing to be empty.

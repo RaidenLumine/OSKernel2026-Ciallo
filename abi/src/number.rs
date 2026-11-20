@@ -17,15 +17,20 @@
 //!
 //! ## The promise the numbers make
 //!
-//! Numbers up to and including 120 are frozen: assigned once, never reused,
-//! never renumbered.  Above 120 the set may grow, and
+//! Numbers are assigned once, never reused and never renumbered.  That is what
+//! a previously built program depends on, and it holds from the first commit:
 //! [`PUBLIC_SYSCALL_COUNT`] is the count a build serves, which both sides must
 //! agree on before the first call.
 //!
-//! The two tests at the bottom of this file pin the boundary and the numbers a
-//! program is most likely to have hard-coded.  A test is the only form this
-//! promise can take: renumbering reaches another handler and both numbers are
-//! valid.
+//! Whether a number's **behaviour** may be corrected is a different question,
+//! and `docs/fmts/syscall-abi.md` §3.2 answers it: nothing is frozen until a
+//! 1.0 ships, so a call whose shape was wrong is corrected rather than left
+//! wrong behind a second call that does what the first should.
+//!
+//! The two tests at the bottom of this file pin the numbering, which is what
+//! has to hold either way: they fix the numbers a program is most likely to
+//! have hard-coded.  A test is the only form this promise can take, because a
+//! renumbering reaches another handler and both numbers are valid.
 
 #[repr(usize)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -380,20 +385,24 @@ mod tests {
     #[test]
     fn the_public_range_ends_at_the_last_number() {
         assert_eq!(PUBLIC_SYSCALL_COUNT, SyscallNumber::Ipv6Status as u32 + 1);
-        // And the two numbers the IPv6 side added are above the frozen
-        // boundary, which is what makes them experimental rather than a
-        // change to a contract a program was built against.
+        // The last number this build serves, pinned so that appending one is a
+        // deliberate edit here rather than a count that moved on its own.  The
+        // two IPv6 numbers are the tail, and nothing about where they sit makes
+        // them different from any other: before 1.0 no number is frozen.
         assert_eq!(SyscallNumber::WaitProcessOf as u32, 196);
         assert_eq!(SyscallNumber::Ipv6Status as u32, 197);
     }
 
-    /// The frozen numbering's boundary is where the ABI says it is.
+    /// A number, once assigned, never moves.
     ///
-    /// Numbers at or below 120 are frozen: assigned once, never renumbered.
     /// This pins the ones a program is most likely to have hard-coded, because
-    /// a renumbering reaches another handler and both numbers are valid.
+    /// a renumbering reaches another handler and both numbers are valid.  It
+    /// asserts the **numbering** and not the behaviour:
+    /// `docs/fmts/syscall-abi.md` §3.2 says what a number may still have
+    /// corrected before 1.0, and what it may not, which is ever being
+    /// renumbered.
     #[test]
-    fn the_frozen_numbers_have_not_moved() {
+    fn an_assigned_number_never_moves() {
         assert_eq!(SyscallNumber::Yield as usize, 0);
         assert_eq!(SyscallNumber::WriteDebug as usize, 1);
         assert_eq!(SyscallNumber::Open as usize, 2);

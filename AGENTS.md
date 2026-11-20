@@ -154,10 +154,12 @@ machine.
 `unsafe` block it belongs to; keep a change's code, its gates and its documents
 in one commit.
 
-⚠️ **Ask first**: changing or renumbering the syscall range below 120, it is
-frozen; raising any ratchet baseline; touching the address-space activation path;
+⚠️ **Ask first**: renumbering a syscall, which no version boundary permits;
+raising any ratchet baseline; touching the address-space activation path;
 moving a filesystem in, which happens only after a mount has been verified on a
-machine.
+machine.  Correcting what an existing number **means** is not on this list
+before a 1.0 ships, and `docs/fmts/syscall-abi.md` §3.2 says why.
+
 
 🚫 **Never**: push, or run any other command that publishes to a remote, on
 your own initiative; `git reset --hard`, or `git checkout -- <path>`, over work

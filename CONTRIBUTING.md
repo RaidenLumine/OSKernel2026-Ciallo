@@ -293,8 +293,9 @@ A test that cannot fail is worse than no test, because it is counted.
   attributable.  Never widen a gate or loosen its tolerance to go green.
 - **One change per commit.**  A commit is the change, its gates and its
   documents, and nothing else.
-- **Ask before** changing a frozen syscall number, raising a ratchet, or touching
-  an address-space activation path.
+- **Ask before** renumbering a syscall, raising a ratchet, or touching an
+  address-space activation path.  Correcting what an existing number means is
+  permitted before 1.0 and `docs/fmts/syscall-abi.md` §3.2 is the rule.
 
 ## Where the rest lives
 
