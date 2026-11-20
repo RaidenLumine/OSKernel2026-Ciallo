@@ -474,6 +474,46 @@ pub(crate) fn run(
                     let _ = stdin.flush();
                     std::thread::sleep(std::time::Duration::from_millis(120));
                 }
+                // A redirection, typed the way a person types one: `>` is
+                // `shift-dot` on a US layout, which is the shift handling's own
+                // evidence as well as the redirection's.
+                for key in [
+                    "e",
+                    "c",
+                    "h",
+                    "o",
+                    "spc",
+                    "h",
+                    "i",
+                    "spc",
+                    "shift-dot",
+                    "spc",
+                    "slash",
+                    "t",
+                    "m",
+                    "p",
+                    "slash",
+                    "r",
+                    "e",
+                    "d",
+                    "i",
+                    "r",
+                    "ret",
+                ] {
+                    let _ = writeln!(stdin, "sendkey {key}");
+                    let _ = stdin.flush();
+                    std::thread::sleep(std::time::Duration::from_millis(90));
+                }
+                // And read it back, so the file the redirection wrote is proven
+                // by a different call than the one that wrote it.
+                for key in [
+                    "c", "a", "t", "spc", "slash", "t", "m", "p", "slash", "r", "e", "d", "i", "r",
+                    "ret",
+                ] {
+                    let _ = writeln!(stdin, "sendkey {key}");
+                    let _ = stdin.flush();
+                    std::thread::sleep(std::time::Duration::from_millis(90));
+                }
             }
             // The monitor stays open; QEMU owns the pipe from here.
             std::mem::forget(stdin);

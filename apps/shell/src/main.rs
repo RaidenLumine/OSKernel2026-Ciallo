@@ -29,6 +29,8 @@ use core::panic::PanicInfo;
 #[cfg(target_os = "none")]
 use user_abi::OPEN_READ;
 #[cfg(target_os = "none")]
+use user_abi::OPEN_WRITE_CREATE;
+#[cfg(target_os = "none")]
 use user_abi::SIGUSR1;
 #[cfg(target_os = "none")]
 use user_abi::insist;
@@ -55,9 +57,13 @@ use user_abi::sys_read_dir;
 #[cfg(target_os = "none")]
 use user_abi::sys_send_signal;
 #[cfg(target_os = "none")]
+use user_abi::sys_set_length;
+#[cfg(target_os = "none")]
 use user_abi::sys_set_signal_handler;
 #[cfg(target_os = "none")]
 use user_abi::sys_sigreturn;
+#[cfg(target_os = "none")]
+use user_abi::sys_write;
 #[cfg(target_os = "none")]
 use user_abi::sys_write_debug;
 
@@ -229,6 +235,7 @@ fn run_commands(first: Option<u8>) {
     let mut line = [0u8; LINE_BYTES];
     let mut filled = 0usize;
     let mut pending = first;
+    let mut shifted = false;
 
     loop {
         // Take the pending byte if there is one, otherwise park for the next.
@@ -247,7 +254,23 @@ fn run_commands(first: Option<u8>) {
             }
         };
 
-        let character = scancode_to_ascii(byte);
+        // Shift is a key like any other here and its own state, which is what
+        // makes the shifted characters reachable: the table below answers the
+        // unshifted character for a key, and this one bit decides whether the
+        // answer is that or its shift pair.  `0x2A` and `0x36` are the left and
+        // right shift make codes and their break codes clear it, so a key that
+        // goes down and never comes up (a machine losing a report) cannot leave
+        // the shell stuck in shift.
+        if byte == 0x2A || byte == 0x36 {
+            shifted = true;
+            continue;
+        }
+        if byte == 0xAA || byte == 0xB6 {
+            shifted = false;
+            continue;
+        }
+        let plain = scancode_to_ascii(byte);
+        let character = if shifted { shift_of(plain) } else { plain };
         match character {
             // Enter runs the line, which is the whole of the editing model this
             // shell has: no history, no arrows, no cursor movement.
@@ -287,6 +310,25 @@ fn run_line(line: &[u8]) {
     if line.is_empty() {
         return;
     }
+    // The redirection first, because it changes where everything after it goes
+    // and because a `>` inside an argument would otherwise be taken as one.
+    // A single `>` and one path: appending (`>>`) and input redirection (`<`)
+    // are not in this shell, and a line that used them is refused rather than
+    // guessed at.
+    let (line, redirect) = split_redirect(line);
+    let opened = match redirect {
+        Some((path, append)) => match open_for_write(path, append) {
+            Some(descriptor) => descriptor,
+            None => {
+                arch_write(b"shell: cannot write ");
+                arch_write(path);
+                arch_write(b"\n");
+                return;
+            }
+        },
+        None => SINK_CONSOLE,
+    };
+
     let mut at = 0usize;
     while at < line.len() && line[at] != b' ' {
         at += 1;
@@ -297,6 +339,8 @@ fn run_line(line: &[u8]) {
         argument_at += 1;
     }
     let argument = &line[argument_at..];
+
+    SINK.store(opened, core::sync::atomic::Ordering::Release);
 
     if command == b"help" {
         arch_write(HELP_TEXT);
@@ -323,6 +367,70 @@ fn run_line(line: &[u8]) {
         arch_write(command);
         arch_write(b"\n");
     }
+
+    // The console is where the next line's output goes, and a descriptor the
+    // redirection opened is closed here: a shell that left it open would leak
+    // one per line, and this program never exits until it is asked to.
+    SINK.store(SINK_CONSOLE, core::sync::atomic::Ordering::Release);
+    if opened != SINK_CONSOLE {
+        insist(sys_close(opened));
+    }
+}
+
+/// Split a command line at its `>` redirection, answering the line without it.
+///
+/// The answer is `(command line, Some((path, append)))` when the line named
+/// one, and the path is the last word: `cat a > b` writes `a`'s bytes to `b`.
+/// A `>` with nothing after it, or a second one, is refused by treating the
+/// whole line as having no redirection, so the command sees a `>` it does not
+/// understand rather than the shell quietly writing to a path nobody named.
+#[cfg(target_os = "none")]
+fn split_redirect(line: &[u8]) -> (&[u8], Option<(&[u8], bool)>) {
+    let mut at = 0usize;
+    while at < line.len() {
+        if line[at] == b'>' {
+            let append = at + 1 < line.len() && line[at + 1] == b'>';
+            let path_at = if append { at + 2 } else { at + 1 };
+            let mut start = path_at;
+            while start < line.len() && line[start] == b' ' {
+                start += 1;
+            }
+            let path = &line[start..];
+            if path.is_empty() || path.contains(&b'>') {
+                return (line, None);
+            }
+            let mut end = at;
+            while end > 0 && line[end - 1] == b' ' {
+                end -= 1;
+            }
+            return (&line[..end], Some((path, append)));
+        }
+        at += 1;
+    }
+    (line, None)
+}
+
+/// Open a path for a redirection, answering the descriptor.
+///
+/// `>` truncates and `>>` does not, which is the one difference between them:
+/// the create flag is the same, and a truncation is `SetLength(0)` on the
+/// descriptor it just opened.
+#[cfg(target_os = "none")]
+fn open_for_write(path: &[u8], append: bool) -> Option<usize> {
+    let mut name = [0u8; PATH_BYTES];
+    if path.len() >= name.len() {
+        return None;
+    }
+    name[..path.len()].copy_from_slice(path);
+    name[path.len()] = 0;
+    let descriptor = sys_open(name.as_ptr() as usize, OPEN_WRITE_CREATE);
+    if user_abi::is_error(descriptor) {
+        return None;
+    }
+    if !append {
+        let _ = sys_set_length(descriptor, 0);
+    }
+    Some(descriptor)
 }
 
 /// List the entries of a directory, or of the current one when none is named.
@@ -446,15 +554,103 @@ fn scancode_to_ascii(scancode: u8) -> u8 {
         0x2C => b'z',
         0x39 => b' ',
         0x1C => b'\n',
+        // The punctuation a path and a redirection need, in PS/2 Set 1's make
+        // codes.  Without these a path could not be typed at all, which is what
+        // made the first version's `ls /tmp` a line the shell could not
+        // receive.
+        0x0B => b'0',
+        0x02 => b'1',
+        0x03 => b'2',
+        0x04 => b'3',
+        0x05 => b'4',
+        0x06 => b'5',
+        0x07 => b'6',
+        0x08 => b'7',
+        0x09 => b'8',
+        0x0A => b'9',
+        0x0C => b'-',
+        0x0D => b'=',
+        0x1A => b'[',
+        0x1B => b']',
+        0x2B => b'\\',
+        0x27 => b';',
+        0x28 => b'\'',
+        0x29 => b'`',
+        0x33 => b',',
+        0x34 => b'.',
+        0x35 => b'/',
         _ => 0,
+    }
+}
+
+/// The shifted character for one the unshifted table answers.
+///
+/// Only the pairs a US layout has, and only where the pair is a character the
+/// shell uses: a redirection needs `>`, and a path needs none of the shifted
+/// punctuation.  A key whose shift is not here answers itself, so a program
+/// that held shift by accident types what it meant rather than nothing.
+#[cfg(target_os = "none")]
+fn shift_of(plain: u8) -> u8 {
+    match plain {
+        b'1' => b'!',
+        b'2' => b'@',
+        b'3' => b'#',
+        b'4' => b'$',
+        b'5' => b'%',
+        b'6' => b'^',
+        b'7' => b'&',
+        b'8' => b'*',
+        b'9' => b'(',
+        b'0' => b')',
+        b'-' => b'_',
+        b'=' => b'+',
+        b'[' => b'{',
+        b']' => b'}',
+        b'\\' => b'|',
+        b';' => b':',
+        b'\'' => b'"',
+        b',' => b'<',
+        b'.' => b'>',
+        b'/' => b'?',
+        b'`' => b'~',
+        other => other.to_ascii_uppercase(),
     }
 }
 
 /// A program's line to the kernel's own log, through `WriteDebug`.
 #[cfg(target_os = "none")]
 fn arch_write(bytes: &[u8]) {
-    let _ = sys_write_debug(bytes);
+    write_to(SINK.load(core::sync::atomic::Ordering::Acquire), bytes);
 }
+
+/// Write to one target: the kernel's log, or a descriptor `>` opened.
+///
+/// A redirection is a descriptor and nothing more, which is what makes it the
+/// same bytes on the same call: a shell that had a second printing routine for
+/// files would be a second thing to keep in step with the first, and the
+/// interesting question a redirection asks (`does `Write` reach a file anyone
+/// can read back`) would be answered by the wrong code.
+#[cfg(target_os = "none")]
+fn write_to(target: usize, bytes: &[u8]) {
+    if target == SINK_CONSOLE {
+        let _ = sys_write_debug(bytes);
+    } else {
+        let _ = sys_write(target, bytes);
+    }
+}
+
+/// Where output goes: the console, or a descriptor a redirection opened.
+///
+/// A `static` because the run loop is one program's and a target that travelled
+/// through every call would be the same value passed a dozen times.  `0` is the
+/// console and every descriptor the kernel hands out is at least 3, so the two
+/// cannot be confused.
+#[cfg(target_os = "none")]
+static SINK: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// The console's number in [`SINK`].
+#[cfg(target_os = "none")]
+const SINK_CONSOLE: usize = 0;
 
 /// One byte as two lowercase hex digits, into the log.
 #[cfg(target_os = "none")]

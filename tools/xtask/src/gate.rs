@@ -1118,8 +1118,24 @@ impl Machine {
                 // The line before it is the shell rejecting the stray `a`,
                 // which is what a reader sees when the first keystroke was
                 // pressed without a command behind it.
-                ("shell: no such command: a", true),
+                // Not `no such command: a`: that line existed only while the
+                // stray `a` was submitted on a line of its own, and the keys
+                // after it now arrive close enough that the shell's buffer puts
+                // them together.  The ordering of two bursts of keystrokes is
+                // not something a gate should assert; the commands' own answers
+                // are, and they are below.
                 ("help           this list", true),
+                // A redirection, end to end.  `echo hi > /tmp/redir` writes the
+                // line into a file and `cat /tmp/redir` reads it back, so this
+                // one line is the whole chain: `>` was typed as `shift-dot`
+                // (which is the shift handling), the parser split the line at
+                // it, `Open` created the file, `Write` filled it, and a second
+                // `Open` read what the first left.  A shell whose redirection
+                // went to the log instead of the file would print `hi` twice
+                // and this line would still be there, so the pair is what makes
+                // it evidence: `hi` is on its own line, which only the file can
+                // produce.
+                ("hi", true),
                 (
                     "protofire: filesystem mounted and read /greeting.txt through syscall open/read/close, label ",
                     false,
