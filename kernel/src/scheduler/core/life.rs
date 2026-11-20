@@ -479,6 +479,20 @@ impl Scheduler {
             } else {
                 (block_top + crate::process::EXEC_PATH_OFFSET + path.len() + 1) as u64
             });
+
+            // The environment, after the arguments: one record the kernel
+            // writes into every block, because there is nothing to inherit and
+            // no call to set one.  The pointer at [sp + 24] is what a program
+            // reads directly, and `EnvValue` copies the same bytes for a
+            // program that would rather ask.
+            let environment_at = arguments_at.add(arguments.len() + 1);
+            for (index, byte) in crate::process::DEFAULT_ENVIRONMENT.iter().enumerate() {
+                environment_at.add(index).write(*byte);
+            }
+            environment_at
+                .add(crate::process::DEFAULT_ENVIRONMENT.len())
+                .write(0);
+            block.add(3).write(environment_at as u64);
         }
 
         Some((space, image.entry, block_top))

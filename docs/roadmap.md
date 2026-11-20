@@ -50,7 +50,7 @@ has no meaning for them: `KernelLog`, `Ptrace`, `Seccomp`, `IoUringSetup`,
 `InstallPackage`.  The list is written here rather than derived, because a
 script that guessed which branches refuse was measured doing it wrong: a first
 attempt reported `GetPid`, `Sleep` and `AcceptTcp` as refusals, all three of
-which serve.  **166 numbers serve and 30 refuse**, and the two lists are the
+which serve.  **167 numbers serve and 29 refuse**, and the two lists are the
 claim.
 
 A refusal is a decision and is tested: each one's exercise asserts that the call
@@ -188,7 +188,7 @@ whose "reachable" column used to say no, which is why this table is now short.
 
 ### The syscall census, by family
 
-Of 196 numbers, **166 serve**.  Each of the other 30 has a branch that answers
+Of 196 numbers, **167 serve**.  Each of the other 29 has a branch that answers
 `NotImplemented`, and they are refused for a reason rather than left unserved:
 no architecture here sets a CPU's frequency, none reads a temperature, this
 tree has no service manager, no package manager, no shared submission ring, no
@@ -740,7 +740,7 @@ The measurements, taken from `16b5ef8` (the previous kernel's last commit):
 | `network` | 39,240 | **done**, the stack is one tenth of it: IPv4, IPv6, ICMP, ICMPv6, NDP, UDP, TCP, DHCP, DNS, SLAAC and the six protocols below it, with all 43 calls a program reaches |
 | `drivers` | 18,828 | **partial**, virtio-blk, virtio-net, the display, the NVMe controller and the AHCI controller; Level 7 states the order, and its first three items have landed |
 | `user` | 19,145 | **partial**, three programs; the old shell's body and command set are not here |
-| `syscall` | 15,647 | **partial**, 166 of 196 numbers serve |
+| `syscall` | 15,647 | **partial**, 167 of 196 numbers serve |
 | `abi` | 4,725 | **done**, the numbering, the records, the boot information |
 | `util` | 574 | folded into the crates that use it |
 
@@ -762,8 +762,8 @@ number's presence as a capability is the mistake this tree's `Handler::Unimpleme
 exists to avoid.
 
 This tree declares **196**, the same 194 plus `WaitProcessOf` (196) and
-`Ipv6Status` (197), with the same two retirements, and **166 of them serve**.
-The other 30 are refused by name, each for a mechanism this tree does not have,
+`Ipv6Status` (197), with the same two retirements, and **167 of them serve**.
+The other 29 are refused by name, each for a mechanism this tree does not have,
 and the levels below say why.
 
 That single number is the clearest statement of what is left.  The old tree's
@@ -1719,11 +1719,21 @@ HID report processor injected a key's make code on **every** report that
 carried it, so a key held across two polls was one keystroke read as two, and
 a walk asked for two lines named four.  It injects on the press transition now.
 
-What is left is smaller than it was and still real: the **environment** an
-`env` command would read (`EnvCount` and `EnvValue` are still refused, and the
-exec block has no room for one).  `service_manager` still grows a body here,
-because supervising is the other half of what a program with the process calls
-can do.
+**The environment** landed after that, and the shape it took is the one this
+kernel can state without lying: one record, `PATH=/bin`, written into every
+exec block, because there is nothing to inherit -- the boot's first program has
+no parent that typed one -- and no call to set one.  `EnvCount` answers the
+record count and `EnvValue` copies a record, and both are answers about bytes
+the kernel really wrote; `init` reads the pair back and the shell's `env`
+prints it.  A spawner-passed environment would be a third word on the spawn
+calls, which is an ABI decision for 1.0.  The exec block grew to 512 bytes for
+the same reason the record is one: a worst-case legal spawn -- a 128-byte path,
+a 128-byte argument string, their terminators and the record -- needs 300 bytes
+from the block's header, and the 256 the first version reserved a worst-case
+spawn would have written past.
+
+What is left: `service_manager` still grows a body here, because supervising is
+the other half of what a program with the process calls can do.
 
 ### Level 10, the device model, and what "everything is a service" would mean
 

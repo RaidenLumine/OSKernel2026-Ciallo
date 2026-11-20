@@ -673,6 +673,10 @@ pub(crate) fn run(
                 type_keys(&mut stdin, &["ctrl-u"]);
                 type_keys(&mut stdin, &["e", "c", "h", "o", "spc", "k", "e", "p", "t"]);
                 type_keys(&mut stdin, &["ret"]);
+                // The environment, read by the program that was given it:
+                // `env` walks the records the kernel wrote into the shell's
+                // own exec block and prints one to a line.
+                type_keys(&mut stdin, &["e", "n", "v", "ret"]);
             }
             // The monitor stays open; QEMU owns the pipe from here.
             std::mem::forget(stdin);

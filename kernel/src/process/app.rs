@@ -6,23 +6,22 @@
 //! ## What this family serves
 //!
 //! `ImagePath` answers the path this process was started from, which the
-//! `exec` block carries.  `ArgCount` and `EnvCount` answer **zero**, and that
-//! is the truth rather than a stub: this kernel hands a program a path and
-//! nothing else, so a program has no arguments and no environment.  A
-//! non-zero answer would be a count of records nothing could produce.
-//! `CurrentDir` and `SetCurrentDir` read and write the task's directory, and
-//! `AT_FDCWD` resolves against it.  `Yield` gives the CPU up.
+//! `exec` block carries.  `ArgCount` answers one for a program started with a
+//! string and zero for one started without, and `EnvCount` answers the records
+//! the kernel wrote into the same block: those are facts about what the caller
+//! handed over, and not stubs.  `CurrentDir` and `SetCurrentDir` read and write
+//! the task's directory, and `AT_FDCWD` resolves against it.  `Yield` gives the
+//! CPU up.
 //!
 //! ## What is refused, and why
 //!
-//! `AppId`, `AppVersion`, `ManifestPath`, `ArgValue`, `EnvValue`,
-//! `CompactMemory`, `Mlock`, `Munlock` and `Madvise` are refused by name.
-//! The first three are facts about a package system this kernel does not
-//! have; the two value calls need records the counts above say are zero;
-//! `CompactMemory` needs a compactor; and the three memory calls need a
-//! pager, which a machine with no swap has nothing for.  Each refusal is the
-//! answer for "this build has no meaning for that number", which is what a
-//! caller can act on, rather than a success it cannot.
+//! `AppId`, `AppVersion`, `ManifestPath`, `CompactMemory`, `Mlock`, `Munlock`
+//! and `Madvise` are refused by name.  The first three are facts about a
+//! package system this kernel does not have; `CompactMemory` needs a
+//! compactor; and the three memory calls need a pager, which a machine with no
+//! swap has nothing for.  Each refusal is the answer for "this build has no
+//! meaning for that number", which is what a caller can act on, rather than a
+//! success it cannot.
 
 use abi::Error;
 use syscall::SyscallNumber;
@@ -57,7 +56,19 @@ pub(crate) fn serve_app(
         return Some(CallOutcome::Return(count));
     }
     if number == SyscallNumber::EnvCount as usize {
-        return Some(CallOutcome::Return(0));
+        // The records the kernel wrote into the exec block, counted: one
+        // record per NUL-terminated string in [`DEFAULT_ENVIRONMENT`].  A
+        // count of the bytes this kernel really wrote, which is why it is a
+        // fact and not a stub.
+        let environment = crate::process::DEFAULT_ENVIRONMENT;
+        let count = environment
+            .split(|byte| *byte == 0)
+            .filter(|record| !record.is_empty())
+            .count();
+        return Some(CallOutcome::Return(count));
+    }
+    if number == SyscallNumber::EnvValue as usize {
+        return Some(environment_value(call));
     }
     if number == SyscallNumber::CurrentDir as usize {
         return Some(current_dir(call));
@@ -71,8 +82,7 @@ pub(crate) fn serve_app(
     if number == SyscallNumber::ArgValue as usize {
         return Some(argument_value(call));
     }
-    if number == SyscallNumber::EnvValue as usize
-        || number == SyscallNumber::AppId as usize
+    if number == SyscallNumber::AppId as usize
         || number == SyscallNumber::AppVersion as usize
         || number == SyscallNumber::ManifestPath as usize
         || number == SyscallNumber::CompactMemory as usize
@@ -82,10 +92,10 @@ pub(crate) fn serve_app(
         || number == SyscallNumber::RestartSyscall as usize
     {
         // Each needs something this build does not have: a package identity, a
-        // record the zero counts say does not exist, a compactor, a pager, or
-        // a saved call to restart.  `RestartSyscall` is here because nothing
-        // in this kernel sets up the state it would resume, so a success would
-        // be a call answering about a restart that never happened.
+        // compactor, a pager, or a saved call to restart.  `RestartSyscall` is
+        // here because nothing in this kernel sets up the state it would
+        // resume, so a success would be a call answering about a restart that
+        // never happened.
         let _ = call;
         return Some(CallOutcome::Return(abi::syscall::encode_error(
             Error::NotImplemented,
@@ -171,6 +181,46 @@ fn argument_value(call: arch::CallFrame) -> CallOutcome {
     }
     arch::serial::write_str("protofire: answered the arguments\n");
     CallOutcome::Return(arguments.len())
+}
+
+/// Serve `EnvValue(index, buffer, length)`: the environment record at `index`.
+///
+/// The records are the bytes this kernel wrote into the caller's exec block,
+/// each NUL-terminated, and the index walks them in the order they were
+/// written.  An index past the end answers zero bytes rather than an error,
+/// the same reading `ArgValue` gives its own index, because a caller walking
+/// the records until one comes back empty would otherwise be told its loop is
+/// wrong.
+fn environment_value(call: arch::CallFrame) -> CallOutcome {
+    let index = call.arguments[0];
+    let buffer = call.arguments[1];
+    let length = call.arguments[2];
+    let environment = crate::process::DEFAULT_ENVIRONMENT;
+    let wanted = match environment
+        .split(|byte| *byte == 0)
+        .filter(|record| !record.is_empty())
+        .nth(index)
+    {
+        Some(record) => record,
+        None => return CallOutcome::Return(0),
+    };
+    if length > IMAGE_PATH_MAX {
+        return CallOutcome::Return(abi::syscall::encode_error(Error::InvalidArgument));
+    }
+    if length < wanted.len() + 1 {
+        return CallOutcome::Return(abi::syscall::encode_error(Error::InvalidArgument));
+    }
+    if !crate::address_space::user_range(buffer, length, true) {
+        return CallOutcome::Return(abi::syscall::encode_error(Error::InvalidArgument));
+    }
+    // SAFETY: the range was admitted writable above, and the record plus its
+    // terminator fit inside `length` by the check just above.
+    unsafe {
+        core::ptr::copy_nonoverlapping(wanted.as_ptr(), buffer as *mut u8, wanted.len());
+        core::ptr::write_volatile((buffer + wanted.len()) as *mut u8, 0);
+    }
+    arch::serial::write_str("protofire: answered the environment\n");
+    CallOutcome::Return(wanted.len())
 }
 
 /// Serve `CurrentDir(buffer, length)`: the caller's directory.

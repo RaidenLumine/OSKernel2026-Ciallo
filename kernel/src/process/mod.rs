@@ -84,13 +84,16 @@ pub const fn program_stack_page(number: u16) -> usize {
 /// | `[sp + 0]` | a user pointer to the NUL-terminated path |
 /// | `[sp + 8]` | how many arguments the program was given |
 /// | `[sp + 16]` | a user pointer to the first argument's bytes |
-/// | `[sp + 24]` | the arguments' bytes, each NUL-terminated, in order |
+/// | `[sp + 24]` | a user pointer to the environment's records |
 ///
-/// The path sits at [`EXEC_PATH_OFFSET`] and the arguments after it, so a
-/// program that only wants the path reads the word it always did.  A program
-/// with no arguments gets a zero count and an argument pointer that names the
-/// empty string, which is why `ArgCount` answering zero is a fact rather than
-/// a refusal.
+/// The path sits at [`EXEC_PATH_OFFSET`] and the arguments after it, and the
+/// environment's records after those, so a program that only wants the path
+/// reads the word it always did.  A program with no arguments gets a zero count
+/// and an argument pointer that names the empty string, which is why `ArgCount`
+/// answering zero is a fact rather than a refusal.  The environment is the one
+/// record [`DEFAULT_ENVIRONMENT`] names, because this kernel has no caller to
+/// pass one and no call to set one; a spawner-passed environment is a third
+/// word on the spawn calls, which is an ABI decision for 1.0.
 ///
 /// The 96 is deliberate: a program's own push writes below its hand-over
 /// pointer, 16 bytes down on aarch64 and riscv64, 8 on x86_64, and the
@@ -98,18 +101,35 @@ pub const fn program_stack_page(number: u16) -> usize {
 /// zone.  The aarch64 parent's push overwrote the path's `t` and NUL with
 /// the pointer's own bytes, the copy read a truncated string, and the exec
 /// failed with a path nobody could have guessed.  The block now ends 32
-/// bytes below the hand-over pointer, past every machine's push write.
-pub const EXEC_BLOCK_BYTES: usize = 256;
+/// bytes below the hand-over pointer, past every machine's push write.  The
+/// size is 512 and not 256 because of what a legal spawn may put in it: a
+/// path of 128 bytes and an argument string of 128, each with their
+/// terminators, plus the environment's record, is 300 bytes from the block's
+/// 32-byte header -- more than the 256 the first version reserved, which a
+/// worst-case spawn would have written past the block's top and into the
+/// hand-over push the size exists to protect.
+pub const EXEC_BLOCK_BYTES: usize = 512;
 
 /// Where in the `exec` block the path's bytes begin.
 ///
 /// Past the four words the block starts with: the path pointer, the argument
-/// count, the argument pointer and one word of alignment.  The first version
+/// count, the argument pointer and the environment pointer.  The first version
 /// left this at 16, which is where the argument pointer now sits, and writing
 /// one over the other destroyed the path: measured, a program that read `[sp]`
 /// got a pointer to a string whose first byte was part of a word that had been
 /// overwritten.
 pub const EXEC_PATH_OFFSET: usize = 32;
+
+/// The environment every program is started with, as NUL-terminated records.
+///
+/// One record, and it is the one fact about this system the kernel can state
+/// without asking anything: the directory the image's own programs live in, so
+/// a program that wants to run another has a place to look.  A kernel-written
+/// environment and not an inherited one, because there is nothing to inherit
+/// -- the boot's first program has no parent that typed one -- and no call to
+/// set one; `EnvCount` answers the record count and `EnvValue` copies a
+/// record, and both are answers about bytes this kernel really wrote.
+pub const DEFAULT_ENVIRONMENT: &[u8] = b"PATH=/bin";
 
 /// What the kernel does with a program's supervisor call.
 ///

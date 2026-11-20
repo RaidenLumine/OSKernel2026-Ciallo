@@ -2932,7 +2932,7 @@ than the list.
 |---|---|---|
 | the memory layer | **done**, `Mmap`, `Munmap`, `Brk`, `ReclaimPages` served | the `program memory call` lines below |
 | a process a program can start | **done**, `SpawnProcess` plus the six signal calls | `process 1 spawned /bin/shell as pid 5` |
-| a way to reach the table from ring 3 | **done**, 196 numbers have a branch, 166 serve, the registry holding 100 of them | `syscall table installed, 100 number(s) served` |
+| a way to reach the table from ring 3 | **done**, 196 numbers have a branch, 167 serve, the registry holding 100 of them | `syscall table installed, 100 number(s) served` |
 | **a handle that can be given away** | **not started** | `Descriptor` has eighteen variants, and not one of them is something a program may hand to another process |
 
 The last one is the one that matters now, and the fourth line of the old list
@@ -3162,8 +3162,8 @@ side's build rather than drifting until a host test notices.
 
 Verified by the lines above on every machine, by the gate's required lines
 for the spawn, the two waits and the suspend, and by `protofire: syscall
-table installed, 100 number(s) served` with **166 of the 196** reachable from
-ring 3 and 30 refused by name.
+table installed, 100 number(s) served` with **167 of the 196** reachable from
+ring 3 and 29 refused by name.
 
 **A shell that runs commands, and the console read behind it.**  `/bin/shell`
 buffers the bytes the keyboard sends, submits a line on `ret`, and serves six
@@ -3220,6 +3220,24 @@ answered as one long argument.  The arrows' first boot caught a second kernel
 defect: the HID report processor injected a make code on every report that
 carried its key, so a key held across two polls typed twice, and the walk asked
 for two lines named four.  It injects on the press transition now.
+
+**The environment is one record the kernel writes.**  `PATH=/bin` sits in
+every exec block after the arguments, the pointer at `[sp + 24]`, because
+there is nothing to inherit -- the boot's first program has no parent that
+typed one -- and no call to set one.  `EnvCount` answers the record count and
+`EnvValue` copies a record, both about bytes the kernel really wrote; `init`
+reads the pair back and the shell's `env` prints it.  A spawner-passed
+environment would be a third word on the spawn calls, an ABI decision for 1.0.
+
+```
+PATH=/bin
+```
+
+The exec block grew to 512 bytes for it: a worst-case legal spawn needs 300
+bytes from the block's header, and the 256 the first version reserved a
+worst-case spawn would have written past the block's top and into the
+hand-over push the size exists to protect.  `EnvValue` serving moves the
+census: **167 of the 196** numbers serve and 29 are refused by name.
 
 Its syntax lives in `apps/shell/src/line.rs`, beside the layout table and for the
 same reason: what turns typed bytes into words is a program's decision, and a
@@ -3344,7 +3362,7 @@ Two defects the first ring-3 boot of this found:
 
 Verified by the six lines above on every machine, by the gate's required lines
 for all four calls, and by `protofire: syscall table installed, 81 number(s)
-served` with **166 of the 196** served and 30 refused by name.
+served` with **167 of the 196** served and 29 refused by name.
 
 **The second CPU.**  A task is not pinned, so one that is preempted or woken
 is placed again, and the boot counts and names the placement.  Placement

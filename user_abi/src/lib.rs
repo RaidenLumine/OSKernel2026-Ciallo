@@ -307,6 +307,8 @@ pub const SYS_ARG_COUNT: usize = SyscallNumber::ArgCount as usize;
 pub const SYS_ARG_VALUE: usize = SyscallNumber::ArgValue as usize;
 /// `EnvCount`, the program's environment count.
 pub const SYS_ENV_COUNT: usize = SyscallNumber::EnvCount as usize;
+/// The environment string a program was started with.
+pub const SYS_ENV_VALUE: usize = SyscallNumber::EnvValue as usize;
 /// `CurrentDir`, where a relative path resolves.
 pub const SYS_CURRENT_DIR: usize = SyscallNumber::CurrentDir as usize;
 /// `SetCurrentDir`, change where a relative path resolves.
@@ -1395,10 +1397,28 @@ pub fn sys_arg_value(buffer: &mut [u8]) -> usize {
     )
 }
 
-/// `env_count()`: how many environment strings this program has.  Zero.
+/// `env_count()`: how many environment strings this program has.
 #[cfg(target_os = "none")]
 pub fn sys_env_count() -> usize {
     syscall6(SYS_ENV_COUNT, 0, 0, 0, 0, 0, 0)
+}
+
+/// `env_value(buffer)`: the first environment string this program has.
+///
+/// One string, the same shape `arg_value` answers: the kernel keeps the
+/// records it wrote, and the index slot travels as zero because the first is
+/// the one a program asks for by name.
+#[cfg(target_os = "none")]
+pub fn sys_env_value(buffer: &mut [u8]) -> usize {
+    syscall6(
+        SYS_ENV_VALUE,
+        0,
+        buffer.as_mut_ptr() as usize,
+        buffer.len(),
+        0,
+        0,
+        0,
+    )
 }
 
 /// `current_dir(buffer)`: the calling process's directory.

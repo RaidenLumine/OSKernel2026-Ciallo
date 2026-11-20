@@ -1189,6 +1189,12 @@ impl Machine {
                 // without the kill would have answered one argument, and
                 // `kept` on a line of its own is the chord's evidence.
                 ("kept", true),
+                // The environment, read back by the program it was written
+                // for.  `env` walks the exec block's records, and `PATH=/bin`
+                // on a line of its own is the kernel's one record answering
+                // by name: a count the kernel did not write could not have
+                // produced it.
+                ("PATH=/bin", true),
                 (
                     "protofire: filesystem mounted and read /greeting.txt through syscall open/read/close, label ",
                     false,

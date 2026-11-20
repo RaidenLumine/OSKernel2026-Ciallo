@@ -51,6 +51,10 @@ use user_abi::sys_close;
 #[cfg(target_os = "none")]
 use user_abi::sys_current_dir;
 #[cfg(target_os = "none")]
+use user_abi::sys_env_count;
+#[cfg(target_os = "none")]
+use user_abi::sys_env_value;
+#[cfg(target_os = "none")]
 use user_abi::sys_exit;
 #[cfg(target_os = "none")]
 use user_abi::sys_get_ppid;
@@ -123,6 +127,7 @@ const CHUNK_BYTES: usize = 128;
 #[cfg(target_os = "none")]
 const HELP_TEXT: &[u8] = b"help           this list\n\
 echo <text>    print the text\n\
+env            the environment, one record to a line\n\
 pwd            the current directory\n\
 ls [path]      list a directory\n\
 cat <path>     print a file\n\
@@ -490,6 +495,21 @@ fn run_command(command: &[u8], argument: &[u8], input: usize) {
     } else if command == b"echo" {
         arch_write(argument);
         arch_write(b"\n");
+    } else if command == b"env" {
+        // The records the kernel wrote into this program's exec block, one to
+        // a line.  A record the call refused to name is a count the answer
+        // cannot back, so the walk stops there rather than printing fewer
+        // records than the count named.
+        let count = insist(sys_env_count());
+        for index in 0..count {
+            let mut record = [0u8; LINE_BYTES];
+            let written = insist(sys_env_value(&mut record));
+            if written == 0 {
+                break;
+            }
+            arch_write(&record[..written.min(record.len())]);
+            arch_write(b"\n");
+        }
     } else if command == b"pwd" {
         // The directory `AT_FDCWD` resolves against, which is the task's own
         // and moves with `SetCurrentDir`.

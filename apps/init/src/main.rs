@@ -2063,8 +2063,20 @@ pub extern "C" fn _start() -> ! {
     // directory moves to `/tmp`, a relative path is created there and found
     // there, and the directory moves back: the relative file is the proof
     // that `AT_FDCWD` uses the task's directory rather than the root.
-    if insist(user_abi::sys_arg_count()) != 0 || insist(user_abi::sys_env_count()) != 0 {
+    if insist(user_abi::sys_arg_count()) != 0 {
         sys_exit(298);
+    }
+    // The environment is the one record the kernel writes into every exec
+    // block, and the read-back is the pair that proves the block carries it:
+    // a count the kernel did not write, or a record that answers something
+    // else, would be an environment no caller passed.
+    if insist(user_abi::sys_env_count()) != 1 {
+        sys_exit(316);
+    }
+    let mut record = [0u8; 64];
+    let written = insist(user_abi::sys_env_value(&mut record));
+    if &record[..written] != b"PATH=/bin" {
+        sys_exit(317);
     }
     let mut path_buffer = [0u8; 64];
     let path_length = insist(user_abi::sys_image_path(&mut path_buffer));
