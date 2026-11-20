@@ -73,7 +73,7 @@ which is what keeps this paragraph from drifting the way it did before.
 The inventory, by what a crate is for.  **No line counts here**: a table of
 sizes maintained by hand is wrong within a month, and this one was.  It listed
 29 crates where the workspace has 40, `user_abi`, the four architecture crates
-and all four placeholders were missing, and it named `init` as "reads a
+and every placeholder crate were missing, and it named `init` as "reads a
 greeting, exits with its first byte" long after that program had grown the whole
 filesystem, memory and signal demo.
 
@@ -134,10 +134,19 @@ machine crates twice, inside `arch/` and on their own.
 | `fs` | the VFS, PyroFS, tmpfs, and the ten Level 6 formats |
 | `virtio_block` | the block driver |
 | `virtio_net` | the network card: two queues, ARP in and out |
+| `net` | the protocol stack: Ethernet, ARP, IPv4 and IPv6, ICMP, UDP, TCP, DNS, TLS, X.509, IPsec, DCCP, the packet filter and multicast forwarding |
 | `kernel/src/service/table.rs` | a name-to-service table, **parked** |
 | `allocator` | the TLSF heap |
-| `net`, `sound`, `e1000` | **empty placeholders**: a protocol stack, audio, and a card this tree does not boot with |
+| `sound` | **an empty placeholder**: audio, reserved until a machine has a device worth driving |
+| `e1000` | **an empty placeholder**: a card this tree does not boot with, so no gate could exercise a driver for it |
 | `virt` | a header and no code: which half of the guest/host question comes first, and why neither is written |
+
+Three crates were called placeholders in this row and only two are.  `net` sat
+beside `sound` and `e1000` long after Level 5 landed it, which is the failure
+this file's own census section warns about: a row describing finished work as
+missing costs the next reader the work of re-deriving that it is finished, and
+the same row had already done that once at a larger scale.  It is described by
+what it does now.
 
 ### The kernel and the image
 
@@ -853,8 +862,22 @@ size.
   console, which every byte already passes through.
   **It brought two numbers with it**: `WriteDebug` (1), a program's bytes into
   the kernel's own log, and `ReadConsole` (4), served as zero rather than
-  `NotImplemented` because this machine has no keyboard driver and "nothing yet"
-  is a word a shell can loop on.
+  `NotImplemented` because at the time this machine had no keyboard driver and
+  "nothing yet" is a word a shell can loop on.
+
+  **That reason is out of date and the call is no longer a stub.**  Level 7's
+  two keyboards landed after this paragraph was written: `kernel/src/usb_hid.rs`
+  drives the xHCI controller's HID reports, `kernel/src/virtio_input.rs` drives
+  the virtio keyboard, and both inject their scancodes into
+  `xhci::KeyboardQueue`, which is the queue `ReadConsole` drains.  The gate
+  proves each path with a key it types itself, `[hid  ] keyboard report:
+  modifiers=` for the USB one and `[vioin] device event: kind=1, code=48,
+  value=1` for the virtio one.  So a program that calls `ReadConsole` gets
+  bytes on the machine whose boot types them; what is still missing is a
+  program that **loops** on it, which is Level 9's shell.  `apps/init` asserts
+  the older behaviour (a read returns zero) and that assertion is Level 9's to
+  revisit, because a boot that typed a key before the check is one the check was
+  written before.
 
   One defect it found in itself, worth keeping: the first version repainted the
   whole screen on every byte, and the boot **stopped inside the network probe**
@@ -1668,10 +1691,13 @@ whose first step is a decision rather than a file.
 
 ### In parallel, the drivers
 
-`e1000` and `sound` are 7-line placeholders.  `virt` is not: it is a 61-line
-header that states the guest/host question and which half comes first, and it
-has no code because nothing has needed one.  None of the three blocks a level
-above; each is an independent piece of work with its own gate line.
+`e1000` and `sound` are placeholders: a doc comment and `#![no_std]`, with no
+device to drive and no gate that could drive one.  `virt` is not: it is a header
+that states the guest/host question and which half comes first, and it has no
+code because nothing has needed one.  None of the three blocks a level above;
+each is an independent piece of work with its own gate line.  No counts are given
+here for the reason this file's inventory section gives: a size maintained by
+hand is wrong within a month.
 
 ---
 

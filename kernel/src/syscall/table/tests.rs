@@ -870,8 +870,10 @@ fn write_debug_with_reserved_arguments_set_is_refused() {
 /// `ReadConsole` answers zero rather than refusing, and zero at length zero.
 ///
 /// The difference is the whole point of serving it: `NotImplemented` says this
-/// ABI has no such call, and zero says there is nothing to read yet.  A machine
-/// with no keyboard driver is the second, and a shell loops on it.
+/// ABI has no such call, and zero says there is nothing to read yet.  A host
+/// has no keyboard queue to drain, which is the second, and a shell loops on
+/// it. The bare-metal evidence that the queue is real is the gate's two typed
+/// keys, not this test.
 #[test]
 fn read_console_answers_nothing_rather_than_refusing() {
     let mut table = SyscallTable::new();

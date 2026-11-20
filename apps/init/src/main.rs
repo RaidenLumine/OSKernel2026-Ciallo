@@ -427,9 +427,14 @@ pub extern "C" fn _start() -> ! {
 
     // The two console calls, and the pair is deliberately checked together:
     // `WriteDebug` puts a line on the screen and the serial port, and
-    // `ReadConsole` answers zero because this machine has no keyboard driver
-    // yet.  A program that expected a byte would park for ever, so what is
-    // asserted is that the call is **served** and honest about it.
+    // `ReadConsole` answers whatever the keyboard queue holds at this moment.
+    //
+    // Zero here is not "this machine has no keyboard": both keyboards landed
+    // with Level 7, and the gate types a key into each.  What this asserts is
+    // narrower and still worth asserting, that the call is **served** and
+    // answers a count rather than parking.  Nothing has typed into this boot by
+    // the time it runs, so zero is the honest answer; the program that loops on
+    // the call until it is non-zero is Level 9's shell.
     let said_line = b"protofire: init says this through write_debug\n";
     let said = insist(sys_write_debug(said_line));
     // The length is the program's own constant, so the assertion is that the
