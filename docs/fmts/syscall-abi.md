@@ -236,10 +236,14 @@ The calls a ring-3 program can make today, and the slots each carries:
 - **`WriteDebug`**, `a0` the buffer; `a1` its length; `a2`-`a5` reserved zero.
   Answers the bytes taken.  The program's own bytes into the kernel's log, for
   the caller that has opened nothing yet and so cannot use `Write`.
-- **`ReadConsole`**, `a0` the buffer; `a1` its length; `a2`-`a5` reserved zero.
-  Answers the bytes read, which is **zero** on this build: there is no keyboard
-  driver yet, and zero says "nothing waiting" where `NotImplemented` would say
-  "no such call".
+- **`ReadConsole`**, `a0` the buffer; `a1` its length; `a2` a timeout in
+  microseconds, where **zero waits for ever**; `a3`-`a5` reserved zero.
+  Answers the bytes read, which is at least one unless the timeout expired.
+  The call **parks** until the console queue has a byte, so a program that wants
+  to poll passes a small timeout and a program that wants to block passes zero:
+  the two shapes a console is read in.  What it writes is the driver's own bytes
+  and the kernel translates nothing, because a keyboard layout is the program's
+  decision and two keyboards here send different numbers for one key.
 - **`Close`**, `a0` the descriptor; `a1`-`a5` reserved zero.
 - **`SetLength`**, `a0` the descriptor; `a1` the new length in bytes;
   `a2`-`a5` reserved zero.  Answers zero.  The descriptor must have been opened

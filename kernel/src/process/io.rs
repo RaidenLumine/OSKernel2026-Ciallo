@@ -344,6 +344,12 @@ pub(crate) fn serve_io(
         // decision belongs.
         let buffer = call.arguments[0];
         let length = call.arguments[1];
+        // The timeout, in microseconds, where zero waits for ever.  Without it
+        // a reader has no way to say "wait a little and then tell me nothing
+        // came", which is a shape every console is read in: a shell waiting for
+        // a line blocks, and one that wants to check a flag between keys polls.
+        // A caller that asks for a byte and gets none has to be able to return.
+        let timeout_us = call.arguments[2];
         if length == 0 {
             return Some(CallOutcome::Return(0));
         }
@@ -352,15 +358,60 @@ pub(crate) fn serve_io(
                 abi::Error::InvalidArgument,
             )));
         }
+        // A machine with no keyboard has no key coming, so the answer is zero
+        // and it is immediate.  This is the difference between "nothing typed"
+        // and "nothing can be typed", and only the machine can draw it: parking
+        // here would wait for an event no device on this machine can raise, and
+        // the caller's deadline would be a guess about a schedule it cannot
+        // see.
+        //
+        // The queue is drained first, because a byte already in it came from a
+        // keyboard that has since gone away, and dropping it would lose a key
+        // the program was told about.
+        if !crate::xhci::KeyboardQueue::present() {
+            let mut read = 0usize;
+            // SAFETY: the range was admitted writable above for `length` bytes,
+            // and `read` never passes it.
+            unsafe {
+                let destination = core::slice::from_raw_parts_mut(buffer as *mut u8, length);
+                while read < length {
+                    match crate::xhci::KeyboardQueue::take() {
+                        Some(byte) => {
+                            destination[read] = byte;
+                            read += 1;
+                        }
+                        None => break,
+                    }
+                }
+            }
+            return Some(CallOutcome::Return(read));
+        }
+        // A deadline in counter ticks, or `None` for "for ever".  The rate is
+        // the counter's and not the timer's, the distinction `devices.rs`
+        // records.
+        let deadline = match timeout_us {
+            0 => None,
+            micros => {
+                // SAFETY: reads the machine's clock rate, which the boot
+                // measured before any program ran and nothing writes
+                // afterwards.
+                let rate = unsafe { arch::clock_frequency() }?;
+                // SAFETY: a counter read with no side effect; the counter has
+                // been running since the machine powered on.
+                let now = unsafe { arch::timer_counter() };
+                Some(now.saturating_add(arch::ticks_for_microseconds(rate, micros as u64)))
+            }
+        };
         let key = crate::xhci::KeyboardQueue::key();
         // The question runs inside the scheduler's lock, so a key cannot arrive
         // between the answer and the park.  The wait is the **rewinding** kind:
         // when the wake fires the task re-enters this call, and the second time
-        // the queue has the byte.  Taking the first byte here and the rest
-        // after is deliberate: one byte is a keystroke, and a caller asking for
-        // more than the queue holds gets what is there rather than a wait for
-        // the rest of a buffer nobody promised to fill.
-        let Some(first) = crate::scheduler::block_on_object(key, None, frame, || {
+        // the queue has the byte, or the deadline has passed and the answer is
+        // zero.  Taking the first byte here and the rest after is deliberate:
+        // one byte is a keystroke, and a caller asking for more than the queue
+        // holds gets what is there rather than a wait for the rest of a buffer
+        // nobody promised to fill.
+        let Some(first) = crate::scheduler::block_on_object(key, deadline, frame, || {
             crate::xhci::KeyboardQueue::take()
         }) else {
             // Parked, and the pipe's shape from here: **switch without

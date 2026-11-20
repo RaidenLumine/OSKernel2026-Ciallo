@@ -1094,6 +1094,15 @@ impl Machine {
                     true,
                 ),
                 ("[vioin] device event: kind=1, code=48, value=1", true),
+                // The key the host typed, read by a **program**.  `ReadConsole`
+                // parks until the console queue has a byte, so this line cannot
+                // print unless a key travelled from the emulated device through
+                // the driver, the queue, a wake and ring 3.  `1e` is PS/2 Set
+                // 1's make code for `a`, the key `sendkey a` types above, and
+                // `character 'a'` is the shell's own table turning it into a
+                // letter: the kernel hands over a byte and the layout lives in
+                // the program, which is why both halves are on one line.
+                ("protofire: shell read console byte 1e, character 'a'", true),
                 (
                     "protofire: filesystem mounted and read /greeting.txt through syscall open/read/close, label ",
                     false,

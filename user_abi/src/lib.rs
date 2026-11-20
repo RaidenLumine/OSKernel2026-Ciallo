@@ -751,17 +751,30 @@ pub fn sys_write_debug(buffer: &[u8]) -> usize {
     )
 }
 
-/// `read_console(buffer)`: how many bytes were written, or zero.
+/// `read_console(buffer)`: wait for a byte, with no deadline.
 ///
-/// Zero means "nothing is waiting", not "no such call": this build has no
-/// keyboard driver, so the answer is always zero and a caller can loop on it.
+/// The call **parks** until the console queue has something, so this is the
+/// shape a shell reads a line with.  What it writes is the driver's bytes and
+/// not characters: the kernel does not translate, because a keyboard layout is
+/// the program's decision.
 #[cfg(target_os = "none")]
 pub fn sys_read_console(buffer: &mut [u8]) -> usize {
+    sys_read_console_within(buffer, 0)
+}
+
+/// `read_console(buffer, timeout)`: wait at most `timeout_us` microseconds.
+///
+/// A `timeout_us` of **zero** waits for ever, which is why there is a separate
+/// name for it rather than making every caller write a constant.  The answer is
+/// the bytes read, and zero means the deadline passed with nothing typed, not
+/// "no such call".
+#[cfg(target_os = "none")]
+pub fn sys_read_console_within(buffer: &mut [u8], timeout_us: usize) -> usize {
     syscall6(
         SYS_READ_CONSOLE,
         buffer.as_mut_ptr() as usize,
         buffer.len(),
-        0,
+        timeout_us,
         0,
         0,
         0,

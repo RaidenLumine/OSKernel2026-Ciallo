@@ -62,6 +62,15 @@ pub fn bring_up() -> bool {
     true
 }
 
+/// Whether this machine has a virtio keyboard.
+///
+/// The console's read asks, because a machine with no keyboard has no key
+/// coming and a read that parked for one would wait for an event nothing can
+/// raise.
+pub fn present() -> bool {
+    DEVICE.lock().is_some()
+}
+
 /// Drain the device's events, and put the keys in the console's queue.
 ///
 /// Called from the tick, beside the USB controller's own drain: a key that

@@ -211,6 +211,28 @@ impl KeyboardQueue {
         }
     }
 
+    /// Whether this machine has a keyboard at all.
+    ///
+    /// The difference between "no keyboard" and "a keyboard nobody has typed
+    /// on" is the difference between a read that must return at once and one
+    /// that may wait, and only the machine can answer it.  `ReadConsole` asks
+    /// before it parks: a caller on a machine with no keyboard gets zero, which
+    /// is what such a machine has to offer, rather than a deadline it would
+    /// have to choose against a schedule it knows nothing about.
+    ///
+    /// Both keyboards count, because either can put a byte in the queue this
+    /// drains: the USB one through its report parser and the virtio one through
+    /// its event queue.
+    pub fn present() -> bool {
+        let usb = {
+            let controller = XHCI_CONTROLLER.lock();
+            controller
+                .as_deref()
+                .is_some_and(|controller| controller.keyboard_ep.is_some())
+        };
+        usb || crate::virtio_input::present()
+    }
+
     /// Put one scancode in, or drop it when the queue is full.
     ///
     /// Wakes a parked reader **after** the lock is down, for the reason every
@@ -218,6 +240,22 @@ impl KeyboardQueue {
     /// re-enters `ReadConsole`, which takes this queue's lock to get its byte,
     /// and a wake inside the guard would have it spin on a lock this frame
     /// holds.
+    ///
+    /// ## This wake is redundant today, and that is measured
+    ///
+    /// Every caller runs inside the timer tick's poll: `xhci::poll` and
+    /// `virtio_input::poll` are the tick handler's, and the tick wakes what it
+    /// finds runnable on its own way out (`wake_expired` and the IPI beside
+    /// it). So removing this call changes nothing on any boot, measured:
+    /// deleting it left a boot reading its key exactly as before.
+    ///
+    /// It stays because `inject` is the queue's public way in and the
+    /// redundancy is a property of *today's* callers, not of the queue.  A
+    /// driver that posted a report from a message handler, or a future caller
+    /// outside a tick, would need this and would have no way to know it was
+    /// missing.  The line that proves a key reaches a program is the gate's
+    /// `shell read console byte 1e`, and it proves the whole path including
+    /// whichever wake did the work rather than this one alone.
     pub fn inject(scancode: u8) {
         let stored = {
             let mut queue = KEYBOARD_QUEUE.lock();
