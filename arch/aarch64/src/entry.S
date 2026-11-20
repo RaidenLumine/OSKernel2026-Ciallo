@@ -130,9 +130,34 @@ _start:
    The architecture gives each entry 128 bytes, thirty-two instructions, so a
    handler can save what it needs before branching.  The sixteen entries differ
    only in *which* exception they are, so each one records its own index in
-   `x16` and branches to the one path that does the work.  `x16` is the
-   platform's intra-procedure register, so an entry may use it before anything
-   is saved.
+   `x16` and branches to the one path that does the work.
+
+   **That register is borrowed, and the interrupted code's value has to leave
+   it first.**  `x16` is an intra-procedure scratch register to a *caller*, and
+   an exception is not a call: the code an exception interrupts is under no
+   obligation to have finished with it, and the compiler here hands `x16` real
+   work.  The first version of this table set the index in `x16` and only saved
+   it at the shared entry, which destroyed whatever the interrupted code had
+   there.  Measured, and it was the longest-running hunt in this tree: `x25519`
+   in `libs/crypto` keeps a pointer in `x16` across the loop `fe25519_mul`
+   compiles into it, a timer tick landing inside that window replaced the
+   pointer with the vector's own number, and the next load read address `5`:
+
+   ```text
+   protofire: unhandled exception 4 on cpu 0 (ec 37, data abort) at 0x401518d0, address 0x5
+   ```
+
+   `5` is this table's entry for Current EL, `SP_ELx`, IRQ, which is exactly a
+   tick taken in ring 0.  The same defect accounts for the `0x5`, `0x15`,
+   `0x1d`, `0x25` and `0x2d` aborts an earlier investigation recorded: they are
+   `5` plus the offsets of a five-element array, so a register holding a vector
+   number was being read as a pointer and indexed.  Masking interrupts around
+   the arithmetic made it vanish, masked it 6 boots of 6, which is what
+   identified the trap as the writer.
+
+   So each entry allocates the frame and saves the real `x16` before borrowing
+   the register, and the shared path no longer subtracts the stack a second
+   time.  The `vector_entry` macro is what keeps sixteen copies of that in step.
 
    The number is the entry's position, which is the architecture's own layout:
    `(group * 4) + kind`, where the group is where the exception came from and
@@ -148,57 +173,45 @@ _start:
 .balign 2048
 .global exception_vectors
 exception_vectors:
+    /* One entry, sixteen times.  The macro is not brevity: sixteen hand-written
+       copies of "allocate, save `x16`, set the index" is sixteen chances to
+       drop a line, and the copy that dropped its save would be an entry that
+       breaks the interrupted code only when the interrupt landed in a window
+       four instructions wide.
+
+       The order is the whole of the fix.  `sub sp` and `str x16` come before
+       `mov x16`, so the register's own value is on the stack before anything
+       else is put in it.  The frame the shared path expects is already
+       allocated when it is reached, which is why `exception_entry` no longer
+       subtracts from `sp` itself. */
+.macro vector_entry index
+    sub sp, sp, #816
+    str x16, [sp, #128]
+    mov x16, #\index
+    b exception_entry
+    .balign 128
+.endm
+
     /* Current EL with SP_EL0: 0..3. */
-    mov x16, #0
-    b exception_entry
-    .balign 128
-    mov x16, #1
-    b exception_entry
-    .balign 128
-    mov x16, #2
-    b exception_entry
-    .balign 128
-    mov x16, #3
-    b exception_entry
-    .balign 128
+    vector_entry 0
+    vector_entry 1
+    vector_entry 2
+    vector_entry 3
     /* Current EL with SP_ELx, which the kernel takes: 4..7. */
-    mov x16, #4
-    b exception_entry
-    .balign 128
-    mov x16, #5
-    b exception_entry
-    .balign 128
-    mov x16, #6
-    b exception_entry
-    .balign 128
-    mov x16, #7
-    b exception_entry
-    .balign 128
+    vector_entry 4
+    vector_entry 5
+    vector_entry 6
+    vector_entry 7
     /* Lower EL, AArch64: 8..11. */
-    mov x16, #8
-    b exception_entry
-    .balign 128
-    mov x16, #9
-    b exception_entry
-    .balign 128
-    mov x16, #10
-    b exception_entry
-    .balign 128
-    mov x16, #11
-    b exception_entry
-    .balign 128
+    vector_entry 8
+    vector_entry 9
+    vector_entry 10
+    vector_entry 11
     /* Lower EL, AArch32: 12..15.  Not supported, and reported as such. */
-    mov x16, #12
-    b exception_entry
-    .balign 128
-    mov x16, #13
-    b exception_entry
-    .balign 128
-    mov x16, #14
-    b exception_entry
-    .balign 128
-    mov x16, #15
-    b exception_entry
+    vector_entry 12
+    vector_entry 13
+    vector_entry 14
+    vector_entry 15
 
 /* The one path every entry reaches.
 
@@ -237,20 +250,22 @@ exception_vectors:
    would hand Rust a frame of the wrong shape, which is why the two are
    documented against each other rather than derived. */
 exception_entry:
-    sub sp, sp, #816
+    /* The frame is already on the stack: `vector_entry` allocated it, and saved
+       the interrupted `x16` into it, before it borrowed that register for the
+       index.  Subtracting here as well would move `sp` past the frame the entry
+       built, which is a frame the restoration could never find. */
     /* Mask interrupts for the whole save, the dispatch, and the restore.
      *
      * Without this, an interrupt can be taken **during the restore**: the
-     * hardware enters the vector with `SP_EL1` already popped back to the
-     * byte after `sub sp, sp, #816`, so the second frame is built inside the
-     * first one's, its own save overwrites the first frame's q registers, and
-     * the first restore then loads from an address the pool had handed out.
-     * The symptom was a data abort at `0x60000000` from
-     * `exception_entry+208` — the first `ldp` of a restore that had been
-     * re-entered — about two boots in a hundred.  A kernel-mode trap is
-     * taken with the `I` bit as the interrupted code left it, and the restore
-     * runs long after the handler has enabled interrupts again, which is why
-     * only kernel-mode code could show it.
+     * hardware enters the vector and `vector_entry` subtracts from `sp`, so a
+     * trap taken inside the restore builds its frame over the first one's, its
+     * own save overwrites the first frame's q registers, and the first restore
+     * then loads from an address the pool had handed out.  The symptom was a
+     * data abort at `0x60000000` from `exception_entry+208` — the first `ldp`
+     * of a restore that had been re-entered — about two boots in a hundred.  A
+     * kernel-mode trap is taken with the `I` bit as the interrupted code left
+     * it, and the restore runs long after the handler has enabled interrupts
+     * again, which is why only kernel-mode code could show it.
      *
      * It is the rule `enter_user_with_context` already argues for the `eret`
      * out of the boot: a trap in the middle of a sequence that several
@@ -258,7 +273,9 @@ exception_entry:
      * sequence.  `eret` restores `DAIF` from `SPSR_EL1`, so the mask needs no
      * matching unmask; the interrupted code resumes with its own bits. */
     msr daifset, #0xf
-    /* The index first, because `x16` is saved with `x17` below. */
+    /* The index, and this is the value `vector_entry` put in `x16` **after** it
+       had stored the interrupted code's own.  The slot at #128 already holds
+       that original and is not touched again here. */
     str x16, [sp, #280]
 
     stp x0, x1, [sp, #0]
@@ -269,7 +286,9 @@ exception_entry:
     stp x10, x11, [sp, #80]
     stp x12, x13, [sp, #96]
     stp x14, x15, [sp, #112]
-    stp x16, x17, [sp, #128]
+    /* Only `x17`: `x16`'s slot was written by the entry, and writing it here
+       would put the index where the interrupted value belongs and lose it. */
+    str x17, [sp, #136]
     stp x18, x19, [sp, #144]
     stp x20, x21, [sp, #160]
     stp x22, x23, [sp, #176]

@@ -2327,13 +2327,47 @@ The aarch64 fault that started this search is gone with it: the chain check
 after the network exercise reports `verified yes` on four consecutive boots, and
 the earlier entries' `0x5` and `0x15` data aborts do not recur.
 
+**The `0x5` family was a second defect, and the allocator repair did not fix
+it.**  Those aborts came back, and the claim that they were one damage seen from
+four places was wrong for this branch of them.  What found it was reading the
+number rather than the story: `0x5` is an exception vector index, not a heap
+address.  The aarch64 vector table sets the entry's index in `x16` before
+branching to the shared path, and the first version of that table saved `x16`
+*after* overwriting it.  An exception is not a call, so the interrupted code is
+under no obligation to have finished with a scratch register, and `x25519` keeps
+a pointer live in `x16` across a loop the compiler generates inside
+`fe25519_mul`.  A timer tick landing in that window replaced the pointer with
+`5`, and the next load read address `5`:
+
+```text
+protofire: unhandled exception 4 on cpu 0 (ec 37, data abort) at 0x401518d0, address 0x5
+```
+
+Three measurements identified it, and each is worth keeping because each ruled
+out a competing answer.  Masking interrupts around the arithmetic made the
+failure vanish, six boots of six, which put the trap on the writing side.  With
+the mask removed, two calls to the same pure function answered differently in
+one boot while `sha256` of the same input stayed stable, so the input was intact
+and the arithmetic was not.  And `0x15`, `0x1d`, `0x25` and `0x2d` are `0x5`
+plus the offsets of a five-element `u64` array, which is a register holding a
+vector number being used as a pointer.
+
+The repair is in `arch/aarch64/src/entry.S`: a `vector_entry` macro allocates
+the frame and stores the interrupted `x16` **before** it loads the index, and the
+shared path no longer subtracts the stack a second time.  Measured after: ten of
+ten aarch64 boots pass the TLS probe with eight cores busy on the host, against
+three of eight before the change.  Putting the missing store back fails seven of
+eight boots under the same load, which is what makes the fix attributable rather
+than coincidental.  riscv64's `trap_entry` had already recorded and repaired this
+same defect for `t0` and `t1`, which is where the shape of the fix came from.
+
 **The trigger moved twice, and the earlier entries' answers were younger
 symptoms.**  The first entry said `libs/crypto`; the second said `ping_gateway`.
-Both were true statements about what failed first, and neither was the cause.
-What made the difference was walking the allocator's invariant instead of the
-call that crashed: the ECDSA index that reached eight, the `0x5` and `0x15` data
-aborts, and the release build's silent stop are one damage seen from four
-places.
+Both were true statements about what failed first, and neither was the cause of
+the allocator's problem.  What made the difference was walking the allocator's
+invariant instead of the call that crashed: the ECDSA index that reached eight
+and the release build's silent stop are one damage seen from two places.  The
+`0x5` aborts were not that damage, and the paragraph above is where they went.
 
 **Widening `prod` changes the symptom, which is what a corrupted stack looks
 like.**  Giving the product's array a sixteen-limb backing store and copying the
@@ -2360,14 +2394,20 @@ belongs to `libs/allocator` and to whoever writes that test, and this entry's
 job is to say that the crash was never in the cipher.
 
 Two things about the search are worth keeping.  The failure moves with the
-binary: it is a bounds panic at `ecdsa.rs:492:28` in one build and a data abort
-at `0x5`, `0x15`, `0x1d`, `0x25` or `0x2d` in another, and that variability is
-the corruption showing through, not five defects.  And `verify_kernel_heap` is
-the instrument that found it: it is what turned "a cipher crashes after the
-network" into "the heap is already broken before the network starts".  It costs
-a walk of every free list, it exists only under `debug_assertions`, and it is
-worth calling from any boot path that has just done something the allocator has
-not been asked to do before.
+binary: it is a bounds panic at `ecdsa.rs:492:28` in one build and a silent stop
+in another, and that variability is the corruption showing through, not two
+defects.  And `verify_kernel_heap` is the instrument that found it: it is what
+turned "a cipher crashes after the network" into "the heap is already broken
+before the network starts".  It costs a walk of every free list, it exists only
+under `debug_assertions`, and it is worth calling from any boot path that has
+just done something the allocator has not been asked to do before.
+
+The `0x5`, `0x15`, `0x1d`, `0x25` and `0x2d` aborts this passage used to list
+here are **not** that corruption, and the correction is the paragraph further up:
+they are an exception vector index read as a pointer, and they have their own
+repair in `arch/aarch64/src/entry.S`.  A record that had folded them into the
+allocator's defect is why it took a second hunt to find them: the story fit, and
+the number did not.
 
 **This is why `net::x509` has no boot probe.**  One would make every aarch64
 boot fail on a defect that is not this subsystem's, and the failure would be
