@@ -650,6 +650,29 @@ pub(crate) fn run(
                         "ret",
                     ],
                 );
+                // History, and the editing beyond backspace that a console
+                // whose output is a log can show.  `echo rematch` runs once;
+                // `pwd` runs after it; `up up ret` walks back two entries and
+                // runs `echo rematch` again, so the log carries `rematch`
+                // twice and only a walk that named the right line could have
+                // printed the second.  Then a line half typed and killed with
+                // `ctrl-u`: what survives is `kept`, which a shell without
+                // the kill would have answered as one long argument.
+                type_keys(
+                    &mut stdin,
+                    &[
+                        "e", "c", "h", "o", "spc", "r", "e", "m", "a", "t", "c", "h", "ret",
+                    ],
+                );
+                type_keys(&mut stdin, &["p", "w", "d", "ret"]);
+                type_keys(&mut stdin, &["up", "up", "ret"]);
+                type_keys(
+                    &mut stdin,
+                    &["e", "c", "h", "o", "spc", "g", "h", "o", "s", "t"],
+                );
+                type_keys(&mut stdin, &["ctrl-u"]);
+                type_keys(&mut stdin, &["e", "c", "h", "o", "spc", "k", "e", "p", "t"]);
+                type_keys(&mut stdin, &["ret"]);
             }
             // The monitor stays open; QEMU owns the pipe from here.
             std::mem::forget(stdin);

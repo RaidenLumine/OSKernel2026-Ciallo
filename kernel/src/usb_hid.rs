@@ -206,7 +206,12 @@ pub fn handle_keyboard_report(report: &[u8; 8]) {
                 KeyboardQueue::inject(sc | 0x80); // break code
             }
         }
-        if hid_code != 0 {
+        if hid_code != 0 && hid_code != prev_code {
+            // A press, and only a press: a report that still carries the key
+            // it carried last time is a key **held**, and injecting its make
+            // again would be one keystroke read as two.  Measured: `sendkey
+            // up` spans two polls, the shell's history walk took it as two
+            // presses, and a walk asked for two lines named four.
             let scancode = usb_hid_to_scancode_set1(hid_code);
             if scancode != 0 {
                 KeyboardQueue::inject(scancode); // make code

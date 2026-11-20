@@ -358,6 +358,12 @@ impl Machine {
                 // space, which the line matcher trims, so the fragment is the
                 // dollar alone.
                 ("$", 8),
+                // History, counted.  `echo rematch` runs once, `pwd` runs
+                // after it, and `up up ret` walks back two entries and runs
+                // the first again -- so `rematch` on the console twice is the
+                // walk's own evidence, and a shell without a history prints
+                // it once.
+                ("rematch", 2),
             ],
             Self::Aarch64 | Self::Riscv64 | Self::Riscv64Aia => &[(" says hello", 6)],
         }
@@ -1177,6 +1183,12 @@ impl Machine {
                 // shell that printed before piping would have put `piped`
                 // beside the line that typed it, not after it.
                 ("piped", true),
+                // The kill, and what it leaves.  `echo ghost` is typed and
+                // then forgotten with `ctrl-u`, `echo kept` is typed after
+                // it, and the line that runs is the second one: a shell
+                // without the kill would have answered one argument, and
+                // `kept` on a line of its own is the chord's evidence.
+                ("kept", true),
                 (
                     "protofire: filesystem mounted and read /greeting.txt through syscall open/read/close, label ",
                     false,

@@ -64,7 +64,7 @@ profiler              312    2
 rights                 78    3
 security             1357   16
 service_manager        62    0 # exempt: entry symbols, a panic handler and an empty main; a test of those is a boot
-shell                1088   11 # the syntax is `apps/shell/src/line.rs` and its tests are the parser's: a quote that keeps its bytes, an unterminated one refused, a `>` inside quotes that is a character, and a dequoted path with a space in it
+shell                1776   22 # the syntax and the history are `apps/shell/src/line.rs` and `apps/shell/src/history.rs`, and their tests are the language's: quotes that keep their bytes, a walk that names the right line, and refusals instead of guesses
 sound                   7    0
 sync                  356    3
 syscall               291    4

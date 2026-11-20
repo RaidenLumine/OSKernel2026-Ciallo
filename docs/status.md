@@ -3199,6 +3199,28 @@ piped
 `piped` on the console is the read end's, and it cannot be the echo's, because
 the echo's sink was the pipe.
 
+**History is the line editing a log console can show.**  The shell keeps the
+last eight lines it ran in `apps/shell/src/history.rs`, oldest first, a full
+array dropping its oldest by copying down; `up` names the line before the one
+on screen, `down` the one after, and Ctrl-U forgets the line being typed.  A
+recall puts the line's bytes in the buffer, where backspace and typing reach
+them, and a submit records the line unless it is the same bytes as the newest,
+because a recall-and-resubmit would queue one line twice.  The walk's evidence
+is a count: `echo rematch` runs once, `pwd` after it, `up up ret` runs the
+first again, so `rematch` twice on the console is the walk's own work.
+
+```
+rematch
+kept
+```
+
+`kept` is the kill's: `echo ghost` was typed and forgotten with `ctrl-u`, and
+the line that ran was `echo kept`, which a shell without the chord would have
+answered as one long argument.  The arrows' first boot caught a second kernel
+defect: the HID report processor injected a make code on every report that
+carried its key, so a key held across two polls typed twice, and the walk asked
+for two lines named four.  It injects on the press transition now.
+
 Its syntax lives in `apps/shell/src/line.rs`, beside the layout table and for the
 same reason: what turns typed bytes into words is a program's decision, and a
 parser is testable without a boot.  Eleven host tests run in a second, and the

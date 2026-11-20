@@ -28,6 +28,7 @@
 // `core` and an array, and a test of it needs nothing either.
 #![cfg_attr(target_os = "none", no_std)]
 
+pub mod history;
 pub mod line;
 
 #[cfg(target_os = "none")]
@@ -124,7 +125,9 @@ const HELP_TEXT: &[u8] = b"help           this list\n\
 echo <text>    print the text\n\
 pwd            the current directory\n\
 ls [path]      list a directory\n\
-cat <path>     print a file\nexit           leave the shell\n";
+cat <path>     print a file\n\
+up or down     the line before, the line after\n\
+ctrl-u         forget this line\nexit           leave the shell\n";
 
 /// What a panic does in a program with no unwinder: stop.
 #[cfg(target_os = "none")]
@@ -256,6 +259,12 @@ fn run_commands(first: Option<u8>) {
     let mut filled = 0usize;
     let mut pending = first;
     let mut shifted = false;
+    // Ctrl is the second modifier this shell tracks, and the one chord it
+    // speaks is the kill: Ctrl and `u` together forget the line, the way a
+    // shell that cannot redraw a cursor still has to be able to start over.
+    let mut controlled = false;
+    // The lines this shell has run, and the walk `up` and `down` make in them.
+    let mut history = crate::history::History::new();
     // The prompt is a per-line fact and this is its flag: printed before the
     // first line and again after every submit, and never twice inside one.
     let mut prompted = false;
@@ -288,6 +297,27 @@ fn run_commands(first: Option<u8>) {
         // right shift make codes and their break codes clear it, so a key that
         // goes down and never comes up (a machine losing a report) cannot leave
         // the shell stuck in shift.
+        // The arrows are make codes with no character, and they are
+        // intercepted before the table for the same reason the modifiers are:
+        // no command wants their bytes.  `0x48` is up and `0x50` is down, the
+        // make codes the HID mapping hands over without the E0 prefix a real
+        // PS/2 keyboard would carry.
+        if byte == 0x48 {
+            filled = history.older(&mut line);
+            continue;
+        }
+        if byte == 0x50 {
+            filled = history.newer(&mut line);
+            continue;
+        }
+        if byte == 0x1D {
+            controlled = true;
+            continue;
+        }
+        if byte == 0x9D {
+            controlled = false;
+            continue;
+        }
         if byte == 0x2A || byte == 0x36 {
             shifted = true;
             continue;
@@ -302,6 +332,10 @@ fn run_commands(first: Option<u8>) {
             // Enter runs the line, which is the whole of the editing model this
             // shell has: no history, no arrows, no cursor movement.
             b'\n' => {
+                // The line is submitted, so it is history's: recorded before
+                // it runs, because a command that exits (`exit`) never comes
+                // back to record it.
+                history.remember(&line[..filled]);
                 run_line(&line[..filled]);
                 filled = 0;
                 // The line is over, so the next one gets its own prompt: the
@@ -321,7 +355,15 @@ fn run_commands(first: Option<u8>) {
             // the table above does not name.
             0 => {}
             _ => {
-                if filled < LINE_BYTES {
+                if controlled {
+                    // The one chord: Ctrl with `u` forgets the line.  Every
+                    // other key under Ctrl is ignored, because a control
+                    // character this shell has no meaning for is a byte its
+                    // commands would not read back.
+                    if character == b'u' {
+                        filled = 0;
+                    }
+                } else if filled < LINE_BYTES {
                     line[filled] = character;
                     filled += 1;
                 }

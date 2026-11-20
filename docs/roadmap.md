@@ -1705,11 +1705,25 @@ own reader never noticed because its frames are hand-built machine code, and
 the three programs now take the ABI's own slots, which is what makes one
 convention rather than two.
 
-What is left is smaller than it was and still real: **history**, the
-**environment** an `env` command would read (`EnvCount` and `EnvValue` are still
-refused, and the exec block has no room for one), and **line editing** beyond
-backspace.  `service_manager` still grows a body here, because supervising is
-the other half of what a program with the process calls can do.
+**History** landed after that, and it is the line editing this console can
+show.  The shell keeps the last eight lines it ran; `up` and `down` walk them;
+Ctrl-U forgets the line being typed.  There is no cursor and no insert, because
+the console is an append-only log: a character placed mid-line would have to
+redraw the rest of it, and a log cannot redraw.  The walk is
+`apps/shell/src/history.rs`, arithmetic over an array and testable without a
+boot, and the gate counts its evidence rather than asserting a presence: `echo
+rematch` runs once, `pwd` after it, `up up ret` runs the first again, and
+`rematch` twice on the console is something only a walk that named the right
+line can print.  The arrow keys' first boot caught a second kernel defect: the
+HID report processor injected a key's make code on **every** report that
+carried it, so a key held across two polls was one keystroke read as two, and
+a walk asked for two lines named four.  It injects on the press transition now.
+
+What is left is smaller than it was and still real: the **environment** an
+`env` command would read (`EnvCount` and `EnvValue` are still refused, and the
+exec block has no room for one).  `service_manager` still grows a body here,
+because supervising is the other half of what a program with the process calls
+can do.
 
 ### Level 10, the device model, and what "everything is a service" would mean
 
