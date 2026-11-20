@@ -85,6 +85,7 @@ const GREETING_PATH: &str = "/greeting.txt";
 const GREETING_CONTENT: &[u8] = b"the quick brown pyrofox";
 const INIT_PATH: &str = "/bin/init";
 const SHELL_PATH: &str = "/bin/shell";
+const SERVICE_MANAGER_PATH: &str = "/bin/service_manager";
 
 /// The profile every boot's `init` is built in.
 ///
@@ -278,6 +279,7 @@ pub(crate) fn run(
     // kernel's `format_if_empty` finds it already a volume.
     let init = build_program(machine, "init")?;
     let shell = build_program(machine, "shell")?;
+    let service_manager = build_program(machine, "service_manager")?;
     let volume = fs::pyrofs::PyroFs::build_image(
         VOLUME_LABEL,
         &[
@@ -292,6 +294,10 @@ pub(crate) fn run(
             fs::pyrofs::ImageEntry {
                 path: SHELL_PATH,
                 data: &shell,
+            },
+            fs::pyrofs::ImageEntry {
+                path: SERVICE_MANAGER_PATH,
+                data: &service_manager,
             },
         ],
     )

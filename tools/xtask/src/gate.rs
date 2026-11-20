@@ -1195,6 +1195,27 @@ impl Machine {
                 // by name: a count the kernel did not write could not have
                 // produced it.
                 ("PATH=/bin", true),
+                // The supervisor, and the policy it holds.  `init` declares
+                // `/bin/shell` and the manager runs it, waits for the exit,
+                // restarts it once under its bound, and gives up: the three
+                // lines together are one whole supervision, and the second
+                // line is the decision's own, printed by no kernel path.
+                // The run the policy owes is the one about to start, so the
+                // restart is run 2 of 2.  Measured: with the restart removed,
+                // the first and third lines still print and this one does
+                // not, which is why it is the line the gate requires.
+                (
+                    "service_manager: the policy owes it another run, 2 of 2",
+                    true,
+                ),
+                (
+                    "service_manager: the service exited with status 23, 2 run(s) done",
+                    true,
+                ),
+                (
+                    "protofire: declared a service and its supervisor held it",
+                    true,
+                ),
                 (
                     "protofire: filesystem mounted and read /greeting.txt through syscall open/read/close, label ",
                     false,
@@ -1246,20 +1267,22 @@ impl Machine {
                 // count is the pool's whole size.  A release that leaks even
                 // the walk's scaffolding, three tables per space, fifteen on
                 // this boot, prints a smaller number and fails here.
-                // Twenty-one and not twenty: the identity and introspection
-                // exercises fork one each, and the affinity exercise one
-                // more, so the boot runs twenty-one programs.  The free-frame
-                // count is unchanged, which is the half of this line that
-                // matters: the region's frame went back to the pool when the
-                // last detach took its mapping away and `IPC_RMID` found
-                // nothing attached. A region that leaked printed 131071 here,
-                // and one did before `mark` learned to free an unattached
+                // Twenty-four and not twenty-one: the identity and
+                // introspection exercises fork one each, the affinity
+                // exercise one more, and the supervisor the boot ends with
+                // runs itself and its service twice -- three programs whose
+                // spaces go back the same way.  The free-frame count is
+                // unchanged, which is the half of this line that matters:
+                // the region's frame went back to the pool when the last
+                // detach took its mapping away and `IPC_RMID` found nothing
+                // attached. A region that leaked printed 131071 here, and
+                // one did before `mark` learned to free an unattached
                 // region.
                 (
-                    "protofire: address spaces reaped 21, 131072 frame(s) free",
+                    "protofire: address spaces reaped 24, 131072 frame(s) free",
                     true,
                 ),
-                ("protofire: address spaces reaped at switch = 21", true),
+                ("protofire: address spaces reaped at switch = 24", true),
                 // Twenty-one and not twenty: the local-domain exchange, the
                 // shared-memory, timer, signalfd and epoll exercises once
                 // more each, the mq exercise twice, and the identity,
@@ -1599,15 +1622,15 @@ impl Machine {
                     ("protofire: parallel, programs ended on ", false),
                     // Every finished program's address space went back, and the
                     // pool it returned to is reported beside it.  The second
-                    // line is the stronger claim: all twenty-one were
-                    // released by the switch that left them after installing
-                    // the next or kernel root, not by the final fallback
-                    // sweep.
+                    // line is the stronger claim: all twenty-four -- the
+                    // supervisor's own two runs included -- were released by
+                    // the switch that left them after installing the next or
+                    // kernel root, not by the final fallback sweep.
                     (
-                        "protofire: address spaces reaped 21, 16384 frame(s) free",
+                        "protofire: address spaces reaped 24, 16384 frame(s) free",
                         true,
                     ),
-                    ("protofire: address spaces reaped at switch = 21", true),
+                    ("protofire: address spaces reaped at switch = 24", true),
                     // One invalidation, acknowledged, and no wait ran out.
                     // This core's ECAM window is past the identity map, so the
                     // boot creates a mapping for it after the second core is
@@ -3114,12 +3137,12 @@ impl Machine {
                 ("protofire: program ended on cpu 1", true),
                 ("protofire: parallel, programs ended on ", false),
                 // Every finished program's address space went back, as on the
-                // other two machines.
+                // other two machines, the supervisor's own two runs included.
                 (
-                    "protofire: address spaces reaped 21, 16384 frame(s) free",
+                    "protofire: address spaces reaped 24, 16384 frame(s) free",
                     true,
                 ),
-                ("protofire: address spaces reaped at switch = 21", true),
+                ("protofire: address spaces reaped at switch = 24", true),
                 // No invalidation, and that is this machine's fact rather than
                 // a gap.  Its ECAM window is at `0x3000_0000`, inside the four
                 // gigabyte identity map, so the boot finds it already mapped

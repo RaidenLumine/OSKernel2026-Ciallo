@@ -1732,8 +1732,27 @@ a 128-byte argument string, their terminators and the record -- needs 300 bytes
 from the block's header, and the 256 the first version reserved a worst-case
 spawn would have written past.
 
-What is left: `service_manager` still grows a body here, because supervising is
-the other half of what a program with the process calls can do.
+**`service_manager` grew the body that closes the level**, and it is the body
+Level 9's first part promised: a program other than the boot's own exercises
+that starts something and watches it live.  `init` declares -- the argument
+names `/bin/shell` -- and the manager holds: it starts the service, answers the
+announcement the shell makes, waits for the exit, restarts it once under a
+bounded policy, and gives up on the record.  The bound is the policy's whole
+shape, because a supervisor without one is a loop the machine never leaves.
+The gate requires the restart line and the second exit, which no kernel path
+prints.
+
+```
+service_manager: the policy owes it another run, 2 of 2
+service_manager: the service exited with status 23, 2 run(s) done
+```
+
+With that, the level's list is empty: the programs run, are started with
+arguments, quote, prompt, redirect both ways, pipe, remember their lines, read
+an environment, and one of them supervises another.  What the level does not
+have is written where the decisions are: descriptor passing is Level 10's, and
+the service table a manager would read is the decision this level's list was
+kept short to make room for.
 
 ### Level 10, the device model, and what "everything is a service" would mean
 

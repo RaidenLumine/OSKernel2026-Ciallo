@@ -266,6 +266,16 @@ static SHELL_ARGUMENT: &[u8] = b"second-child\0";
 /// no constant this process carries can fake.
 #[cfg(target_os = "none")]
 const SHELL_STATUS: usize = 23;
+
+/// The supervisor's own image, and the service this boot declares to it.
+///
+/// Two constants because the declaration is this program's decision and the
+/// image is the tree's: a manager started with no argument has nothing to
+/// hold, which is the one refusal its body makes on purpose.
+#[cfg(target_os = "none")]
+static SERVICE_MANAGER_PATH: &[u8] = b"/bin/service_manager\0";
+#[cfg(target_os = "none")]
+static SERVICE_DECLARATION: &[u8] = b"/bin/shell\0";
 /// The absolute path of the `/tmp` mount, reached once through the sentinel
 /// to become every later call's anchor.
 #[cfg(target_os = "none")]
@@ -2194,6 +2204,30 @@ pub extern "C" fn _start() -> ! {
         sys_exit(314);
     }
     user_abi::sys_write_debug(b"protofire: asked the display and refused a 3d context\n");
+
+    // The supervisor, and the declaration that hands it a service.
+    //
+    // This process is the boot's declarer: the argument names the service and
+    // the manager holds it, which is the split the manager's own header
+    // states.  The spawn is **last** on purpose -- everything the gate types
+    // has been typed and read by the time this child runs, so its own shells
+    // are the only readers left, and a service that reads a keyboard nobody
+    // is typing at answers its deadline and exits, which is the exit the
+    // policy decides on.
+    let manager = insist(user_abi::sys_spawn_with(
+        SERVICE_MANAGER_PATH.as_ptr() as usize,
+        SERVICE_DECLARATION.as_ptr() as usize,
+    ));
+    // No announcement waits here, and that is deliberate: the announcement
+    // convention is a child telling its parent it is up, and the manager
+    // keeps it with its own children -- each shell it supervises announces,
+    // and the manager answers, exactly as this process answers its shells.
+    // What this process holds the manager to is the exit: a supervisor that
+    // gave up answers zero, and anything else is a supervision that failed.
+    if insist(sys_wait_process_of(manager)) != 0 {
+        sys_exit(319);
+    }
+    user_abi::sys_write_debug(b"protofire: declared a service and its supervisor held it\n");
 
     sys_exit(first)
 }

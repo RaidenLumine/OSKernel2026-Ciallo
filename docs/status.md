@@ -3239,6 +3239,25 @@ worst-case spawn would have written past the block's top and into the
 hand-over push the size exists to protect.  `EnvValue` serving moves the
 census: **167 of the 196** numbers serve and 29 are refused by name.
 
+**A supervisor holds what `init` declares.**  `/bin/service_manager` is the
+image's third program, started last on purpose -- everything the gate types
+has been read by the time it runs, so its shells are the only readers left.
+`init` names the service in the spawn argument; the manager starts it, answers
+the announcement, waits for the exit, restarts it once under a bounded policy
+(a service runs at most twice), and gives up on the record.  The announcement
+convention is kept by the manager toward its own children and not by `init`
+toward the manager: a child tells its parent it is up, and what `init` holds
+the manager to is the exit.  The restart and the second exit are the lines no
+kernel path prints, which is why the gate requires them:
+
+```
+service_manager: the policy owes it another run, 2 of 2
+service_manager: the service exited with status 23, 2 run(s) done
+```
+
+The boot's reaped count rises from 21 to 24 -- the manager and its two runs --
+and the frame total beside it is unchanged.
+
 Its syntax lives in `apps/shell/src/line.rs`, beside the layout table and for the
 same reason: what turns typed bytes into words is a program's decision, and a
 parser is testable without a boot.  Eleven host tests run in a second, and the

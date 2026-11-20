@@ -63,7 +63,7 @@ power                 324   12
 profiler              312    2
 rights                 78    3
 security             1357   16
-service_manager        62    0 # exempt: entry symbols, a panic handler and an empty main; a test of those is a boot
+service_manager        261    2 # the policy is the part a boot cannot isolate, and its two decisions have tests: an announcement is the service's own signal, and a run is owed only under the bound
 shell                1776   22 # the syntax and the history are `apps/shell/src/line.rs` and `apps/shell/src/history.rs`, and their tests are the language's: quotes that keep their bytes, a walk that names the right line, and refusals instead of guesses
 sound                   7    0
 sync                  356    3
