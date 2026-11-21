@@ -11,4 +11,5 @@ mod tests;
 pub(crate) mod types;
 mod volume;
 
+pub use volume::BtrfsVNode;
 pub use volume::BtrfsVolume;

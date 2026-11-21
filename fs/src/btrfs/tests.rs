@@ -578,3 +578,140 @@ fn btrfs_multi_device_write_permission_denied() {
         Err(Error::PermissionDenied)
     ));
 }
+
+// RFC 0012's write path: an uncompressed extent, and the checksum it leaves
+// stale, which is why the call is named for the gap.
+
+mod write_tests {
+    use super::MDEV_FILE1_CONTENT;
+    use super::build_btrfs_multi_device_images;
+    use crate::btrfs::BtrfsVolume;
+    use crate::filesystem::FileSystem as _;
+    use crate::vnode::VNode as _;
+    use abi::Error;
+    use alloc::sync::Arc;
+    use alloc::vec;
+    use alloc::vec::Vec;
+    use block::BlockDevice;
+    use block::MemoryBlockDevice;
+
+    /// The multi-device fixture, opened, with both devices kept so a test can
+    /// read back what the writer left.
+    fn writable() -> (BtrfsVolume, Vec<Arc<MemoryBlockDevice>>) {
+        let (img0, img1) = build_btrfs_multi_device_images();
+        let dev0: Arc<MemoryBlockDevice> = MemoryBlockDevice::new("bw0", img0, false);
+        let dev1: Arc<MemoryBlockDevice> = MemoryBlockDevice::new("bw1", img1, false);
+        let volume = BtrfsVolume::open(vec![
+            dev0.clone() as Arc<dyn BlockDevice>,
+            dev1.clone() as Arc<dyn BlockDevice>,
+        ])
+        .expect("open");
+        (volume, vec![dev0, dev1])
+    }
+
+    /// One device's bytes, read back through its own trait.
+    fn snapshot(device: &Arc<MemoryBlockDevice>) -> Vec<u8> {
+        let sector = 512usize;
+        let blocks = device.block_count() as usize;
+        let mut bytes = vec![0u8; blocks * sector];
+        for lba in 0..blocks {
+            let at = lba * sector;
+            device
+                .read_blocks(lba as u64, &mut bytes[at..at + sector])
+                .expect("read back");
+        }
+        bytes
+    }
+
+    /// `write` still refuses on this driver, and that is half the decision:
+    /// the served call and the refusal are one choice, not two.
+    #[test]
+    fn write_still_refuses() {
+        let (volume, _devices) = writable();
+        let node = volume.lookup("/dev0.txt").expect("dev0.txt");
+        assert!(matches!(node.write(0, b"x"), Err(Error::PermissionDenied)));
+    }
+
+    /// `write_unverified` serves the write, and a remount reads it back.
+    #[test]
+    fn write_unverified_lands_and_a_remount_reads_it() {
+        let (volume, devices) = writable();
+        let node = volume.lookup_node("/dev0.txt").expect("dev0.txt");
+        assert_eq!(node.size(), MDEV_FILE1_CONTENT.len());
+        assert_eq!(node.write_unverified(6, b"FROM").expect("write"), 4);
+
+        let mut back = vec![0u8; MDEV_FILE1_CONTENT.len()];
+        assert_eq!(node.read(0, &mut back).expect("read"), back.len());
+        assert_eq!(&back[..6], &MDEV_FILE1_CONTENT[..6]);
+        assert_eq!(&back[6..10], b"FROM");
+        assert_eq!(&back[10..], &MDEV_FILE1_CONTENT[10..]);
+
+        // The bytes are on a device, which is what says the write reached one
+        // rather than a buffer: the fixture's files are spread across two, and
+        // the remount opens what the devices hold.
+        let bytes0 = snapshot(&devices[0]);
+        let bytes1 = snapshot(&devices[1]);
+        let remount: Arc<dyn BlockDevice> = MemoryBlockDevice::new("bw-r0", bytes0, true);
+        let remount1: Arc<dyn BlockDevice> = MemoryBlockDevice::new("bw-r1", bytes1, true);
+        let reread = BtrfsVolume::open(vec![remount, remount1]).expect("remount");
+        let again = reread.lookup("/dev0.txt").expect("dev0.txt");
+        let mut back = vec![0u8; MDEV_FILE1_CONTENT.len()];
+        assert_eq!(again.read(0, &mut back).expect("read"), back.len());
+        assert_eq!(&back[6..10], b"FROM");
+    }
+
+    /// A write past the size is refused: growth is the copy-on-write project
+    /// this driver does not have.
+    #[test]
+    fn a_write_past_the_size_is_refused() {
+        let (volume, _devices) = writable();
+        let node = volume.lookup_node("/dev0.txt").expect("dev0.txt");
+        let before = node.size();
+        assert!(matches!(
+            node.write_unverified(before as u64, b"x"),
+            Err(Error::PermissionDenied)
+        ));
+        let mut back = vec![0u8; before];
+        assert_eq!(node.read(0, &mut back).expect("read"), before);
+        assert_eq!(back, MDEV_FILE1_CONTENT, "the refusal changed nothing");
+    }
+
+    /// A compressed extent is refused: writing one needs a compressor **and**
+    /// a checksum over its output.
+    #[test]
+    fn a_write_to_a_compressed_extent_is_refused() {
+        let image = super::build_compressed_volume_image();
+        let device: Arc<MemoryBlockDevice> = MemoryBlockDevice::new("bw-z", image, false);
+        let volume = BtrfsVolume::open(vec![device as Arc<dyn BlockDevice>]).expect("open");
+        let node = volume.lookup_node("/compressed.txt").expect("compressed");
+        assert!(matches!(
+            node.write_unverified(0, b"x"),
+            Err(Error::PermissionDenied)
+        ));
+    }
+
+    /// A write to a directory is not a file write.
+    #[test]
+    fn a_write_to_a_directory_is_refused() {
+        let (volume, _devices) = writable();
+        let root = volume.lookup_node("/").expect("root");
+        assert!(matches!(
+            root.write_unverified(0, b"x"),
+            Err(Error::InvalidArgument)
+        ));
+    }
+
+    /// The metadata mutations keep their refusals.
+    #[test]
+    fn the_metadata_mutations_are_still_refused() {
+        let (volume, _devices) = writable();
+        assert!(matches!(
+            volume.create_file("/new.txt"),
+            Err(Error::PermissionDenied)
+        ));
+        assert!(matches!(
+            volume.remove_path("/dev0.txt"),
+            Err(Error::PermissionDenied)
+        ));
+    }
+}

@@ -368,7 +368,7 @@ carried over and, where a write path was missing, built:
 | `ntfs` | `fs/src/ntfs/` | reads and writes; MFT and attribute lists, index trees split and merged, the cluster bitmap, LZNT1 streams, and a harness judging it against a volume `mkntfs` made |
 | `squashfs` | `fs/src/squashfs/` | LZ4 and ZSTD metadata and data blocks, fragments; an in-place write into a single uncompressed block per RFC 0010 |
 | `erofs` | `fs/src/erofs/` | reads and writes; compact inodes, flat block mapping, 16-byte fast symlinks, in-place overwrite and append-to-grow per RFC 0009 |
-| `btrfs` | `fs/src/btrfs/` | **read-only**; superblock, chunk map, checksummed trees |
+| `btrfs` | `fs/src/btrfs/` | superblock, chunk map, checksummed trees; a named `write_unverified` into an uncompressed extent per RFC 0012, whose data checksum is left stale by design |
 | `fuse` client | `fs/src/fuse/` | reads and writes through the protocol; each VFS operation is a request, so what it can do is what the program on the other side does |
 
 **The goal was that all ten can write, and four of the formats cannot.**  That

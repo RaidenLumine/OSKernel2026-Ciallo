@@ -1,6 +1,6 @@
 # RFC 0012: Let Btrfs write into a file's existing, uncompressed extent
 
-- **Status:** Proposed
+- **Status:** Implemented
 - **Author(s):** Raiden Lumine <2557597107@qq.com>
 - **Date:** 2026-11-21
 - **Supersedes:** none
@@ -190,7 +190,9 @@ The host suite, which is how this tree proves every filesystem.
 **The tests**: a write inside an uncompressed extent reads back through a
 fresh mount, and a `write` on the same file still answers `PermissionDenied`
 -- the two together are the contract, since the served call and the refusal
-are one decision.  A compressed extent, an inline extent, and a write past the
+are one decision.  Six tests carry it: the refusal, the write and its
+remount, the compressed refusal, a past-the-size refusal, a directory, and
+the metadata mutations.  A compressed extent, an inline extent, and a write past the
 size are refused.  The write lands at the chunk map's physical address, read
 back from the device rather than through the reader.
 

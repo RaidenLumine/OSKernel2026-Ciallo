@@ -592,6 +592,41 @@ impl ChunkMap {
 
 // Byte I/O
 
+/// Write bytes at a byte offset, through whatever sectors the offset spans.
+///
+/// The mirror of [`read_device_bytes`], and it does a read-modify-write at
+/// the two ends: a sector's other half belongs to something else.
+fn write_device_bytes(
+    device: &Arc<dyn BlockDevice>,
+    byte_offset: u64,
+    buf: &[u8],
+) -> Result<(), Error> {
+    if buf.is_empty() {
+        return Ok(());
+    }
+    let dev_bs = device.block_size() as u64;
+    let start_lba = byte_offset / dev_bs;
+    let start_off = (byte_offset % dev_bs) as usize;
+    let end_byte = byte_offset + buf.len() as u64;
+    let end_lba = end_byte.div_ceil(dev_bs);
+    let total = (end_lba - start_lba) as usize;
+
+    let mut written = 0usize;
+    for i in 0..total {
+        let lba = start_lba + i as u64;
+        let mut sector = vec![0u8; dev_bs as usize];
+        let lo = if i == 0 { start_off } else { 0 };
+        let hi = (buf.len() - written).min(dev_bs as usize - lo);
+        if lo > 0 || hi < dev_bs as usize {
+            device.read_blocks(lba, &mut sector)?;
+        }
+        sector[lo..lo + hi].copy_from_slice(&buf[written..written + hi]);
+        device.write_blocks(lba, &sector)?;
+        written += hi;
+    }
+    Ok(())
+}
+
 fn read_device_bytes(
     device: &Arc<dyn BlockDevice>,
     byte_offset: u64,
@@ -615,4 +650,77 @@ fn read_device_bytes(
     }
     buf.copy_from_slice(&scratch[start_off..start_off + buf.len()]);
     Ok(())
+}
+
+// The write path.  RFC 0012's scope, and it is the narrowest of the four:
+// the address is reachable through the chunk map, and the data checksum is
+// not, because this driver verifies B-tree nodes and never verifies file data.
+
+/// Write `buffer` into a file's existing uncompressed extent, at `offset`.
+///
+/// The mirror of [`read_file`]'s arithmetic: the same extent walk, the same
+/// chunk-map translation, the bytes put back where they came from.  The name
+/// says what the call costs -- Btrfs checksums every data block, and the
+/// checksum lives in a tree this driver never parses, so the write leaves it
+/// stale.  A volume written this way reads here and fails a scrub, which is
+/// why `write` still refuses and only a caller that names the gap reaches
+/// this.
+pub fn write_extent(
+    devices: &[Arc<dyn BlockDevice>],
+    chunk_map: &ChunkMap,
+    extents: &[ExtentData],
+    file_size: u64,
+    offset: u64,
+    buffer: &[u8],
+) -> Result<usize, Error> {
+    if buffer.is_empty() {
+        return Ok(0);
+    }
+    // A write past the size is an allocation and a tree update, which is the
+    // copy-on-write project this driver does not have.
+    if offset.saturating_add(buffer.len() as u64) > file_size {
+        return Err(Error::PermissionDenied);
+    }
+
+    let end_off = offset + buffer.len() as u64;
+    let mut total = 0usize;
+
+    for ext in extents {
+        // Only a regular, uncompressed extent has bytes this can put back:
+        // an inline one lives in a checksummed node, a prealloc one is not
+        // data, and a compressed one is a blob that would need a compressor
+        // and a checksum over its output.
+        if ext.extent_type != 1 {
+            return Err(Error::PermissionDenied);
+        }
+        if ext.compression != 0 {
+            return Err(Error::PermissionDenied);
+        }
+        let ext_start = ext.offset;
+        let ext_end = ext_start + ext.num_bytes;
+        if offset >= ext_end || end_off <= ext_start {
+            continue;
+        }
+
+        let seg_start = offset.max(ext_start);
+        let seg_end = end_off.min(ext_end);
+        let seg_len = (seg_end - seg_start) as usize;
+        let src_off = (seg_start - offset) as usize;
+
+        let ext_logical = ext.disk_bytenr + (seg_start - ext_start);
+        let (dev_index, physical) = chunk_map
+            .translate(ext_logical)
+            .ok_or(Error::InvalidArgument)?;
+        if dev_index >= devices.len() {
+            return Err(Error::InvalidArgument);
+        }
+        write_device_bytes(
+            &devices[dev_index],
+            physical,
+            &buffer[src_off..src_off + seg_len],
+        )?;
+        total += seg_len;
+    }
+
+    Ok(total)
 }

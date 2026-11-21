@@ -3610,15 +3610,27 @@ ones a demonstration needs.  The ten are proven by the host suites and by one
 harness, and the evidence is named here so a reader can re-run it rather than
 take the word "ported".
 
-**Nine formats write, one reads, and the FUSE client is the protocol.**
-`ext4`, `f2fs`, `fat32`, `exfat`, `iso9660`, `ntfs` and, since
-[RFC 0009](rfcs/0009-let-erofs-write-on-the-volumes-it-can-read.md), `erofs`
-implement `FileSystem` and answer creates and writes; `squashfs` and `xfs`
-answer in-place writes since
-[RFC 0010](rfcs/0010-let-squashfs-write-in-place-on-one-block-files.md) and
+**All ten formats write, in four different scopes, and the FUSE client is
+the protocol.**  `ext4`, `f2fs`, `fat32`, `exfat`, `iso9660` and `ntfs`
+implement `FileSystem` and answer creates, removals and writes; `erofs` writes
+a whole flat volume per
+[RFC 0009](rfcs/0009-let-erofs-write-on-the-volumes-it-can-read.md);
+`squashfs` writes one uncompressed block in place per
+[RFC 0010](rfcs/0010-let-squashfs-write-in-place-on-one-block-files.md);
+`xfs` writes into existing extents per
 [RFC 0011](rfcs/0011-let-xfs-write-into-the-extents-a-file-already-has.md);
-`btrfs` refuses every mutation in its own impl; `fuse` sends each mutation to
-the program on the other side, so its writes are that program's.
+`btrfs` writes one uncompressed extent through a call named for its cost per
+[RFC 0012](rfcs/0012-let-btrfs-write-into-an-uncompressed-extent.md); `fuse`
+sends each mutation to the program on the other side.
+
+The four are not equal and the documents say so.  `btrfs` is the narrowest for
+a reason no other format has: it checksums every data block in a
+`KEY_EXTENT_CSUM` item in a tree this driver never parses -- it verifies
+B-tree **nodes** and never verifies file data -- so a write through
+`write_unverified` reads back here and fails a scrub there.  `write` itself
+still answers `PermissionDenied` on a Btrfs volume, which is the other half of
+the same decision: the served call and the refusal are one choice, and the
+checksum tree is named as the remaining project.
 
 `xfs` writes into the extents a file already has, and nothing else.  Its own
 module header names what a **full** write path needs -- "allocation,
@@ -3670,7 +3682,7 @@ and mount it, so no test depends on an image nobody rebuilt:
 - `cargo test -p fs ntfs`, 106, over a fixture built to the structures the
   write path touches; two more are `#[ignore]`d and driven by the harness
   below.
-- `cargo test -p fs xfs`, `squashfs`, `erofs`, `btrfs`, 16, 40, 17 and 12.
+- `cargo test -p fs xfs`, `squashfs`, `erofs`, `btrfs`, 16, 40, 17 and 19.
 
 **The one foreign judge.**  `sh scripts/check-ntfs-image.sh` makes a volume
 with `mkntfs`, injects a file with `ntfscp`, a name and bytes this tree never

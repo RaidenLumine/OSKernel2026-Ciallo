@@ -295,7 +295,12 @@ impl VfsFileSystem for BtrfsVolume {
 
 // BtrfsVNode
 
-struct BtrfsVNode {
+/// A node on a Btrfs volume.
+///
+/// Public because [`BtrfsVolume::lookup_node`] answers it: RFC 0012's write
+/// has no trait behind it, so a caller that wants it names the concrete type
+/// and the call's own name is where the cost is stated.
+pub struct BtrfsVNode {
     name: String,
     kind: NodeKind,
     size: usize,
@@ -303,6 +308,65 @@ struct BtrfsVNode {
     devices: Vec<Arc<dyn BlockDevice>>,
     chunk_map: ChunkMap,
     profiler: Arc<FsProfiler>,
+}
+
+impl BtrfsVolume {
+    /// The node at `path`, as the concrete type its named write lives on.
+    ///
+    /// [`Self::lookup`] answers `Arc<dyn VNode>`, which is what every reader
+    /// needs and what cannot reach [`BtrfsVNode::write_unverified`] -- a
+    /// method with no trait behind it.  A caller that wants RFC 0012's write
+    /// asks for this instead, and the name of the call it then makes is where
+    /// the cost is stated.
+    pub fn lookup_node(&self, path: &str) -> Result<Arc<BtrfsVNode>> {
+        let (tree_root, ino) = self.resolve_path(path)?;
+        let inode = fs::lookup_inode(self.device(), tree_root, self.sb.node_size, ino)?
+            .ok_or(Error::NotFound)?;
+        let kind = if inode.is_dir() {
+            NodeKind::Directory
+        } else if inode.is_symlink() {
+            NodeKind::Symlink
+        } else {
+            NodeKind::File
+        };
+        let extents = if inode.is_file() {
+            fs::read_extents(self.device(), tree_root, self.sb.node_size, ino).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        Ok(Arc::new(BtrfsVNode {
+            name: extract_name(path),
+            kind,
+            size: inode.size as usize,
+            extents,
+            devices: self.devices.clone(),
+            chunk_map: self.chunk_map.clone(),
+            profiler: self.profiler.clone(),
+        }))
+    }
+}
+
+impl BtrfsVNode {
+    /// Write into an uncompressed, extent-mapped run, leaving the data
+    /// checksum stale.
+    ///
+    /// RFC 0012's call, named for its cost.  The VFS's `write` does not reach
+    /// it: `write` refuses on this driver, and a caller that wants the write
+    /// says `write_unverified` and accepts that Btrfs's own tools would
+    /// report a checksum error on the volume afterwards.
+    pub fn write_unverified(&self, offset: u64, buffer: &[u8]) -> Result<usize> {
+        if self.kind != NodeKind::File {
+            return Err(Error::InvalidArgument);
+        }
+        fs::write_extent(
+            &self.devices,
+            &self.chunk_map,
+            &self.extents,
+            self.size as u64,
+            offset,
+            buffer,
+        )
+    }
 }
 
 impl VNode for BtrfsVNode {
@@ -347,6 +411,14 @@ impl VNode for BtrfsVNode {
         )
     }
 
+    /// The write RFC 0012 refuses to serve through `write`, and serves here
+    /// with the cost in the name.
+    ///
+    /// Btrfs checksums every data block in a tree this driver never parses,
+    /// so bytes written this way leave the checksum stale: the volume reads
+    /// back through this driver and fails a scrub.  `write` keeps answering
+    /// `PermissionDenied` for exactly that reason, and a caller that reaches
+    /// this one has said it accepts the difference by naming it.
     fn write(&self, _o: u64, _b: &[u8]) -> Result<usize> {
         Err(Error::PermissionDenied)
     }
