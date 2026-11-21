@@ -345,6 +345,30 @@ impl VNode for XfsVNode {
             Ok(target)
         }
     }
+
+    /// Write into the extents the file already has, changing bytes and not
+    /// length.
+    ///
+    /// RFC 0011's whole write path.  An inline file's bytes live in the
+    /// inode's own fork, which carries a checksum over itself, so writing one
+    /// would need that checksum recomputed -- a smaller change and a separate
+    /// one, refused here rather than half-done.
+    fn write(&self, offset: u64, buffer: &[u8]) -> Result<usize> {
+        if self.kind != NodeKind::File {
+            return Err(Error::InvalidArgument);
+        }
+        if self.format == types::XFS_DINODE_FMT_LOCAL {
+            return Err(Error::PermissionDenied);
+        }
+        fs::write_file(
+            &self.device,
+            &self.sb,
+            &self.extents,
+            self.size as u64,
+            offset,
+            buffer,
+        )
+    }
 }
 
 // helpers

@@ -331,6 +331,55 @@ pub(super) fn read_file(
     Ok(total)
 }
 
+/// Write `buffer` into a file at `offset`, changing bytes and not its length.
+///
+/// RFC 0011's write path, and the mirror of [`read_file`]: the same extent
+/// arithmetic in the other direction, split at the extent boundaries a write
+/// spans.  No block is allocated, no extent moves, and the inode's size is
+/// untouched -- which is why this needs none of the allocator, the extent
+/// update or the journal commit the module header names.
+pub(super) fn write_file(
+    device: &Arc<dyn BlockDevice>,
+    sb: &Superblock,
+    extents: &[Extent],
+    file_size: u64,
+    offset: u64,
+    buffer: &[u8],
+) -> Result<usize> {
+    if buffer.is_empty() {
+        return Ok(0);
+    }
+    // A write past the size is a growth: a free block, an extent record, a
+    // size update, and a journal commit, none of which this path has.
+    if offset.saturating_add(buffer.len() as u64) > file_size {
+        return Err(Error::PermissionDenied);
+    }
+
+    let bs = sb.block_size as u64;
+    let end_off = offset + buffer.len() as u64;
+    let mut written = 0usize;
+
+    for ext in extents {
+        let ext_start = ext.start_offset;
+        let ext_end = ext_start + ext.block_count * bs;
+
+        if offset >= ext_end || end_off <= ext_start {
+            continue;
+        }
+
+        let seg_start = offset.max(ext_start);
+        let seg_end = end_off.min(ext_end);
+        let seg_len = (seg_end - seg_start) as usize;
+        let phys = ext.start_block * bs + (seg_start - ext_start);
+        let src_off = (seg_start - offset) as usize;
+
+        super::journal::write_device_bytes(device, phys, &buffer[src_off..src_off + seg_len])?;
+        written += seg_len;
+    }
+
+    Ok(written)
+}
+
 /// Read an inline file's bytes, the data rides in the inode itself, after
 /// the core.
 pub(super) fn read_inline_file(

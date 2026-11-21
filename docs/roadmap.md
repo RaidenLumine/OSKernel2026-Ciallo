@@ -20,7 +20,7 @@ and the decision the level turned on.
 | 3 | the process model | **done** |
 | 4 | time and randomness | **done** |
 | 5 | the network | **done** |
-| 6 | the filesystems | **in progress**: all ten formats moved; `erofs` writes per [RFC 0009](rfcs/0009-let-erofs-write-on-the-volumes-it-can-read.md), `squashfs` per [RFC 0010](rfcs/0010-let-squashfs-write-in-place-on-one-block-files.md), and `xfs`'s in-place path is [RFC 0011](rfcs/0011-let-xfs-write-into-the-extents-a-file-already-has.md), so `btrfs` is the one still owed |
+| 6 | the filesystems | **in progress**: all ten formats moved; `erofs` writes per [RFC 0009](rfcs/0009-let-erofs-write-on-the-volumes-it-can-read.md), `squashfs` per [RFC 0010](rfcs/0010-let-squashfs-write-in-place-on-one-block-files.md), and `xfs` has an in-place write into existing extents per [RFC 0011](rfcs/0011-let-xfs-write-into-the-extents-a-file-already-has.md), so `btrfs` is the one still owed |
 | 7 | the drivers | **done but for two placeholders** (VIRGL has no machine to prove; `e1000` and `sound` are reserved, not blocked) |
 | 7.5 | the defects a contributor found | **done**, every one closed with a test that fails without the fix |
 | 8 | the mechanisms the numbers name | **done but for three rows**: introspection seven of nine per [RFC 0007](rfcs/0007-give-the-kernel-a-log-ring-and-a-call-that-reads-it.md), io_uring refused, power, audit and policy five of eleven |
@@ -361,7 +361,7 @@ carried over and, where a write path was missing, built:
 |---|---|---|
 | `ext4` | `fs/src/ext4/` | reads and writes; extent tree, an indirect fallback, and the JBD2 journal replayed and written |
 | `f2fs` | `fs/src/f2fs/` | reads and writes; log-structured appends, NAT/SIT caches, two checkpoint copies |
-| `xfs` | `fs/src/xfs/` | **read-only**; B+tree extent and directory readers, journal replay, and every mutation refused in its own `FileSystem` impl |
+| `xfs` | `fs/src/xfs/` | B+tree extent and directory readers, journal replay, an in-place write into extents a file already has per RFC 0011, and the eight metadata mutations refused |
 | `fat32` | `fs/src/fat32/` | reads and writes; FAT12 12-bit packing, FSInfo, LFN sets |
 | `exfat` | `fs/src/exfat/` | reads and writes; the checksummed boot region, 32-bit FAT plus allocation bitmap, NoFatChain streams |
 | `iso9660` | `fs/src/iso9660/` | reads and writes; whole write path, with path tables rebuilt from the tree |

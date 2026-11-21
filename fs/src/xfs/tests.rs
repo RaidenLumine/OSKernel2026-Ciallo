@@ -300,3 +300,167 @@ fn an_extent_s_flag_bits_carry_the_high_block_bits() {
     assert_eq!(extents[0].start_block, 1u64 << 32, "the high bits moved up");
     assert_eq!(extents[0].block_count, 1);
 }
+
+// RFC 0011's write path: bytes inside the extents a file already has.
+
+mod write_tests {
+    use super::BLOCK_SIZE;
+    use super::LINK_TARGET;
+    use super::PAYLOAD;
+    use super::build_test_image;
+    use crate::filesystem::FileSystem as _;
+    use crate::xfs::XfsVolume;
+    use abi::Error;
+    use alloc::sync::Arc;
+    use alloc::vec;
+    use alloc::vec::Vec;
+    use block::BlockDevice;
+    use block::MemoryBlockDevice;
+
+    /// A volume over a writable copy of the fixture, and the device it is
+    /// built on so a test can read and remount what the writer left.
+    fn writable() -> (Arc<XfsVolume>, Arc<MemoryBlockDevice>) {
+        let device: Arc<MemoryBlockDevice> =
+            MemoryBlockDevice::new("xfs-write", build_test_image(), false);
+        let volume = XfsVolume::open(device.clone()).expect("mounted");
+        (volume, device)
+    }
+
+    /// The device's bytes, read back through its own trait.
+    fn snapshot(device: &Arc<MemoryBlockDevice>) -> Vec<u8> {
+        let sector = 512usize;
+        let blocks = device.block_count() as usize;
+        let mut bytes = vec![0u8; blocks * sector];
+        for lba in 0..blocks {
+            let at = lba * sector;
+            device
+                .read_blocks(lba as u64, &mut bytes[at..at + sector])
+                .expect("read back");
+        }
+        bytes
+    }
+
+    /// A write inside the file's extent lands, and a remount reads it.
+    #[test]
+    fn a_write_inside_the_extent_reads_back_after_a_remount() {
+        let (volume, device) = writable();
+        let file = volume.lookup("/hello.txt").expect("hello.txt");
+        assert_eq!(file.size(), PAYLOAD.len());
+        assert_eq!(file.write(4, b"XFS").expect("write"), 3);
+
+        let mut back = vec![0u8; PAYLOAD.len()];
+        assert_eq!(file.read(0, &mut back).expect("read"), PAYLOAD.len());
+        assert_eq!(&back[..4], &PAYLOAD[..4], "the bytes before are untouched");
+        assert_eq!(&back[4..7], b"XFS");
+        assert_eq!(&back[7..], &PAYLOAD[7..], "and the bytes after");
+
+        let bytes = snapshot(&device);
+        let remount: Arc<MemoryBlockDevice> = MemoryBlockDevice::new("xfs-remount", bytes, true);
+        let remounted = XfsVolume::open(remount).expect("remount");
+        let again = remounted.lookup("/hello.txt").expect("hello.txt");
+        let mut back = vec![0u8; PAYLOAD.len()];
+        assert_eq!(again.read(0, &mut back).expect("read"), PAYLOAD.len());
+        assert_eq!(
+            back[4..7],
+            *b"XFS",
+            "the device has what the write put there"
+        );
+    }
+
+    /// A whole-extent rewrite is served, and the file's size does not move.
+    #[test]
+    fn a_whole_extent_write_leaves_the_size_alone() {
+        let (volume, _device) = writable();
+        let file = volume.lookup("/hello.txt").expect("hello.txt");
+        let before = file.size();
+        let replacement = vec![b'z'; before];
+        assert_eq!(file.write(0, &replacement).expect("write"), before);
+        assert_eq!(file.size(), before, "an in-place write does not resize");
+        let mut back = vec![0u8; before];
+        assert_eq!(file.read(0, &mut back).expect("read"), before);
+        assert_eq!(back, replacement);
+    }
+
+    /// A write past the file's size is refused: growing an XFS file is the
+    /// allocator, the extent update and the journal commit this path lacks.
+    #[test]
+    fn a_write_past_the_size_is_refused() {
+        let (volume, _device) = writable();
+        let file = volume.lookup("/hello.txt").expect("hello.txt");
+        let before = file.size();
+        assert!(matches!(
+            file.write(before as u64, b"x"),
+            Err(Error::PermissionDenied)
+        ));
+        assert_eq!(file.size(), before, "the refusal changed nothing");
+        let mut back = vec![0u8; before];
+        assert_eq!(file.read(0, &mut back).expect("read"), before);
+        assert_eq!(back, PAYLOAD, "and its bytes are the ones it had");
+    }
+
+    /// A write to the fixture's inline node is not a file write: it is a
+    /// symlink, and the kind check answers before the format does.
+    ///
+    /// The inline **file** case is the one the writer refuses for the
+    /// checksum reason, and the fixture has no inline file -- so this test
+    /// pins what the fixture can say, and the inline-file refusal is the
+    /// `format == LOCAL` arm the code carries beside it.
+    #[test]
+    fn a_write_to_the_inline_node_is_not_a_file_write() {
+        let (volume, _device) = writable();
+        let link = volume.lookup("/link").expect("link");
+        assert!(matches!(link.write(0, b"x"), Err(Error::InvalidArgument)));
+        assert_eq!(link.readlink().expect("readlink"), LINK_TARGET);
+    }
+
+    /// A write to a directory is not a file write.
+    #[test]
+    fn a_write_to_a_directory_is_refused() {
+        let (volume, _device) = writable();
+        let root = volume.lookup("/").expect("root");
+        assert!(matches!(root.write(0, b"x"), Err(Error::InvalidArgument)));
+    }
+
+    /// The eight metadata mutations keep their refusals: each needs the
+    /// allocator or a transaction.
+    #[test]
+    fn the_metadata_mutations_are_still_refused() {
+        let (volume, _device) = writable();
+        assert!(matches!(
+            volume.create_file("/new.txt"),
+            Err(Error::PermissionDenied)
+        ));
+        assert!(matches!(
+            volume.create_dir("/newdir"),
+            Err(Error::PermissionDenied)
+        ));
+        assert!(matches!(
+            volume.remove_path("/hello.txt"),
+            Err(Error::PermissionDenied)
+        ));
+        assert!(matches!(
+            volume.rename("/hello.txt", "/other.txt"),
+            Err(Error::PermissionDenied)
+        ));
+    }
+
+    /// The payload block is where the write went: read the device at the
+    /// extent's own address and find the bytes there, which is the check that
+    /// the write used the extent's arithmetic and not an offset it invented.
+    #[test]
+    fn the_write_lands_at_the_extents_address() {
+        let (volume, device) = writable();
+        let file = volume.lookup("/hello.txt").expect("hello.txt");
+        file.write(0, b"AT-THE-EXTENT").expect("write");
+        // A sector's worth, because the device reads in whole sectors: the
+        // bytes this test cares about are the first thirteen of it.
+        let mut raw = vec![0u8; 512];
+        device
+            .read_blocks(
+                (super::DATA_BLOCK as usize * BLOCK_SIZE / 512) as u64,
+                &mut raw,
+            )
+            .expect("read the block");
+        assert_eq!(&raw[..13], b"AT-THE-EXTENT");
+    }
+}

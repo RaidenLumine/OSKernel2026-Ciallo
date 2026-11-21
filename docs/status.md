@@ -3610,14 +3610,25 @@ ones a demonstration needs.  The ten are proven by the host suites and by one
 harness, and the evidence is named here so a reader can re-run it rather than
 take the word "ported".
 
-**Eight formats write, two read, and the FUSE client is the protocol.**
+**Nine formats write, one reads, and the FUSE client is the protocol.**
 `ext4`, `f2fs`, `fat32`, `exfat`, `iso9660`, `ntfs` and, since
-[RFC 0009](rfcs/0009-let-erofs-write-on-the-volumes-it-can-read.md),
-`erofs` implement `FileSystem` and answer creates and writes, and `squashfs`
-answers an in-place write since
-[RFC 0010](rfcs/0010-let-squashfs-write-in-place-on-one-block-files.md);
-`xfs` and `btrfs` refuse every mutation in their own impls; `fuse` sends each
-mutation to the program on the other side, so its writes are that program's.  Three of the four that stayed readers are the old tree's answer
+[RFC 0009](rfcs/0009-let-erofs-write-on-the-volumes-it-can-read.md), `erofs`
+implement `FileSystem` and answer creates and writes; `squashfs` and `xfs`
+answer in-place writes since
+[RFC 0010](rfcs/0010-let-squashfs-write-in-place-on-one-block-files.md) and
+[RFC 0011](rfcs/0011-let-xfs-write-into-the-extents-a-file-already-has.md);
+`btrfs` refuses every mutation in its own impl; `fuse` sends each mutation to
+the program on the other side, so its writes are that program's.
+
+`xfs` writes into the extents a file already has, and nothing else.  Its own
+module header names what a **full** write path needs -- "allocation,
+transaction, journal commit, the format's hardest third" -- and an in-place
+write needs none of the three: it allocates nothing, changes no extent, and
+touches only data blocks, which XFS does not journal.  A write past the size
+is `PermissionDenied` and is a growth; an inline file is refused because its
+bytes live in a checksummed inode buffer; the eight metadata mutations are
+unchanged.  The cost is stated rather than hidden: an in-place write is not
+crash-atomic, and the remedy is the caller's -- one call, or a rename.  Three of the four that stayed readers are the old tree's answer
 carried over: `xfs` answered `PermissionDenied` to every write there too, and
 the two compressed formats have no write path in either tree.
 
@@ -3659,7 +3670,7 @@ and mount it, so no test depends on an image nobody rebuilt:
 - `cargo test -p fs ntfs`, 106, over a fixture built to the structures the
   write path touches; two more are `#[ignore]`d and driven by the harness
   below.
-- `cargo test -p fs xfs`, `squashfs`, `erofs`, `btrfs`, 9, 40, 17 and 12.
+- `cargo test -p fs xfs`, `squashfs`, `erofs`, `btrfs`, 16, 40, 17 and 12.
 
 **The one foreign judge.**  `sh scripts/check-ntfs-image.sh` makes a volume
 with `mkntfs`, injects a file with `ntfscp`, a name and bytes this tree never

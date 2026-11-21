@@ -1,6 +1,6 @@
 # RFC 0011: Let XFS write into the extents a file already has
 
-- **Status:** Proposed
+- **Status:** Implemented
 - **Author(s):** Raiden Lumine <2557597107@qq.com>
 - **Date:** 2026-11-21
 - **Supersedes:** none
@@ -170,11 +170,19 @@ The host suite, which is how this tree proves every filesystem -- none of the
 ten is mounted by a boot.
 
 **The tests**, over the fixture the reader's tests already build: a write
-inside the file's extent reads back through a fresh mount; a write crossing
-an extent boundary splits and lands on both sides, with a second extent in
-the fixture for it; a write past the size is refused and the file is
-unchanged; a write to an inline file is refused; and the eight metadata
-mutations keep their refusals.
+inside the file's extent reads back through a fresh mount; a whole-extent
+write leaves the size alone; the write lands at the **extent's own address**,
+read back from the device at `DATA_BLOCK` rather than through the reader; a
+write past the size is refused and the file's bytes are the ones it had; a
+write to the fixture's inline node is `InvalidArgument` because it is a
+symlink; and the four metadata mutations this fixture can reach keep their
+refusals.
+
+The inline-**file** arm and the cross-extent split are the two the fixture
+cannot reach: it has no inline file and its one file has a single extent.
+Both are the code's own arms and neither is claimed as proven here.  A
+fixture that grew an inline file and a second extent is the change that would
+prove them, and it is named rather than left to a reader to notice.
 
 **The mutations**, two: skip the split at an extent boundary, so a
 cross-extent write lands entirely in the first extent's tail and the bytes
