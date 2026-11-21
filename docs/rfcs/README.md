@@ -127,6 +127,7 @@ its status says which of the two happened.
 | [0007](0007-give-the-kernel-a-log-ring-and-a-call-that-reads-it.md) | Implemented | Give the kernel a log ring, and a call that reads it |
 | [0008](0008-narrow-a-handle-before-it-is-given-away.md) | Implemented | Narrow a handle before it is given away |
 | [0009](0009-let-erofs-write-on-the-volumes-it-can-read.md) | Implemented | Let EROFS write, on the volumes this driver can already read |
+| [0010](0010-let-squashfs-write-in-place-on-one-block-files.md) | Proposed | Let SquashFS write, in place, on the one-block files it reads |
 <!-- rfcs-table:end -->
 
 The table is generated from the documents between the two markers above.  Each

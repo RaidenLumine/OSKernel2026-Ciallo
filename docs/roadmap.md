@@ -20,7 +20,7 @@ and the decision the level turned on.
 | 3 | the process model | **done** |
 | 4 | time and randomness | **done** |
 | 5 | the network | **done** |
-| 6 | the filesystems | **in progress**: all ten formats moved; `erofs` writes per [RFC 0009](rfcs/0009-let-erofs-write-on-the-volumes-it-can-read.md), and `xfs`, `btrfs` and `squashfs` are each still owed a write path and an RFC |
+| 6 | the filesystems | **in progress**: all ten formats moved; `erofs` writes per [RFC 0009](rfcs/0009-let-erofs-write-on-the-volumes-it-can-read.md), `squashfs`'s in-place path is [RFC 0010](rfcs/0010-let-squashfs-write-in-place-on-one-block-files.md), and `xfs` and `btrfs` are each still owed one |
 | 7 | the drivers | **done but for two placeholders** (VIRGL has no machine to prove; `e1000` and `sound` are reserved, not blocked) |
 | 7.5 | the defects a contributor found | **done**, every one closed with a test that fails without the fix |
 | 8 | the mechanisms the numbers name | **done but for three rows**: introspection seven of nine per [RFC 0007](rfcs/0007-give-the-kernel-a-log-ring-and-a-call-that-reads-it.md), io_uring refused, power, audit and policy five of eleven |
@@ -187,7 +187,7 @@ The rows below are the ones left.  The levels that landed took every row whose
 |---|---|---|
 | **threads** | no, one task per process | no |
 | **pass a handle to another process** | no, `Descriptor` has eighteen variants but none of them is one a program may give away | no |
-| a write path for `xfs`, `squashfs` or `btrfs` | the readers are whole, and `erofs`'s writer landed with RFC 0009 | no; each is its own RFC |
+| a write path for `xfs` or `btrfs` | the readers are whole; RFC 0009 landed `erofs`, RFC 0010 adds SquashFS's in-place write | no; each is its own RFC |
 | io_uring, GPU 3D, seccomp, ptrace | no | no, twenty-six numbers refused by name |
 
 ### The syscall census, by family
