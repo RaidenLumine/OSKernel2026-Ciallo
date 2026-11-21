@@ -73,14 +73,17 @@ because this build has no meaning for them: `Ptrace`, `Seccomp`,
 was on this list until RFC 0007 gave it a ring to read.  The list is written
 here rather than derived, because a script that guessed which branches refuse
 was measured doing it wrong: a first attempt reported `GetPid`, `Sleep` and
-`AcceptTcp` as refusals, all three of which serve.  **170 numbers serve and 26
-refuse** of the 198 declared, and the two lists are the claim.
+`AcceptTcp` as refusals, all three of which serve.  **176 numbers serve and 25
+refuse** of the 201 declared, and the two lists are the claim.
 
-A refusal is a decision and is tested: each one's exercise asserts that the call
-answers an error, so a later commit that turned one into a success without
-implementing it would fail a boot.  What none of the twenty-six has is a
-mechanism behind it, and the family comment beside each says which mechanism is
-missing.
+A refusal is a decision, and what makes it one is the comment beside it: the
+family comment says which mechanism is missing, and a later commit that turned
+the refusal into a success without that mechanism would be a call answering
+about work nothing did.  Each refusal is also asserted by a boot -- the
+exercises that call one and require an error -- so the list has evidence
+behind it rather than only prose.  What it does **not** have is a mechanical
+count: a script that guessed which branches refuse was measured doing it
+wrong, and the number is checked against this list by reading it.
 
 The boot's own line, `syscall table installed, 100 number(s) served`, counts
 only the registry's half, the numbers whose handler functions live in
@@ -189,7 +192,7 @@ The rows below are the ones left.  The levels that landed took every row whose
 | **threads** | no, one task per process | no |
 | **pass a handle to another process** | no, `Descriptor` has eighteen variants but none of them is one a program may give away | no |
 | a write path for `btrfs` | the readers are whole; RFC 0009 landed `erofs`, 0010 `squashfs`, 0011 `xfs`, 0012 `btrfs` | **done**, with the checksum tree named as the remaining project |
-| io_uring, GPU 3D, seccomp, ptrace | no | no, twenty-six numbers refused by name |
+| io_uring, GPU 3D, seccomp, ptrace | no | no, twenty-five numbers refused by name |
 
 ### The syscall census, by family
 
