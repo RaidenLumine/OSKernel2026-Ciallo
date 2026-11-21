@@ -25,7 +25,7 @@ and the decision the level turned on.
 | 7.5 | the defects a contributor found | **done**, every one closed with a test that fails without the fix |
 | 8 | the mechanisms the numbers name | **done but for three rows**: introspection six of nine, io_uring refused, power, audit and policy five of eleven |
 | 9 | the programs | **done** |
-| 10 | the device model | **first slice landed**: a service handle opens and submits per [RFC 0005](rfcs/0005-let-a-program-give-a-handle-to-another-process.md); the transfer is the next slice |
+| 10 | the device model | **in progress**: a handle opens, submits and moves per [RFC 0005](rfcs/0005-let-a-program-give-a-handle-to-another-process.md), and the device behind the trait is proposed in [RFC 0006](rfcs/0006-put-a-device-behind-the-service-trait.md) |
 
 The one line to read if reading one line: **the next work is Level 10's
 decision, or a write path for one of the four read-only filesystem formats, or
@@ -621,8 +621,11 @@ decision the implementation follows, and its status is **Implemented**: a
 handle opens by name, submits, and moves between processes, which is the
 mechanism the four questions were asked to shape.  What the level does not
 have is the thing the RFC names as the larger half, a **device** behind the
-service trait, whose request carries bytes safely; it is listed last
-because the decisions above it are the part that made the mechanism small.
+service trait, whose request carries bytes safely; that decision is now
+written as [RFC 0006](rfcs/0006-put-a-device-behind-the-service-trait.md),
+status **Proposed** -- the boot's block device under the name `block`, a byte
+submit that copies into kernel memory and parks, and the tick as the poller
+that wakes it -- and its implementation is the next slice once accepted.
 
 ### In parallel, the drivers
 
