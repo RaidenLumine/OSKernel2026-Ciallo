@@ -1,6 +1,6 @@
 # RFC 0007: Give the kernel a log ring, and a call that reads it
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Author(s):** Raiden Lumine <2557597107@qq.com>
 - **Date:** 2026-11-21
 - **Supersedes:** none

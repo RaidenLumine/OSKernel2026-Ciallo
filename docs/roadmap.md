@@ -23,7 +23,7 @@ and the decision the level turned on.
 | 6 | the filesystems | **mostly done**: all ten formats moved; four are readers by record, and a write path for any of them is its own RFC |
 | 7 | the drivers | **done but for two placeholders** (VIRGL has no machine to prove; `e1000` and `sound` are reserved, not blocked) |
 | 7.5 | the defects a contributor found | **done**, every one closed with a test that fails without the fix |
-| 8 | the mechanisms the numbers name | **done but for three rows**: introspection seven of nine after [RFC 0007](rfcs/0007-give-the-kernel-a-log-ring-and-a-call-that-reads-it.md), io_uring refused, power, audit and policy five of eleven |
+| 8 | the mechanisms the numbers name | **done but for three rows**: introspection seven of nine, with [RFC 0007](rfcs/0007-give-the-kernel-a-log-ring-and-a-call-that-reads-it.md) **accepted** and its implementation next, io_uring refused, power, audit and policy five of eleven |
 | 9 | the programs | **done** |
 | 10 | the device model | **done for this tree**: a handle opens, submits and moves per [RFC 0005](rfcs/0005-let-a-program-give-a-handle-to-another-process.md), and the boot's block device is behind the trait per [RFC 0006](rfcs/0006-put-a-device-behind-the-service-trait.md); what remains is the narrowing decision both documents name as open |
 
@@ -32,7 +32,7 @@ remaining decision -- a rights mask on a handle -- or a write path for one of
 the four read-only filesystem formats, or the two rows Level 8 has left;
 everything else on this page is history that says why the state above is the
 state, and Level 8's `KernelLog` is [RFC 0007](rfcs/0007-give-the-kernel-a-log-ring-and-a-call-that-reads-it.md),
-waiting on acceptance.**
+accepted and being built.**
 
 ## The measurement, and when it was taken
 
