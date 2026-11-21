@@ -25,7 +25,7 @@ and the decision the level turned on.
 | 7.5 | the defects a contributor found | **done**, every one closed with a test that fails without the fix |
 | 8 | the mechanisms the numbers name | **done but for three rows**: introspection six of nine, io_uring refused, power, audit and policy five of eleven |
 | 9 | the programs | **done** |
-| 10 | the device model | **not started**, and gated on the questions below being answered in writing |
+| 10 | the device model | **decision accepted** in [RFC 0005](rfcs/0005-let-a-program-give-a-handle-to-another-process.md); the mechanism lands in slices, and none has started |
 
 The one line to read if reading one line: **the next work is Level 10's
 decision, or a write path for one of the four read-only filesystem formats, or
@@ -620,9 +620,9 @@ page once claimed.
 start before the four questions above are answered in writing.**  The answer
 is drafted: [RFC 0005](rfcs/0005-let-a-program-give-a-handle-to-another-process.md)
 answers all four, names the four numbers the first slice needs, and states
-what would prove it wrong.  Its status is the state of the decision;
-**Proposed** means the mechanism waits for the maintainer's acceptance, and
-the levels before this one do not depend on it either way.  It is listed last
+what would prove it wrong.  Its status is the state of the decision:
+**Accepted** means the design is the one the implementation follows, and the
+levels before this one do not depend on it either way.  It is listed last
 because it is the only one whose first step is a decision rather than a file.
 
 ### In parallel, the drivers

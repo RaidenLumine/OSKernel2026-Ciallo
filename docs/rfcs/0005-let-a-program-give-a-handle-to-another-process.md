@@ -1,6 +1,6 @@
 # RFC 0005: Let a program give a handle to another process
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Author(s):** Raiden Lumine <2557597107@qq.com>
 - **Date:** 2026-11-21
 - **Supersedes:** none
@@ -74,7 +74,7 @@ document does not reopen them.
 [`async_io/src/request.rs`](../../async_io/src/request.rs) defines `Request`
 as an id, two words the service defines, and a state.  The clock ignores both
 words and answers `Completion::ok(id, counter)` in the call.
-[`docs/async_io.md`](../../async_io.md) argues the position this RFC keeps:
+[`docs/async_io.md`](../async_io.md) argues the position this RFC keeps:
 the kernel supplies mechanism, and what a service does with a request is the
 service's.  The same document names what is still missing: a device behind the
 trait, and a request whose two words carry a buffer's address safely.
@@ -127,7 +127,7 @@ freeze is why neither answer can change under the caller.
 **It does not generalise to the other seventeen variants yet.**  A capability
 over "any object" needs an object identity the descriptor table does not have,
 and building one for eighteen variants with a single consumer is the bloat
-[`docs/async_io.md`](../../async_io.md) warns about.  The service is the one
+[`docs/async_io.md`](../async_io.md) warns about.  The service is the one
 object that already carries an identity and already has a caller waiting.
 When a second object kind needs a grant, this variant becomes a
 `(kind, object, rights)` and the change is mechanical; this document decides
@@ -188,7 +188,7 @@ does not guarantee: that the service accepts, how fast it answers, or that it
 is still running.  A dead service is a completion that never comes, and the
 remedy is the supervisor's, in user space, where a service that crashes can be
 restarted; the kernel growing "discovery", "migration" or "shared state" is
-the bloat [`docs/async_io.md`](../../async_io.md) refuses.
+the bloat [`docs/async_io.md`](../async_io.md) refuses.
 
 One consequence worth stating plainly: **a grant is not revocable.**  The
 kernel holds the object exactly as it held the donor's, and there is no
@@ -252,7 +252,7 @@ user space where a restart is possible.
   as deliberate, and because the supervisor's runbook is user space: a
   service that crashes must be restartable by the thing that declared it, and
   a kernel table that absorbed that list would have absorbed a policy
-  [`docs/async_io.md`](../../async_io.md) places outside the kernel.
+  [`docs/async_io.md`](../async_io.md) places outside the kernel.
 
 ## Drawbacks
 
@@ -330,7 +330,7 @@ this tree keeps relearning.
   the mask does not travel.
 - **A request whose bytes are a buffer.**  The two words carry an address and
   a length, and a device-backed service, the thing
-  [`docs/async_io.md`](../../async_io.md) calls the larger half, needs the
+  [`docs/async_io.md`](../async_io.md) calls the larger half, needs the
   borrowing discipline settled: copied at submit, never borrowed across a
   wait, and the queue's fixed entries do not hold pages.  This RFC's submit is
   scoped to the two words for exactly that reason, and the clock is the
@@ -338,6 +338,6 @@ this tree keeps relearning.
 - **Where a pending service's poll runs.**  The clock answers in the call, so
   no driver polls today.  A device behind the trait brings the question of
   which loop calls `poll`, and the answer is per driver, the same way
-  [`docs/async_io.md`](../../async_io.md) states it; this document only fixes
+  [`docs/async_io.md`](../async_io.md) states it; this document only fixes
   that the parked submitter is woken by the completion's key, and the tick is
   the first candidate the implementation should measure.
