@@ -23,14 +23,16 @@ and the decision the level turned on.
 | 6 | the filesystems | **mostly done**: all ten formats moved; four are readers by record, and a write path for any of them is its own RFC |
 | 7 | the drivers | **done but for two placeholders** (VIRGL has no machine to prove; `e1000` and `sound` are reserved, not blocked) |
 | 7.5 | the defects a contributor found | **done**, every one closed with a test that fails without the fix |
-| 8 | the mechanisms the numbers name | **done but for three rows**: introspection six of nine, io_uring refused, power, audit and policy five of eleven |
+| 8 | the mechanisms the numbers name | **done but for three rows**: introspection seven of nine after [RFC 0007](rfcs/0007-give-the-kernel-a-log-ring-and-a-call-that-reads-it.md), io_uring refused, power, audit and policy five of eleven |
 | 9 | the programs | **done** |
 | 10 | the device model | **done for this tree**: a handle opens, submits and moves per [RFC 0005](rfcs/0005-let-a-program-give-a-handle-to-another-process.md), and the boot's block device is behind the trait per [RFC 0006](rfcs/0006-put-a-device-behind-the-service-trait.md); what remains is the narrowing decision both documents name as open |
 
 The one line to read if reading one line: **the next work is Level 10's
-decision, or a write path for one of the four read-only filesystem formats, or
-the three Level 8 rows -- everything else on this page is history that says
-why the state above is the state.**
+remaining decision -- a rights mask on a handle -- or a write path for one of
+the four read-only filesystem formats, or the two rows Level 8 has left;
+everything else on this page is history that says why the state above is the
+state, and Level 8's `KernelLog` is [RFC 0007](rfcs/0007-give-the-kernel-a-log-ring-and-a-call-that-reads-it.md),
+waiting on acceptance.**
 
 ## The measurement, and when it was taken
 
@@ -501,9 +503,15 @@ each row and the decision behind it.
 7. **Identity.  Done.**  Six numbers, with the password stored as a per-write
    salt and a `pbkdf2` hash.  No call in this ABI verifies a password, which
    `docs/status.md` records.
-8. **Introspection.  Six of nine.**  The three listings, `Prctl`'s two name
-   options and the two affinity calls work.  `KernelLog`, `Ptrace` and
-   `Seccomp` are refused: no log ring, no debugger, no filter.
+8. **Introspection.  Seven of nine.**  The three listings, `Prctl`'s two
+   name options, the two affinity calls and `KernelLog` work.
+   [RFC 0007](rfcs/0007-give-the-kernel-a-log-ring-and-a-call-that-reads-it.md)
+   is the decision that served the log: a ring of the lines the kernel
+   already prints, filled by a sink in each machine's console writer, and a
+   call that reads it at an offset or probes its size.  `Ptrace` and
+   `Seccomp` stay refused, and they are the row's honest remainder: one
+   needs a debugger interface and one a filter, and this tree has decided
+   against both.
 9. **The app's own calls.  Thirteen of twenty-three.**  `ImagePath`,
    `ArgCount`, `ArgValue`, `EnvCount`, `EnvValue`, `CurrentDir`,
    `SetCurrentDir`, `Yield`, the three mount calls, `ListBlockDevices` and

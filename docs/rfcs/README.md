@@ -124,6 +124,7 @@ its status says which of the two happened.
 | [0004](0004-fan-a-wake-out-to-registered-waiters.md) | Implemented | Fan a wake out to the instances that registered |
 | [0005](0005-let-a-program-give-a-handle-to-another-process.md) | Implemented | Let a program give a handle to another process |
 | [0006](0006-put-a-device-behind-the-service-trait.md) | Implemented | Put a device behind the service trait |
+| [0007](0007-give-the-kernel-a-log-ring-and-a-call-that-reads-it.md) | Proposed | Give the kernel a log ring, and a call that reads it |
 <!-- rfcs-table:end -->
 
 The table is generated from the documents between the two markers above.  Each
