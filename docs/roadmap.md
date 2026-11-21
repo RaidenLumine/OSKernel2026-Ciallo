@@ -192,8 +192,6 @@ The rows below are the ones left.  The levels that landed took every row whose
 | capability | in the kernel | reachable from a program |
 |---|---|---|
 | **threads** | no, one task per process | no |
-
-| a write path for `btrfs` | the readers are whole; RFC 0009 landed `erofs`, 0010 `squashfs`, 0011 `xfs`, 0012 `btrfs` | **done**, with the checksum tree named as the remaining project |
 | io_uring, GPU 3D, seccomp, ptrace | no | no, refused by name (the list above) |
 
 ### The syscall census, by family
@@ -215,7 +213,7 @@ refused pair:
 
 | family | numbers | in the kernel today |
 |---|---|---|
-| introspection and scheduling (`ListProcesses`, `ListThreads`, `ListProcessFaults`, `KernelLog`, `Prctl`, `Ptrace`, `Seccomp`, `SchedSetAffinity`, `SchedGetAffinity`) | 9 | six serve and three refuse: the listing and the two affinity calls work, `KernelLog` has no ring, `Ptrace` has no debugger and `Seccomp` has no filter |
+| introspection and scheduling (`ListProcesses`, `ListThreads`, `ListProcessFaults`, `KernelLog`, `Prctl`, `Ptrace`, `Seccomp`, `SchedSetAffinity`, `SchedGetAffinity`) | 9 | seven serve and two refuse: the three listings, `Prctl`'s two name options, the two affinity calls and `KernelLog` work; `Ptrace` has no debugger and `Seccomp` no filter (RFC 0007 served the log) |
 | io_uring (`IoUringSetup`, `IoUringEnter`) | 2 | none, and it is a second way to do what the calls above already do |
 
 The two rows sum to five, and the other twenty-one refusals are spread across
@@ -240,6 +238,73 @@ better table, it is a narrower table: five families came off it entirely when
 they finished, which is why the two rows above are the whole of what is left.
 The day a row goes from "none" to "done" it comes off this file and
 `docs/status.md` gains the boot line that says so.
+
+### What the tree this replaced had, and this one does not
+
+`docs/migration.md` says it is not an inventory of the old tree, and it is
+right that a list of what the old tree had goes stale.  What it does not say is
+that **some of the old tree's subsystems are not here at all**, and a reader
+who assumes the tree is complete has no way to find out.  So this is the one
+place the absence is written down, with the command that produces it rather
+than a count.
+
+The groupings below are by what the code does.  Each is a subsystem the old
+tree carried and this one has no module for; none of them is a level on this
+page, and none is blocked on anything above.
+
+**Storage-adjacent machinery**, in `fs/` of the old tree and absent here:
+partition-table parsing, an installer, LUKS2 and the crypto device it opens,
+a device filesystem, and the image-layout and write-location arithmetic the
+installer used.  What this tree has instead is one volume the boot builds and
+formats through PyroFS; what it does not have is anything that would manage a
+disk an installer had laid out.
+
+**Network protocols**, in `network/` and absent here: SCTP, multipath routing,
+WireGuard, PPP and PPPoE, mDNS, NTP, and the network profiler.  What this tree
+has is Ethernet through TCP and UDP, TLS and X.509, IPsec, DCCP, DHCP, DNS and
+the filter, which is the set its levels needed; what it does not have is the
+long tail of protocols the old tree carried.
+
+**Kernel services**, in `kernel/` and absent here: `procfs` and `servicefs`
+(the two synthetic filesystems the old tree exposed state through), an OOM
+handler, a maintenance loop, NMI handling, softirqs, CPU topology, a heartbeat,
+a workload generator and a performance baseline harness.  What this tree does
+instead of the synthetic filesystems is `ListProcesses`, `ListThreads`,
+`ListProcessFaults` and `KernelLog` as calls; what it does not have is a
+`/proc`-shaped namespace.
+
+**Drivers**, in `drivers/` and absent here: Intel HDA audio, and the separate
+keyboard and mouse drivers the old tree had before its USB input path.  The
+`e1000` and `sound` crates here are placeholders with no device to drive, which
+`docs/status.md` records.
+
+**How to re-take this list.**  The old tree is at a fixed path and its modules
+are named; the comparison is a `comm` of the two listings, and the absences are
+the old side's names that nothing in this tree matches after the reorganisation
+(`tcp`/`udp` moved into `net/src/transport/`, `virtio_net` into
+`drivers/virtio/net/`, and so on, which is why a name match alone reports false
+misses and the list above was read rather than diffed):
+
+```sh
+# Names the old tree had under fs/, network/ and kernel/.
+for d in fs network kernel; do ls ../protofire/src/$d | sed 's/\.rs$//'; done \
+  | LC_ALL=C sort -u > /tmp/old.txt
+# Every file name in this tree, for a name that still exists somewhere.
+find . -name '*.rs' -not -path './target/*' | sed 's|.*/||; s/\.rs$//' \
+  | LC_ALL=C sort -u > /tmp/new.txt
+comm -23 /tmp/old.txt /tmp/new.txt
+```
+
+`LC_ALL=C` is not optional: `comm` needs both sides in one byte order, and with
+the host's locale the command above prints `comm: not in sorted order` and
+answers garbage.
+
+The output is a starting point and **not** a verdict.  Run on the tree as it
+stands, it names sixty old modules, and most are false misses: `btrfs`, `ext4`
+and `xfs` are here under `fs/src/`, `tls` and `sctp`-era names moved into
+`net/src/`, and `scheduler` is a directory.  That is why the five groups above
+were read by hand rather than taken from the command's output: the command
+finds the candidates, and the reading is what says which are gone.
 
 ---
 
