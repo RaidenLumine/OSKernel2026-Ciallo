@@ -309,6 +309,10 @@ pub const SYS_ARG_VALUE: usize = SyscallNumber::ArgValue as usize;
 pub const SYS_ENV_COUNT: usize = SyscallNumber::EnvCount as usize;
 /// The environment string a program was started with.
 pub const SYS_ENV_VALUE: usize = SyscallNumber::EnvValue as usize;
+/// `ServiceOpen`, a handle to the service a name names.
+pub const SYS_SERVICE_OPEN: usize = SyscallNumber::ServiceOpen as usize;
+/// `ServiceSubmit`, one request through a service handle.
+pub const SYS_SERVICE_SUBMIT: usize = SyscallNumber::ServiceSubmit as usize;
 /// `CurrentDir`, where a relative path resolves.
 pub const SYS_CURRENT_DIR: usize = SyscallNumber::CurrentDir as usize;
 /// `SetCurrentDir`, change where a relative path resolves.
@@ -1401,6 +1405,42 @@ pub fn sys_arg_value(buffer: &mut [u8]) -> usize {
 #[cfg(target_os = "none")]
 pub fn sys_env_count() -> usize {
     syscall6(SYS_ENV_COUNT, 0, 0, 0, 0, 0, 0)
+}
+
+/// `service_open(name)`: a handle to the service the name names.
+///
+/// The name is spelled as its bytes and its length, the way a path is; the
+/// descriptor that comes back is the handle, and a name the boot never
+/// installed answers `NotFound`.
+#[cfg(target_os = "none")]
+pub fn sys_service_open(name: &str) -> usize {
+    syscall6(
+        SYS_SERVICE_OPEN,
+        name.as_ptr() as usize,
+        name.len(),
+        0,
+        0,
+        0,
+        0,
+    )
+}
+
+/// `service_submit(descriptor, argument, length)`: one request through a
+/// handle, answered with the completion's value.
+///
+/// The two words are the request's own, opaque to the kernel and read by the
+/// service; the clock ignores both and answers the machine's counter.
+#[cfg(target_os = "none")]
+pub fn sys_service_submit(descriptor: usize, argument: u64, length: usize) -> usize {
+    syscall6(
+        SYS_SERVICE_SUBMIT,
+        descriptor,
+        argument as usize,
+        length,
+        0,
+        0,
+        0,
+    )
 }
 
 /// `env_value(buffer)`: the first environment string this program has.

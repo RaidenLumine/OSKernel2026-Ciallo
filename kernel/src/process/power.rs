@@ -71,13 +71,12 @@ pub(crate) fn serve_power(
     if number == SyscallNumber::CpufreqSet as usize
         || number == SyscallNumber::CpufreqSetGovernor as usize
         || number == SyscallNumber::CpufreqGetTemp as usize
-        || number == SyscallNumber::ServiceDeclare as usize
-        || number == SyscallNumber::ServiceStartAll as usize
         || number == SyscallNumber::InstallPackage as usize
     {
         // No architecture here sets a frequency, none reads a temperature, and
-        // this tree has no service manager and no package manager.  Each
-        // success would tell a caller something happened that did not.
+        // this tree has no package manager.  Each success would tell a caller
+        // something happened that did not.  The two service calls are refused
+        // in `service`, where their table is, and RFC 0005 is the reason.
         return Some(CallOutcome::Return(abi::syscall::encode_error(
             Error::NotImplemented,
         )));

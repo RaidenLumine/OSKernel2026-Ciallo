@@ -2942,7 +2942,7 @@ than the list.
 |---|---|---|
 | the memory layer | **done**, `Mmap`, `Munmap`, `Brk`, `ReclaimPages` served | the `program memory call` lines below |
 | a process a program can start | **done**, `SpawnProcess` plus the six signal calls | `process 1 spawned /bin/shell as pid 5` |
-| a way to reach the table from ring 3 | **done**, 196 numbers have a branch, 168 serve, the registry holding 100 of them | `syscall table installed, 100 number(s) served` |
+| a way to reach the table from ring 3 | **done**, 198 numbers have a branch, 170 serve, the registry holding 100 of them | `syscall table installed, 100 number(s) served` |
 | **a handle that can be given away** | **not started** | `Descriptor` has eighteen variants, and not one of them is something a program may hand to another process |
 
 The last one is the one that matters now, and the fourth line of the old list
@@ -3172,8 +3172,8 @@ side's build rather than drifting until a host test notices.
 
 Verified by the lines above on every machine, by the gate's required lines
 for the spawn, the two waits and the suspend, and by `protofire: syscall
-table installed, 100 number(s) served` with **168 of the 196** reachable from
-ring 3 and 28 refused by name.
+table installed, 100 number(s) served` with **170 of the 198** reachable from
+ring 3 and 26 refused by name.
 
 **A shell that runs commands, and the console read behind it.**  `/bin/shell`
 buffers the bytes the keyboard sends, submits a line on `ret`, and serves six
@@ -3247,7 +3247,7 @@ The exec block grew to 512 bytes for it: a worst-case legal spawn needs 300
 bytes from the block's header, and the 256 the first version reserved a
 worst-case spawn would have written past the block's top and into the
 hand-over push the size exists to protect.  `EnvValue` serving moves the
-census: **168 of the 196** numbers serve and 28 are refused by name.
+census: **170 of the 198** numbers serve and 26 are refused by name.
 
 **A supervisor holds what `init` declares.**  `/bin/service_manager` is the
 image's third program, started last on purpose -- everything the gate types
@@ -3391,7 +3391,7 @@ Two defects the first ring-3 boot of this found:
 
 Verified by the six lines above on every machine, by the gate's required lines
 for all four calls, and by `protofire: syscall table installed, 81 number(s)
-served` with **168 of the 196** served and 28 refused by name.
+served` with **170 of the 198** served and 26 refused by name.
 
 **The second CPU.**  A task is not pinned, so one that is preempted or woken
 is placed again, and the boot counts and names the placement.  Placement

@@ -480,6 +480,8 @@ impl Machine {
                 // counter.  A boot that printed the first without the second
                 // would have a table nothing could use.
                 ("protofire: services installed = ", false),
+                ("protofire: service handle opened for \"clock\"", true),
+                ("protofire: service submit answered the counter", true),
                 ("protofire: clock service answered ", false),
                 // The memory calls, answered by the kernel because a program
                 // cannot print a value.  `67` is `Mmap` and `92` is `Brk`; the
@@ -1934,6 +1936,8 @@ impl Machine {
                     // machine's own counter.  A boot that printed the first
                     // without the second would have a table nothing could use.
                     ("protofire: services installed = ", false),
+                    ("protofire: service handle opened for \"clock\"", true),
+                    ("protofire: service submit answered the counter", true),
                     ("protofire: clock service answered ", false),
                     // The memory calls, answered by the kernel because a
                     // program cannot print a value.  `67` is `Mmap` and `92` is
@@ -2461,6 +2465,8 @@ impl Machine {
                 // counter.  A boot that printed the first without the second
                 // would have a table nothing could use.
                 ("protofire: services installed = ", false),
+                ("protofire: service handle opened for \"clock\"", true),
+                ("protofire: service submit answered the counter", true),
                 ("protofire: clock service answered ", false),
                 // The memory calls, answered by the kernel because a program
                 // cannot print a value.  `67` is `Mmap` and `92` is `Brk`; the

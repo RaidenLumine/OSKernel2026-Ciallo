@@ -25,7 +25,7 @@ and the decision the level turned on.
 | 7.5 | the defects a contributor found | **done**, every one closed with a test that fails without the fix |
 | 8 | the mechanisms the numbers name | **done but for three rows**: introspection six of nine, io_uring refused, power, audit and policy five of eleven |
 | 9 | the programs | **done** |
-| 10 | the device model | **decision accepted** in [RFC 0005](rfcs/0005-let-a-program-give-a-handle-to-another-process.md); the mechanism lands in slices, and none has started |
+| 10 | the device model | **first slice landed**: a service handle opens and submits per [RFC 0005](rfcs/0005-let-a-program-give-a-handle-to-another-process.md); the transfer is the next slice |
 
 The one line to read if reading one line: **the next work is Level 10's
 decision, or a write path for one of the four read-only filesystem formats, or
@@ -56,27 +56,27 @@ echo "missing  $(comm -13 /tmp/served.txt /tmp/declared.txt | wc -l)"
 grep -E '^[0-9]+ ' scripts/layering.txt
 ```
 
-Four machines boot, and **196 of the 196 numbers have a branch**.  That is the
+Four machines boot, and **198 of the 198 numbers have a branch**.  That is the
 number the census command above answers, and it is the one to re-take rather
 than trust: it was 109 before shared memory landed and 102 before that, and the
 drift is the reason this paragraph names its command rather than stating the
 number twice.
 
-**A branch is not a service, and this paragraph says which is which.**  Twenty-eight
+**A branch is not a service, and this paragraph says which is which.**  Twenty-six
 numbers have a branch that answers `NotImplemented` by name, because this build
 has no meaning for them: `KernelLog`, `Ptrace`, `Seccomp`, `IoUringSetup`,
 `IoUringEnter`, `AppId`, `AppVersion`, `ManifestPath`, `CompactMemory`,
 `Mlock`, `Munlock`, `Madvise`, `RestartSyscall`, `RepairVolume`, `FuseMount`,
-the seven 3D `Gpu*` calls, `CpufreqSet`, `CpufreqSetGovernor`, `CpufreqGetTemp`,
-`ServiceDeclare`, `ServiceStartAll` and `InstallPackage`.  The list is written
+the seven 3D `Gpu*` calls, `CpufreqSet`, `CpufreqSetGovernor`,
+`CpufreqGetTemp` and `InstallPackage`.  The list is written
 here rather than derived, because a script that guessed which branches refuse
 was measured doing it wrong: a first attempt reported `GetPid`, `Sleep` and
-`AcceptTcp` as refusals, all three of which serve.  **168 numbers serve and 28
-refuse**, and the two lists are the claim.
+`AcceptTcp` as refusals, all three of which serve.  **170 numbers serve and 26
+refuse** of the 198 declared, and the two lists are the claim.
 
 A refusal is a decision and is tested: each one's exercise asserts that the call
 answers an error, so a later commit that turned one into a success without
-implementing it would fail a boot.  What none of the twenty-eight has is a
+implementing it would fail a boot.  What none of the twenty-six has is a
 mechanism behind it, and the family comment beside each says which mechanism is
 missing.
 
@@ -115,7 +115,7 @@ the three machine crates twice, inside `arch/` and on their own.
 | `unicode` | character conversion and normalisation |
 | `rights` | two constants and **no consumer**, reserved for Level 10's decision |
 | `audit` | an audit record and its ring |
-| `abi` | error codes, the 196 syscall numbers, the wire records, boot information |
+| `abi` | error codes, the 198 syscall numbers, the wire records, boot information |
 
 ### Tools a host can test
 
@@ -187,11 +187,11 @@ The rows below are the ones left.  The levels that landed took every row whose
 | **threads** | no, one task per process | no |
 | **pass a handle to another process** | no, `Descriptor` has eighteen variants but none of them is one a program may give away | no |
 | a write path for `xfs`, `squashfs`, `erofs` or `btrfs` | the readers are whole | no; each is its own RFC |
-| io_uring, GPU 3D, seccomp, ptrace | no | no, twenty-eight numbers refused by name |
+| io_uring, GPU 3D, seccomp, ptrace | no | no, twenty-six numbers refused by name |
 
 ### The syscall census, by family
 
-Of 196 numbers, **168 serve**.  Each of the other 28 has a branch that answers
+Of 198 numbers, **170 serve**.  Each of the other 26 has a branch that answers
 `NotImplemented`, and they are refused for a reason rather than left unserved:
 no architecture here sets a CPU's frequency, none reads a temperature, no
 package manager and no shared submission ring, no debugger interface, no
@@ -210,11 +210,11 @@ refused pair:
 | introspection and scheduling (`ListProcesses`, `ListThreads`, `ListProcessFaults`, `KernelLog`, `Prctl`, `Ptrace`, `Seccomp`, `SchedSetAffinity`, `SchedGetAffinity`) | 9 | six serve and three refuse: the listing and the two affinity calls work, `KernelLog` has no ring, `Ptrace` has no debugger and `Seccomp` has no filter |
 | io_uring (`IoUringSetup`, `IoUringEnter`) | 2 | none, and it is a second way to do what the calls above already do |
 
-The two rows sum to five, and the other twenty-three refusals are spread across
+The two rows sum to five, and the other twenty-one refusals are spread across
 the families the measurement section names: seven 3D `Gpu*` calls, three CPU
-frequency calls, three package and service calls, three application-identity
-calls, four memory calls, `RestartSyscall`, and the filesystem's own
-`RepairVolume` and `FuseMount`.  Each number is assigned to one row by name, and
+frequency calls, one package call, three application-identity calls, four
+memory calls, `RestartSyscall`, and the filesystem's own `RepairVolume` and
+`FuseMount`.  Each number is assigned to one row by name, and
 the census's one judgement call is that assignment.  The counts come from the
 enum's names, which is how they can be re-taken: `comm -13` of the census
 command's two lists is the unserved set, and sorting it by hand into these rows
@@ -512,15 +512,14 @@ each row and the decision behind it.
    `FuseMount`.
 10. **io_uring.  Refused.**  A second way to do what every call above already
     does, and nothing needs it.
-11. **Power, audit and the policy's path rule.  Five of eleven.**
+11. **Power, audit and the policy's path rule.  Five of nine.**
     `CpufreqGet`, `CpufreqGetRange`, `AuditSetEnable`, `AuditReadLog` and
     `MacSetPathType` work.  Refused: the two frequency setters and
-    `CpufreqGetTemp`, because there is no interface and no sensor;
-    `ServiceDeclare` and `ServiceStartAll`, because the ABI's service calls
-    name a registry nothing fills; and `InstallPackage`, because it names a
-    package format this tree does not have.  Note that a **service manager
-    program** now exists and supervises by the process calls; what is refused
-    here is the kernel-side registry those two calls would read.
+    `CpufreqGetTemp`, because there is no interface and no sensor; and
+    `InstallPackage`, because it names a package format this tree does not
+    have.  `ServiceDeclare` and `ServiceStartAll` were on this row and came
+    off it: the service family serves a handle and a submit instead, on the
+    decision RFC 0005 records, and the runbook stays user space's.
 
 The GPU calls are two served and seven refused: `GpuDeviceInfo` and
 `GpuSetScanout` are real because Level 7's `virtio_gpu` is; the other seven
@@ -616,13 +615,10 @@ body Level 9 landed is the user-space half that was already possible without
 the decision, and it is the reason the remaining shape is narrower than this
 page once claimed.
 
-**Nothing in Level 10 is scheduled, and no work on the transfer itself should
-start before the four questions above are answered in writing.**  The answer
-is drafted: [RFC 0005](rfcs/0005-let-a-program-give-a-handle-to-another-process.md)
-answers all four, names the four numbers the first slice needs, and states
-what would prove it wrong.  Its status is the state of the decision:
-**Accepted** means the design is the one the implementation follows, and the
-levels before this one do not depend on it either way.  It is listed last
+**The transfer itself is the part not started, and it waits on nothing now:
+the four questions above are answered and accepted.**  [RFC 0005](rfcs/0005-let-a-program-give-a-handle-to-another-process.md)
+is the decision the implementation follows; its first slice, the open and the
+submit, is served, and the transfer is the next slice.  It is listed last
 because it is the only one whose first step is a decision rather than a file.
 
 ### In parallel, the drivers

@@ -295,6 +295,26 @@ pub(crate) enum Descriptor {
         /// The process that holds it, so its exit can release the name.
         owner: u32,
     },
+    /// A handle to a service the boot installed, named by the table.
+    ///
+    /// The `Shared` is the same `Arc` the table's lookup answered, so the
+    /// handle does not need the table after the open: the table is frozen at
+    /// boot and cannot lose an entry, and re-owning is one `Arc::clone` the
+    /// way a pipe's end re-owns.  The name is the table's own `&'static str`,
+    /// carried for the log a submit or a close prints.
+    ///
+    /// [`docs/rfcs/0005`](../../../../docs/rfcs/
+    /// 0005-let-a-program-give-a-handle-to-another-process.md) is the decision;
+    /// the submit is the route through [`async_io::Service`], and the kernel
+    /// checks the holder and nothing else about what the service is asked.
+    Service {
+        service: crate::service::table::Shared,
+        /// The name the open resolved, as the caller spelled it: the log a
+        /// submit prints is the holder's own spelling and not the table's.
+        name: alloc::string::String,
+        /// The process that holds it, so its exit can release it.
+        owner: u32,
+    },
 }
 
 /// A descriptor copied into another process, with that process as its owner.
@@ -413,6 +433,14 @@ impl Descriptor {
                 name: name.clone(),
                 owner,
             },
+            // The same `Arc`, not a copy of the service: the table is frozen
+            // and its entry is the one thing the handle names, so two
+            // processes on one handle submit to the one service.
+            Descriptor::Service { service, name, .. } => Descriptor::Service {
+                service: Arc::clone(service),
+                name: name.clone(),
+                owner,
+            },
         }
     }
 }
@@ -497,7 +525,8 @@ impl SyscallTable {
             | Some(Descriptor::Raw { owner, .. })
             | Some(Descriptor::DccpBound { owner, .. })
             | Some(Descriptor::DccpListener { owner, .. })
-            | Some(Descriptor::DccpConnection { owner, .. }) => Some(*owner),
+            | Some(Descriptor::DccpConnection { owner, .. })
+            | Some(Descriptor::Service { owner, .. }) => Some(*owner),
             None => None,
         }
     }
@@ -716,13 +745,16 @@ impl SyscallTable {
                     0
                 }
             }
-            // The four the kernel cannot answer.  See the doc comment above.
+            // The ones the kernel cannot answer.  See the doc comment above;
+            // a service handle is not a byte stream, so a poll on it is an
+            // error until a readiness question exists for one.
             Descriptor::UdpSocket { .. }
             | Descriptor::TcpStream { .. }
             | Descriptor::Raw { .. }
             | Descriptor::DccpBound { .. }
             | Descriptor::DccpListener { .. }
-            | Descriptor::DccpConnection { .. } => fs_abi::POLL_ERR,
+            | Descriptor::DccpConnection { .. }
+            | Descriptor::Service { .. } => fs_abi::POLL_ERR,
         }
     }
 
@@ -1420,7 +1452,8 @@ impl SyscallTable {
                 | Descriptor::Raw { owner, .. }
                 | Descriptor::DccpBound { owner, .. }
                 | Descriptor::DccpListener { owner, .. }
-                | Descriptor::DccpConnection { owner, .. } = descriptor
+                | Descriptor::DccpConnection { owner, .. }
+                | Descriptor::Service { owner, .. } = descriptor
                 && *owner == parent
             {
                 inherited.push((index, descriptor.for_owner(child)));
@@ -1481,7 +1514,8 @@ impl SyscallTable {
                 | Some(Descriptor::Raw { owner: held, .. })
                 | Some(Descriptor::DccpBound { owner: held, .. })
                 | Some(Descriptor::DccpListener { owner: held, .. })
-                | Some(Descriptor::DccpConnection { owner: held, .. }) => *held == owner,
+                | Some(Descriptor::DccpConnection { owner: held, .. })
+                | Some(Descriptor::Service { owner: held, .. }) => *held == owner,
                 None => false,
             };
             if owned {
@@ -1996,6 +2030,54 @@ pub fn attach_event(event: Arc<crate::eventfd::EventFd>, owner: u32) -> Option<u
         .lock()
         .as_mut()?
         .insert(Descriptor::Event { event, owner })
+        .ok()
+}
+
+/// The service a descriptor names, if it names one.
+///
+/// A clone of the `Shared`, for the reason [`event_at`] clones an event's: the
+/// caller holds it across a submit, and the table's lock must not be.  The
+/// owner check is the same one every descriptor call keeps, so a stale
+/// descriptor number is not a handle to somebody else's service.
+pub fn service_at(
+    descriptor: usize,
+    caller: Option<u32>,
+) -> Option<(crate::service::table::Shared, alloc::string::String)> {
+    let table = REGISTRY.lock();
+    let slot = table.as_ref()?.descriptors.get(descriptor)?.as_ref()?;
+    match slot {
+        Descriptor::Service { service, name, .. } => {
+            if let Some(holder) = caller {
+                let owned = match slot {
+                    Descriptor::Service { owner, .. } => *owner == holder,
+                    _ => false,
+                };
+                if !owned {
+                    return None;
+                }
+            }
+            Some((Arc::clone(service), name.clone()))
+        }
+        _ => None,
+    }
+}
+
+/// Register a handle to a boot-installed service, answering its descriptor.
+///
+/// The same facade as [`attach_event`], and `None` for the same reason.
+pub fn attach_service(
+    service: crate::service::table::Shared,
+    name: alloc::string::String,
+    owner: u32,
+) -> Option<usize> {
+    REGISTRY
+        .lock()
+        .as_mut()?
+        .insert(Descriptor::Service {
+            service,
+            name,
+            owner,
+        })
         .ok()
 }
 

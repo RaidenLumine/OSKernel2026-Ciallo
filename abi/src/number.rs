@@ -363,13 +363,26 @@ pub enum SyscallNumber {
     /// numbering rules allow, a new number, its own record, and
     /// `NetworkStatus` unchanged for the programs already built against it.
     Ipv6Status = 197,
+    /// service_open, a handle to the service a name names (#198).
+    ///
+    /// The handle names the boot-frozen table's entry, the caller submits
+    /// through it, and nothing here opens the table to runtime declaration.
+    /// RFC 0005 in `docs/rfcs/` is the decision, and it is why the two
+    /// runtime-declaration calls beside these stay refused.
+    ServiceOpen = 198,
+    /// service_submit, one request through a service handle (#199).
+    ///
+    /// The two words are the request's own `argument` and `length`, and the
+    /// answer is the completion's value.  A service that leaves the request
+    /// pending is the device-backed case RFC 0005 names as open.
+    ServiceSubmit = 199,
 }
 
 /// How many syscall numbers this build serves.
 ///
 /// The dispatch table is sized by it and a program's `SYSCALL_COUNT` must not
 /// exceed it, so it is public: it is the number both sides agree on.
-pub const PUBLIC_SYSCALL_COUNT: u32 = SyscallNumber::Ipv6Status as u32 + 1;
+pub const PUBLIC_SYSCALL_COUNT: u32 = SyscallNumber::ServiceSubmit as u32 + 1;
 
 #[cfg(test)]
 mod tests {
@@ -384,13 +397,18 @@ mod tests {
     /// nothing in the build says why.
     #[test]
     fn the_public_range_ends_at_the_last_number() {
-        assert_eq!(PUBLIC_SYSCALL_COUNT, SyscallNumber::Ipv6Status as u32 + 1);
+        assert_eq!(
+            PUBLIC_SYSCALL_COUNT,
+            SyscallNumber::ServiceSubmit as u32 + 1
+        );
         // The last number this build serves, pinned so that appending one is a
         // deliberate edit here rather than a count that moved on its own.  The
-        // two IPv6 numbers are the tail, and nothing about where they sit makes
+        // service numbers are the tail, and nothing about where they sit makes
         // them different from any other: before 1.0 no number is frozen.
         assert_eq!(SyscallNumber::WaitProcessOf as u32, 196);
         assert_eq!(SyscallNumber::Ipv6Status as u32, 197);
+        assert_eq!(SyscallNumber::ServiceOpen as u32, 198);
+        assert_eq!(SyscallNumber::ServiceSubmit as u32, 199);
     }
 
     /// A number, once assigned, never moves.

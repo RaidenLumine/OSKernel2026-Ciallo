@@ -276,7 +276,11 @@ fn set_current_dir(call: arch::CallFrame) -> CallOutcome {
 }
 
 /// Read a caller string with a bound.
-fn read_string(address: usize, length: usize, bound: usize) -> Option<alloc::string::String> {
+pub(crate) fn read_string(
+    address: usize,
+    length: usize,
+    bound: usize,
+) -> Option<alloc::string::String> {
     if length == 0 || length > bound {
         return None;
     }

@@ -2205,6 +2205,26 @@ pub extern "C" fn _start() -> ! {
     }
     user_abi::sys_write_debug(b"protofire: asked the display and refused a 3d context\n");
 
+    // The service handle, opened by name and driven from ring 3.
+    //
+    // The clock is the boot's own service, and this is the chain RFC 0005
+    // names: the open answers a descriptor because the table's lookup found
+    // the name, the submit's two words are the request's own and its answer
+    // is the completion's value, and the two readings are compared because
+    // two readings of one counter are readings and not constants.
+    let handle = insist(user_abi::sys_service_open("clock"));
+    // The service answers the counter, the same source `GetTimeOfDay` divides,
+    // so the one check a program can make without knowing the rate is that
+    // two readings do not go backwards: the clock's own exercise, through a
+    // handle this time.
+    let service_first = insist(user_abi::sys_service_submit(handle, 0, 0));
+    let service_second = insist(user_abi::sys_service_submit(handle, 0, 0));
+    if service_second < service_first {
+        sys_exit(321);
+    }
+    user_abi::sys_write_debug(b"protofire: service handle opened for \"clock\"\n");
+    user_abi::sys_write_debug(b"protofire: service submit answered the counter\n");
+
     // The supervisor, and the declaration that hands it a service.
     //
     // This process is the boot's declarer: the argument names the service and
