@@ -20,7 +20,7 @@ and the decision the level turned on.
 | 3 | the process model | **done** |
 | 4 | time and randomness | **done** |
 | 5 | the network | **done** |
-| 6 | the filesystems | **in progress**: all ten formats moved; `erofs` writes per [RFC 0009](rfcs/0009-let-erofs-write-on-the-volumes-it-can-read.md), `squashfs` per [RFC 0010](rfcs/0010-let-squashfs-write-in-place-on-one-block-files.md), and `xfs` has an in-place write into existing extents per [RFC 0011](rfcs/0011-let-xfs-write-into-the-extents-a-file-already-has.md), so `btrfs` is the one still owed |
+| 6 | the filesystems | **in progress**: all ten formats moved; `erofs` writes per [RFC 0009](rfcs/0009-let-erofs-write-on-the-volumes-it-can-read.md), `squashfs` per [RFC 0010](rfcs/0010-let-squashfs-write-in-place-on-one-block-files.md), and `xfs` has an in-place write per [RFC 0011](rfcs/0011-let-xfs-write-into-the-extents-a-file-already-has.md); `btrfs`'s is [RFC 0012](rfcs/0012-let-btrfs-write-into-an-uncompressed-extent.md), the narrowest of the four because its data checksums live in a tree this reader never parses |
 | 7 | the drivers | **done but for two placeholders** (VIRGL has no machine to prove; `e1000` and `sound` are reserved, not blocked) |
 | 7.5 | the defects a contributor found | **done**, every one closed with a test that fails without the fix |
 | 8 | the mechanisms the numbers name | **done but for three rows**: introspection seven of nine per [RFC 0007](rfcs/0007-give-the-kernel-a-log-ring-and-a-call-that-reads-it.md), io_uring refused, power, audit and policy five of eleven |
@@ -187,7 +187,7 @@ The rows below are the ones left.  The levels that landed took every row whose
 |---|---|---|
 | **threads** | no, one task per process | no |
 | **pass a handle to another process** | no, `Descriptor` has eighteen variants but none of them is one a program may give away | no |
-| a write path for `btrfs` | the readers are whole; RFC 0009 landed `erofs`, 0010 `squashfs`, 0011 `xfs` | no; `btrfs` is its own RFC |
+| a write path for `btrfs` | the readers are whole; RFC 0009 landed `erofs`, 0010 `squashfs`, 0011 `xfs`, 0012 `btrfs` | **done**, with the checksum tree named as the remaining project |
 | io_uring, GPU 3D, seccomp, ptrace | no | no, twenty-six numbers refused by name |
 
 ### The syscall census, by family
