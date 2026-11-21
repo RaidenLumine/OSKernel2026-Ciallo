@@ -155,9 +155,14 @@ pub fn set_log_sink(sink: fn(&[u8]))
 
 and each machine's `push` calls it, under its own line discipline rather than
 per byte: the sink is called **once per completed line**, with the line's
-bytes including its newline, at the same point `push` hands the line to the
-device.  Per line and not per byte, because the sink takes a lock and the lock
-is the thing a per-byte call would take once per character of the boot's log.
+bytes including its newline, **after** the device has the line and the
+console lock is released.  Per line and not per byte, because the sink takes a
+lock and the lock is the thing a per-byte call would take once per character
+of the boot's log; after the hand-over, because a sink that printed while a
+line was still buffered for the device put its own announcement in the middle
+of that line -- measured as `a program woke, 1 of themprotofire: the kernel log
+ring wrapped`, which is why the implementation calls it where it does and not
+at the point this paragraph first said.
 
 The sink is a plain `fn(&[u8])` rather than a closure for the reason the other
 three are: it is installed once, from the kernel, before any program runs, and

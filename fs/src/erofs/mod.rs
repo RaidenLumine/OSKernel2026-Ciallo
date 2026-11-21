@@ -1,7 +1,10 @@
 //! fs/src/erofs/mod.rs
 //!
 //! EROFS filesystem driver: superblock, inodes, directory/file I/O.
-//! EROFS (Enhanced Read-Only File System) read-only implementation.
+//! EROFS (Enhanced Read-Only File System) reads whole, and writes the shape
+//! this driver reads: a flat, uncompressed volume whose files are at most
+//! four direct blocks.  RFC 0009's decision is the write path, and every
+//! refusal outside it says its reason at its own doc comment.
 //!
 //! Implements the VFS [`crate::filesystem::FileSystem`] trait so
 //! EROFS-formatted volumes can be mounted alongside other filesystems.

@@ -1,7 +1,8 @@
 //! fs/src/erofs/tests.rs
 //!
 //! Regression tests for the EROFS driver.
-//! End-to-end tests for the EROFS (read-only) filesystem driver.
+//! End-to-end tests for the EROFS reader and RFC 0009's write path, over a
+//! fixture both halves are driven through.
 //!
 //! Test image layout (4096-byte logical blocks, superblock at byte 1024):
 //!   Block 64:            compact inode table (32 bytes per NID)

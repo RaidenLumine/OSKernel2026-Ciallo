@@ -1,8 +1,10 @@
 //! fs/src/btrfs/tests.rs
 //!
 //! Regression tests for the Btrfs driver.
-//! Host-side tests for the read-only Btrfs driver: compressed extents,
-//! multi-device logical→physical translation, and standard VFS operations.
+//! Host-side tests for the Btrfs reader and its named write: compressed
+//! extents, multi-device logical→physical translation, standard VFS
+//! operations, and RFC 0012's `write_unverified` with the checksum gap it
+//! carries.
 
 use alloc::sync::Arc;
 use alloc::vec;

@@ -25,13 +25,13 @@ and the decision the level turned on.
 | 7.5 | the defects a contributor found | **done**, every one closed with a test that fails without the fix |
 | 8 | the mechanisms the numbers name | **done but for three rows**: introspection seven of nine per [RFC 0007](rfcs/0007-give-the-kernel-a-log-ring-and-a-call-that-reads-it.md), io_uring refused, power, audit and policy five of eleven |
 | 9 | the programs | **done** |
-| 10 | the device model | **in progress**: a handle opens, submits and moves per [RFC 0005](rfcs/0005-let-a-program-give-a-handle-to-another-process.md), and the boot's block device is behind the trait per [RFC 0006](rfcs/0006-put-a-device-behind-the-service-trait.md); the narrowing both name as open is [RFC 0008](rfcs/0008-narrow-a-handle-before-it-is-given-away.md), **Implemented** |
+| 10 | the device model | **done for this tree**: a handle opens, submits and moves per [RFC 0005](rfcs/0005-let-a-program-give-a-handle-to-another-process.md), the boot's block device is behind the trait per [RFC 0006](rfcs/0006-put-a-device-behind-the-service-trait.md), and the narrowing both named is [RFC 0008](rfcs/0008-narrow-a-handle-before-it-is-given-away.md) |
 
-The one line to read if reading one line: **the next work is Level 10's
-write path for one of the four read-only filesystem formats, or the two rows
-Level 8 has left -- the level's own narrowing landed with
-[RFC 0008](rfcs/0008-narrow-a-handle-before-it-is-given-away.md); everything
-else on this page is history that says why the state above is the state.**
+The one line to read if reading one line: **what is left is Level 8's two
+rows -- `Ptrace` and `Seccomp`, both of which need machinery this tree has
+decided against -- and the one project Level 6 named as outstanding, Btrfs's
+checksum tree; everything else on this page is history that says why the state
+above is the state.**
 
 ## The measurement, and when it was taken
 
@@ -63,13 +63,14 @@ than trust: it was 109 before shared memory landed and 102 before that, and the
 drift is the reason this paragraph names its command rather than stating the
 number twice.
 
-**A branch is not a service, and this paragraph says which is which.**  Twenty-six
-numbers have a branch that answers `NotImplemented` by name, because this build
-has no meaning for them: `KernelLog`, `Ptrace`, `Seccomp`, `IoUringSetup`,
-`IoUringEnter`, `AppId`, `AppVersion`, `ManifestPath`, `CompactMemory`,
-`Mlock`, `Munlock`, `Madvise`, `RestartSyscall`, `RepairVolume`, `FuseMount`,
-the seven 3D `Gpu*` calls, `CpufreqSet`, `CpufreqSetGovernor`,
-`CpufreqGetTemp` and `InstallPackage`.  The list is written
+**A branch is not a service, and this paragraph says which is which.**
+Twenty-five numbers have a branch that answers `NotImplemented` by name,
+because this build has no meaning for them: `Ptrace`, `Seccomp`,
+`IoUringSetup`, `IoUringEnter`, `AppId`, `AppVersion`, `ManifestPath`,
+`CompactMemory`, `Mlock`, `Munlock`, `Madvise`, `RestartSyscall`,
+`RepairVolume`, `FuseMount`, the seven 3D `Gpu*` calls, `CpufreqSet`,
+`CpufreqSetGovernor`, `CpufreqGetTemp` and `InstallPackage`.  `KernelLog`
+was on this list until RFC 0007 gave it a ring to read.  The list is written
 here rather than derived, because a script that guessed which branches refuse
 was measured doing it wrong: a first attempt reported `GetPid`, `Sleep` and
 `AcceptTcp` as refusals, all three of which serve.  **170 numbers serve and 26

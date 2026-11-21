@@ -1,7 +1,7 @@
 //! fs/src/btrfs/volume.rs
 //!
-//! Btrfs filesystem driver: superblock, trees, file/dir I/O.
-//! Btrfs read-only filesystem driver.
+//! Btrfs filesystem driver: superblock, trees, file/dir I/O, and one named
+//! write into an uncompressed extent.
 //!
 //! ## Supported features
 //!
@@ -17,7 +17,9 @@
 //!
 //! ## Limitations
 //!
-//! - Read-only (all mutating operations return [`Error::PermissionDenied`]).
+//! - `write` answers [`Error::PermissionDenied`]; `write_unverified` serves an
+//!   uncompressed extent and leaves its data checksum stale, because the
+//!   checksum tree is not parsed here.  Every metadata mutation is refused.
 //! - No RAID striping (single-device chunks only).
 //! - No journal / log-tree replay.
 

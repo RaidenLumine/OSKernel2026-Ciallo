@@ -2937,35 +2937,37 @@ list is this boot's content, the same division as `fs`'s `MountTable` and
 rather than between crates.
 
 What a service is, as of the block device: a translation over the device the
-volume mounts on, holding the same `Arc` the filesystem reads through.  What
-no boot has exercised yet is the *pending* half from ring 3: the wrapper
-holds one transfer at a time and its pending arm is host-tested, and the
-byte submit that parks a program on it is the change below.
+volume mounts on, holding the same `Arc` the filesystem reads through.  The
+*pending* half is exercised from ring 3: `ServiceSubmitBytes` hands a transfer
+to the wrapper, the bounded polls run first, and past them the task parks on
+the service's own key until a tick's poll produces the completion.  The boot's
+own park line names the path when the device defers.
 
-**This is parked on purpose, not half-finished in the way.**  "Everything is a
-service" is a direction for later, and the work above exists so the direction has
-a base when it is reached, not because it is the next thing to build.  It landed
-early: `async_io` was being reviewed for whether it should exist at all with no
-caller, and the answer "keep it, and here is the layer it is missing" turned into
-building that layer.  The reasoning was sound and the result is gate-green, but
-the *timing* was not the plan.
+**The layer is no longer parked.**  This section said, until RFC 0005, that
+nothing here was scheduled and that no further work on it should start without
+deciding it was time.  The decision was made, and the four documents that made
+it are [RFC 0005](rfcs/0005-let-a-program-give-a-handle-to-another-process.md)
+(a handle opens by name, submits, and moves between processes),
+[RFC 0006](rfcs/0006-put-a-device-behind-the-service-trait.md) (the boot's
+block device behind the trait, with a byte submit that parks), and
+[RFC 0008](rfcs/0008-narrow-a-handle-before-it-is-given-away.md) (a rights
+mask the donor narrows at the move).  Every item the old list named as parked
+is now false:
 
-So: nothing below is scheduled, and no further work on the service layer should
-be started without deciding it is time.  In particular:
+- **A driver implements `Service`**: `kernel/src/service/block.rs` wraps the
+  same `Arc<dyn QueuedBlockDevice>` the volume mounts on, and `VirtioBlock`
+  itself still answers `QueuedBlockDevice` under it.
+- **Syscalls reach the table**: `ServiceOpen` (198), `ServiceSubmit` (199),
+  `SendHandle` (200), `ReceiveHandle` (201) and `ServiceSubmitBytes` (202).
+  `ServiceDeclare` and `ServiceStartAll` stay refused, and the reason is
+  recorded in RFC 0005: the table's freeze is the decision, and a supervisor's
+  runbook is user space's.
+- **`apps/service_manager` is not a shell**: it starts the declared service,
+  answers its announcement, waits for the exit, restarts it once under a
+  bounded policy, and gives up on the record.
 
-- **No driver implements `Service`.**  `VirtioBlock` stays on
-  `QueuedBlockDevice`, which works and has a caller.
-- **No syscall reaches the table.**  No number names a service; 197 names the
-  IPv6 status call and nothing here, and the 102 numbers that are served are the
-  memory, filesystem, process, time, descriptor, datagram, stream and protocol
-  calls.  `ServiceDeclare` and `ServiceStartAll` are unserved, which is why
-  nothing here is reachable from a program yet.
-- **`apps/service_manager` stays a shell.**  It is the ring-3 half, and it is the
-  half that matters when this direction is picked up.
-
-The four items this section lists below are the prerequisites for that half, and
-they are prerequisites for a userland of any shape, which is why they are worth
-reading whether or not this direction is taken.
+The four items below were the prerequisites for the user half, and the table
+that follows is their scorecard rather than the list.
 
 ### What the user-space half needed, and what it got
 
@@ -2979,17 +2981,12 @@ than the list.
 | the memory layer | **done**, `Mmap`, `Munmap`, `Brk`, `ReclaimPages` served | the `program memory call` lines below |
 | a process a program can start | **done**, `SpawnProcess` plus the six signal calls | `process 1 spawned /bin/shell as pid 5` |
 | a way to reach the table from ring 3 | **done**, 203 numbers have a branch, 176 serve, the registry holding 99 of them | `syscall table installed, 99 number(s) served` |
-| **a handle that can be given away** | **not started** | `Descriptor` has eighteen variants, and not one of them is something a program may hand to another process |
+| **a handle that can be given away** | **done**, `SendHandle` and `ReceiveHandle` over a per-process mailbox, narrowed by a rights mask at the move | `protofire: a handle moved to process N with rights 1` |
 
-The last one is the one that matters now, and the fourth line of the old list
-explains why it waited: a service handle is a `Descriptor` variant carrying the
-rights it was granted, and passing one between processes is the change that
-makes the service table a thing programs use rather than a thing the boot fills.
-
-What has **not** been done is the service layer itself.  `service_manager` is
-still an entry point and a panic handler, and the reason is in its own header:
-supervising needs a restart policy, and a manager of processes and a manager of
-services are the same code until something needs one.
+The last one was the one that mattered, and it is the one RFC 0005 served: a
+service handle is a `Descriptor` variant carrying the rights it was granted,
+and passing one between processes is what makes the service table a thing
+programs use rather than a thing the boot fills.
 
 **Memory.**  A program can ask for memory and get it.  `Mmap`, `Munmap`, `Brk`
 and `ReclaimPages` are served from ring 3, four numbers that had none, and the
@@ -3301,8 +3298,9 @@ service_manager: the policy owes it another run, 2 of 2
 service_manager: the service exited with status 23, 2 run(s) done
 ```
 
-The boot's reaped count rises from 21 to 25 -- the manager, its two runs, and
-the receiver the transfer forks -- and the frame total beside it is unchanged.
+The boot's reaped count rises from 21 to 25 with the supervisor and its two
+runs, and to 26 once the transfer and the RFC 0008 narrowing each fork a
+receiver as well.  The frame total beside it is unchanged.
 
 **A handle moves between processes, and the move is the RFC's own.**  `init`
 opens the clock by name, submits, forks a child that parks in `ReceiveHandle`,
@@ -3682,7 +3680,7 @@ and mount it, so no test depends on an image nobody rebuilt:
 - `cargo test -p fs ntfs`, 106, over a fixture built to the structures the
   write path touches; two more are `#[ignore]`d and driven by the harness
   below.
-- `cargo test -p fs xfs`, `squashfs`, `erofs`, `btrfs`, 16, 40, 17 and 19.
+- `cargo test -p fs xfs`, `squashfs`, `erofs`, `btrfs`, 16, 46, 26 and 18.
 
 **The one foreign judge.**  `sh scripts/check-ntfs-image.sh` makes a volume
 with `mkntfs`, injects a file with `ntfscp`, a name and bytes this tree never

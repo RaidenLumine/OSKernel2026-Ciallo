@@ -38,10 +38,15 @@ use sync::Mutex;
 
 /// How many bytes of log the ring keeps.
 ///
-/// The boot's own log is a few tens of kilobytes on the noisiest machine, and
-/// a ring smaller than one boot's log would wrap before the boot ended, which
-/// would make the wrap line the common case rather than the unusual one.  A
-/// power of two because the wrap arithmetic is then a mask rather than a
+/// **A boot's log is larger than this**, measured: the x86_64 gate's own run
+/// writes 76 to 81 kilobytes through the console, so the ring wraps on every
+/// boot and the wrap line is the common case rather than the unusual one.  That
+/// is not a defect to tune away: the ring is a window on the most recent log, a
+/// reader that keeps the size it last read never has to guess, and a bound
+/// large enough never to wrap would be a bound chosen to make one line rare
+/// rather than to make the window useful.
+///
+/// A power of two because the wrap arithmetic is then a mask rather than a
 /// division, and `RING_BYTES` is the bound the call refuses a longer read
 /// against.
 pub const RING_BYTES: usize = 64 * 1024;

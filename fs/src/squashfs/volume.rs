@@ -1,6 +1,6 @@
 //! fs/src/squashfs/volume.rs
 //!
-//! SquashFS read-only filesystem driver with LZ4 and ZSTD decompression.
+//! The SquashFS driver: LZ4 and ZSTD decompression, and an in-place write.
 //!
 //! ## Supported features
 //!
@@ -13,7 +13,9 @@
 //!
 //! ## Limitations
 //!
-//! - Read-only (all mutating operations return [`Error::PermissionDenied`]).
+//! - The write path is one in-place write into an uncompressed single-block
+//!   file; a compressed block, a multi-block file, a growth and every metadata
+//!   mutation answer [`Error::PermissionDenied`].  RFC 0010 is why.
 //! - No XZ compression support.
 
 use alloc::string::String;

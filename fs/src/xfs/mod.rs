@@ -1,18 +1,24 @@
 //! fs/src/xfs/mod.rs
 //!
-//! XFS, read-only: the superblock's v4 and v5 generations, inode lookup
-//! through the allocation-group addressing, directories in their shortform,
-//! block, leaf and node formats, files through extents or inline, symlinks,
-//! and the extended attributes an inode's attribute fork carries.
+//! XFS: the superblock's v4 and v5 generations, inode lookup through the
+//! allocation-group addressing, directories in their shortform, block, leaf
+//! and node formats, files through extents or inline, symlinks, the extended
+//! attributes an inode's attribute fork carries, and a write into the extents
+//! a file already has.
 //!
-//! ## Why this volume is read-only
+//! ## What is written, and what a full write path would need
 //!
-//! The write path a mutating filesystem needs, allocation, transaction,
-//! journal commit, is the format's hardest third, and the read path this
-//! module carries is complete without it: a read-only volume answers
-//! lookups, listings, reads and xattrs, and its mutation half is fixed by
-//! [`crate::filesystem::ReadOnlyFileSystem`]'s blanket implementation, so
-//! there is nowhere to forget a refusal.
+//! A write that stays inside a file's existing extents changes bytes and not
+//! its length, so it needs no allocation, no extent update and no journal
+//! commit -- the three items that are the format's hardest third.  XFS does
+//! not journal file data, so a write of data bytes is one the log was never
+//! going to see.  That is RFC 0011's decision
+//! (`docs/rfcs/0011-let-xfs-write-into-the-extents-a-file-already-has.md`),
+//! and `fs::write_file` is it.
+//!
+//! Every metadata mutation is still refused, and the refusal is this
+//! driver's own: a create or a removal needs the allocator and a transaction,
+//! and each refusal says so at its site.
 //!
 //! ## What is not read
 //!
@@ -195,8 +201,11 @@ impl crate::filesystem::FileSystem for XfsVolume {
         )
     }
 
-    // Every mutation answers the same refusal, spelled here rather than
-    // inherited: this driver is read-only, and the refusal is its own claim.
+    // Every metadata mutation answers the same refusal, spelled here rather
+    // than inherited: allocating a block and committing a transaction are the
+    // write path this driver does not have, and the refusal is its own claim.
+    // A file's *data* is writable through the VNode's `write`, into extents
+    // the file already has.
     fn rename(&self, _old_path: &str, _new_path: &str) -> Result<()> {
         Err(Error::PermissionDenied)
     }
