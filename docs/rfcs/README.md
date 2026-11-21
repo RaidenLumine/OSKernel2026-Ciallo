@@ -126,6 +126,7 @@ its status says which of the two happened.
 | [0006](0006-put-a-device-behind-the-service-trait.md) | Implemented | Put a device behind the service trait |
 | [0007](0007-give-the-kernel-a-log-ring-and-a-call-that-reads-it.md) | Implemented | Give the kernel a log ring, and a call that reads it |
 | [0008](0008-narrow-a-handle-before-it-is-given-away.md) | Implemented | Narrow a handle before it is given away |
+| [0009](0009-let-erofs-write-on-the-volumes-it-can-read.md) | Proposed | Let EROFS write, on the volumes this driver can already read |
 <!-- rfcs-table:end -->
 
 The table is generated from the documents between the two markers above.  Each

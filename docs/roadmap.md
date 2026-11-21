@@ -20,7 +20,7 @@ and the decision the level turned on.
 | 3 | the process model | **done** |
 | 4 | time and randomness | **done** |
 | 5 | the network | **done** |
-| 6 | the filesystems | **mostly done**: all ten formats moved; four are readers by record, and a write path for any of them is its own RFC |
+| 6 | the filesystems | **in progress**: all ten formats moved; four are readers by record, and `erofs`'s write path is [RFC 0009](rfcs/0009-let-erofs-write-on-the-volumes-it-can-read.md), with `xfs`, `btrfs` and `squashfs` still to come |
 | 7 | the drivers | **done but for two placeholders** (VIRGL has no machine to prove; `e1000` and `sound` are reserved, not blocked) |
 | 7.5 | the defects a contributor found | **done**, every one closed with a test that fails without the fix |
 | 8 | the mechanisms the numbers name | **done but for three rows**: introspection seven of nine per [RFC 0007](rfcs/0007-give-the-kernel-a-log-ring-and-a-call-that-reads-it.md), io_uring refused, power, audit and policy five of eleven |
@@ -378,6 +378,16 @@ compressed formats have no write path in either tree.  What the port promised
 is that the *code* moved and the *evidence* moved with it; what it did not
 promise is that a reader becomes a writer by being ported.  A write path for
 any of the four is its own RFC, and that is the level's remainder.
+
+The four are not equal work, and the order is by what the format itself
+needs rather than by size.  [RFC 0009](rfcs/0009-let-erofs-write-on-the-volumes-it-can-read.md)
+takes `erofs` first: this driver reads flat, uncompressed blocks and four
+direct pointers per inode, so its write path is overwrite-in-place and
+append-to-grow with no journal, no tree update and no compressor.  `xfs` needs
+a journal commit its own header calls the format's hardest third, `btrfs` a
+copy-on-write tree and a checksum tree that moves with every write, and
+`squashfs` a compressor whose written block of a different size moves every
+block after it.
 
 `ReadOnlyFileSystem` in `fs/src/filesystem.rs` is the blanket impl a read-only
 format gets for free: it supplies every mutation as `PermissionDenied`.  It is
