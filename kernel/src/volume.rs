@@ -202,10 +202,18 @@ fn attach_device(
                 crate::devices::BLOCK_MESSAGE,
                 crate::devices::note_block_message_interrupt,
             );
+            // The device the volume mounts on is the device the service table
+            // serves: recorded here, installed under `block` when the table
+            // fills.  One object, two readers, which is the point of the
+            // wrapper.
+            crate::service::block::record_boot_device(device.clone());
             (device, SOURCE_VIRTIO)
         }
         None => {
             let memory = block::MemoryBlockDevice::new(BOOT_VOLUME_LABEL, image, false);
+            // The fallback is the volume's device the same way the card is:
+            // recorded, so a machine without the card still serves `block`.
+            crate::service::block::record_boot_device(memory.clone());
             (memory, "memory (no virtio-blk on the bus)")
         }
     }

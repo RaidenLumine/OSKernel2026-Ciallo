@@ -2855,10 +2855,12 @@ service, installed during boot and frozen before anything looks one up; a caller
 asks for a name and drives what it gets through one trait, without knowing which
 crate implements it.  The first
 service in it is the clock, whose answer is the machine's own counter, so the
-boot shows the shape working end to end rather than only in host tests:
+boot shows the shape working end to end rather than only in host tests.  The
+second is the boot's own block device, over the same object the volume mounts
+on, which RFC 0006 put behind the trait:
 
 ```
-protofire: services installed = 1, frozen
+protofire: services installed = 2, frozen
 protofire: clock service answered 0x212ae78a through the table
 ```
 
@@ -2902,9 +2904,11 @@ list is this boot's content, the same division as `fs`'s `MountTable` and
 `kernel`'s `volume` module, one the merge made a division inside the crate
 rather than between crates.
 
-What a service is **not**, yet: a device.  Every driver still submits through
-`block`'s `QueuedBlockDevice`, and the clock answers in the call and has no
-queue, so nothing in a boot exercises the *pending* half of the model.
+What a service is, as of the block device: a translation over the device the
+volume mounts on, holding the same `Arc` the filesystem reads through.  What
+no boot has exercised yet is the *pending* half from ring 3: the wrapper
+holds one transfer at a time and its pending arm is host-tested, and the
+byte submit that parks a program on it is the change below.
 
 **This is parked on purpose, not half-finished in the way.**  "Everything is a
 service" is a direction for later, and the work above exists so the direction has

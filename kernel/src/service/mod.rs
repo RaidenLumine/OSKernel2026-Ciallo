@@ -3,9 +3,12 @@
 //! The boot's side of the service table: what it installs, in what order, and
 //! the freeze that closes it.
 //!
-//! **Parked on purpose.**  The clock is the one service, and it is here to show
-//! the table working end to end, not as the start of a list that should grow
-//! now.  `docs/status.md` says why, and what has to exist before it resumes.
+//! **Two services, and the second is a device.**  The clock shows the table
+//! working end to end; the block device, over the same object the volume
+//! mounts on, is the first service that carries bytes and the first that can
+//! finish later than the call that asked.  RFC 0006 is the decision both
+//! follow, and the table is still boot-written and frozen: what exists is
+//! one file a reader can read.
 //!
 //! ## Why the boot installs and the table does not
 //!
@@ -21,6 +24,7 @@
 //! the sequence is enforced rather than described: a service added later in the
 //! boot would fail loudly instead of being invisible.
 
+pub mod block;
 pub mod clock;
 pub mod table;
 
@@ -34,6 +38,14 @@ use async_io::RequestId;
 /// `&'static str`, which is what `table::install` requires: a service's
 /// name is part of this boot's code and not something built at run time.
 pub const CLOCK_NAME: &str = "clock";
+
+/// The name the boot's block device answers to.
+///
+/// The same `&'static str` rule the clock's name keeps, and the same shape
+/// of fact: a program that opens `block` asks for a device and gets the one
+/// this boot attached, the card when the bus has one and the in-memory
+/// device when it does not.
+pub const BLOCK_NAME: &str = "block";
 
 /// How many polls a boot gives a service before it calls the request
 /// unanswered.
@@ -59,6 +71,29 @@ pub fn install_all() -> usize {
                 table::InstallError::Frozen => "the table is frozen",
             });
             arch::serial::write_str("\n");
+        }
+    }
+    match block::boot_device() {
+        Some(device) => match block::install(device) {
+            Ok(()) => installed += 1,
+            Err(error) => {
+                arch::serial::write_str("protofire: block service refused: ");
+                arch::serial::write_str(match error {
+                    table::InstallError::NameTaken => "the name is taken",
+                    table::InstallError::TableFull => "the table is full",
+                    table::InstallError::Frozen => "the table is frozen",
+                });
+                arch::serial::write_str("\n");
+            }
+        },
+        None => {
+            // The mount recorded nothing, which a boot that got this far
+            // cannot have meant to: the volume mounts on a device, and the
+            // device the volume mounts on is the one the record holds.  The
+            // line is here so the one state where the table's second entry
+            // is missing says why, rather than a count that quietly reads
+            // one.
+            arch::serial::write_str("protofire: block service has no device recorded\n");
         }
     }
     table::freeze();

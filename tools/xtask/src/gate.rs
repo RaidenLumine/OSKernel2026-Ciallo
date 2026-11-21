@@ -479,7 +479,7 @@ impl Machine {
                 // driven through the trait, and answered with the machine's own
                 // counter.  A boot that printed the first without the second
                 // would have a table nothing could use.
-                ("protofire: services installed = ", false),
+                ("protofire: services installed = 2, frozen", true),
                 ("protofire: service handle opened for \"clock\"", true),
                 ("protofire: service submit answered the counter", true),
                 // The transfer, and the pair that proves it moved.  The send
@@ -1944,7 +1944,7 @@ impl Machine {
                     // **name**, driven through the trait, and answered with the
                     // machine's own counter.  A boot that printed the first
                     // without the second would have a table nothing could use.
-                    ("protofire: services installed = ", false),
+                    ("protofire: services installed = 2, frozen", true),
                     ("protofire: service handle opened for \"clock\"", true),
                     ("protofire: service submit answered the counter", true),
                     // The transfer, and the pair that proves it moved.  The
@@ -2482,7 +2482,7 @@ impl Machine {
                 // driven through the trait, and answered with the machine's own
                 // counter.  A boot that printed the first without the second
                 // would have a table nothing could use.
-                ("protofire: services installed = ", false),
+                ("protofire: services installed = 2, frozen", true),
                 ("protofire: service handle opened for \"clock\"", true),
                 ("protofire: service submit answered the counter", true),
                 // The transfer, and the pair that proves it moved.  The send
