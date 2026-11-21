@@ -212,6 +212,16 @@ impl ErofsInodeCompact {
         4
     }
 
+    /// Set a direct block address in `i_u[slot]`.
+    ///
+    /// The write path's door to the map: a block the file did not have is
+    /// pointed at here, and `i_size` is the caller's to keep in step.
+    pub fn set_direct_block(&mut self, slot: usize, block: u32) {
+        if slot < 4 {
+            self.i_u[slot] = block;
+        }
+    }
+
     /// Read a direct block address from `i_u[slot]`.
     pub fn direct_block(&self, slot: usize) -> Option<u32> {
         if slot < 4 {

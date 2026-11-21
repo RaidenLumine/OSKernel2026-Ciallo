@@ -70,12 +70,12 @@ impl VfsFileSystem for EroFsVolume {
             .rsplit_once('/')
             .map(|(_, leaf)| {
                 if leaf.is_empty() {
-                    self.fs.sb.volume_name_string()
+                    self.fs.sb().volume_name_string()
                 } else {
                     leaf.to_string()
                 }
             })
-            .unwrap_or_else(|| self.fs.sb.volume_name_string());
+            .unwrap_or_else(|| self.fs.sb().volume_name_string());
         Ok(Arc::new(EroVNode {
             name,
             nid,
@@ -117,18 +117,49 @@ impl VfsFileSystem for EroFsVolume {
     // Mutating operations, all return PermissionDenied
 
     fn rename(&self, _old_path: &str, _new_path: &str) -> Result<()> {
+        // A rename rewrites two directories' entry lists and needs a name
+        // area to grow in the destination.  RFC 0009's scope is a directory
+        // whose entries already fit; a rename that could reuse a vacated
+        // entry is a later change.
         Err(Error::PermissionDenied)
     }
 
-    fn create_file(&self, _path: &str) -> Result<Arc<dyn VNode>> {
-        Err(Error::PermissionDenied)
+    fn create_file(&self, path: &str) -> Result<Arc<dyn VNode>> {
+        let (dir_nid, name) = split_parent(&self.fs, path)?;
+        let nid = self.fs.append_dir_entry(
+            dir_nid,
+            &name,
+            EROFS_FT_REG_FILE,
+            crate::types::NodeKind::File,
+        )?;
+        let inode = self.fs.read_inode(nid)?;
+        Ok(Arc::new(EroVNode {
+            name,
+            nid,
+            inode: sync::Mutex::new(inode),
+            fs: Arc::clone(&self.fs),
+        }))
     }
 
-    fn create_dir(&self, _path: &str) -> Result<()> {
-        Err(Error::PermissionDenied)
+    fn create_dir(&self, path: &str) -> Result<()> {
+        // A directory is an entry and an inode, and its own entry list starts
+        // empty: RFC 0009 writes the entry, and a directory a later create
+        // fills is a block the appended entry gets when it needs one.
+        let (dir_nid, name) = split_parent(&self.fs, path)?;
+        self.fs.append_dir_entry(
+            dir_nid,
+            &name,
+            EROFS_FT_DIR,
+            crate::types::NodeKind::Directory,
+        )?;
+        Ok(())
     }
 
     fn remove_path(&self, _path: &str) -> Result<()> {
+        // The entry would go and the blocks would not: EROFS has no free-block
+        // map, so a removal leaks by construction.  RFC 0009 states that as
+        // the format's price, and this answers the reason rather than
+        // performing half of it.
         Err(Error::PermissionDenied)
     }
 
@@ -139,11 +170,11 @@ impl VfsFileSystem for EroFsVolume {
     fn check_and_repair(&self) -> Result<VolumeCheckReport> {
         let mut issues = 0usize;
 
-        if self.fs.sb.magic != EROFS_MAGIC {
+        if self.fs.sb().magic != EROFS_MAGIC {
             issues += 1;
         }
 
-        if self.fs.sb.block_size() == 0 {
+        if self.fs.sb().block_size() == 0 {
             issues += 1;
         }
 
@@ -196,12 +227,26 @@ impl VNode for EroVNode {
         self.fs.read_file_data(self.nid, offset, buffer)
     }
 
-    fn write(&self, _offset: u64, _buffer: &[u8]) -> Result<usize> {
-        Err(Error::PermissionDenied)
+    fn write(&self, offset: u64, buffer: &[u8]) -> Result<usize> {
+        self.fs.write_file_data(self.nid, offset, buffer)
     }
 
-    fn set_len(&self, _length: u64) -> Result<()> {
-        Err(Error::PermissionDenied)
+    fn set_len(&self, length: u64) -> Result<()> {
+        // A length change inside the file's blocks rewrites only `i_size`, and
+        // a growth to a length the four pointers cannot reach is refused by
+        // the same rule `write_file_data` states.
+        let mut inode = self.fs.read_inode(self.nid)?;
+        let blocks_needed = (length as usize).div_ceil(self.fs.block_size());
+        if blocks_needed > crate::erofs::fs::EroFs::MAX_DIRECT_BLOCKS {
+            return Err(Error::PermissionDenied);
+        }
+        for slot in inode.direct_block_count()..blocks_needed {
+            if inode.direct_block(slot).is_none() {
+                return Err(Error::NoSpace);
+            }
+        }
+        inode.i_size = length.min(u32::MAX as u64) as u32;
+        self.fs.write_inode(self.nid, &inode)
     }
 
     fn sync(&self) -> Result<()> {
@@ -244,4 +289,27 @@ impl ErofsSuperblock {
             .unwrap_or(self.volume_name.len());
         String::from_utf8_lossy(&self.volume_name[..end]).to_string()
     }
+}
+
+/// Split a creation path into the directory's NID and the new name.
+///
+/// The parent must exist and be a directory, which is the same walk the read
+/// path does; a path with no name, or one whose parent is a file, is
+/// `InvalidArgument` rather than a create somewhere else.
+fn split_parent(fs: &EroFs, path: &str) -> Result<(u32, String)> {
+    let trimmed = path.trim_end_matches('/');
+    let Some((parent, name)) = trimmed.rsplit_once('/') else {
+        return Err(Error::InvalidArgument);
+    };
+    if name.is_empty() || name.contains('/') {
+        return Err(Error::InvalidArgument);
+    }
+    let parent = if parent.is_empty() { "/" } else { parent };
+    // The parent has to resolve and be a directory: a create whose parent is a
+    // file is a name nothing could ever hold.
+    let (nid, inode) = fs.walk_path(parent)?;
+    if erofs_mode_to_kind(inode.mode()) != NodeKind::Directory {
+        return Err(Error::InvalidArgument);
+    }
+    Ok((nid, String::from(name)))
 }

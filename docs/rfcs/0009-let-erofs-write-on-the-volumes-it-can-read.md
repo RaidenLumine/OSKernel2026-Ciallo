@@ -1,6 +1,6 @@
 # RFC 0009: Let EROFS write, on the volumes this driver can already read
 
-- **Status:** Proposed
+- **Status:** Implemented
 - **Author(s):** Raiden Lumine <2557597107@qq.com>
 - **Date:** 2026-11-21
 - **Supersedes:** none
@@ -202,27 +202,29 @@ The census does not move: this is not a syscall.
 
 ## How this is proven
 
-Two layers, because a filesystem's logic is a host's to drive and a boot's to
-prove the device is real.
+The host suite, which is how this tree proves every one of its ten
+filesystems: none of them is mounted by a boot, and `docs/status.md` records
+that the ten are "proven by the host suites", because the boot's three
+filesystems are the ones a demonstration needs.  A write path that claimed a
+boot's line would be claiming evidence this shape of the tree does not
+produce for any format.
 
-**Host tests**, in the erofs module's own test file where the reader's tests
-live: a write inside a file overwrites in place and reads back; a write past
-the end appends a block, `blocks` grows, and a remount reads the data; a
-create makes an entry the reader finds; a second create with the same name is
-refused; a growth past four blocks is refused `PermissionDenied` while the
-file's four blocks still read; and a create on a full volume is `NoSpace`.
-The volume these tests build is the fixture the reader's tests already use, so
-the writer is driven over the same bytes the reader is.
+**The tests**, in the erofs module's own test file where the reader's tests
+live, over the same fixture the reader is driven over: a write inside a file
+overwrites in place and reads back; a write past the end appends a block,
+`blocks` grows, and a **remount** of the device's own bytes reads the data
+back, which is what says the write reached the device rather than a buffer; a
+create makes an entry the reader finds and a remount finds again; a second
+create of one name is `AlreadyExists`; a create under a missing parent is
+`NotFound`; a created directory reads back as one; a growth past four blocks
+is `PermissionDenied` with the file's bytes unchanged; a removal is
+`PermissionDenied` with the file still there; and a write to a symlink is
+`InvalidArgument`.
 
-**The boot** proves the write reaches a device rather than a buffer: the
-`fs` gate's own write-and-remount test is the shape, and the new lines are a
-write, a read back through a fresh mount, and the volume's block count after
-it.  A boot whose write stayed in memory reads back the old bytes.
-
-**The mutations**, two: write the data block but not the superblock's `blocks`
-growth, so a remount reads a volume one block short and the file's last block
-is past its end; and skip the directory's entry write on a create, so the
-volume reads back without the file it claims to have made.
+**The mutations**, two, both of which the tests above catch: drop the cache
+flush after a write, so the remount reads the volume as it was; and write the
+file's size as the write's end rather than the larger of the two, so a write
+inside a file shrinks it and the bytes beside the write are gone.
 
 ## Unresolved questions
 

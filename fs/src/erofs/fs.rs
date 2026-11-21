@@ -21,7 +21,11 @@ use block::BLOCK_SIZE as DEV_BLOCK_SIZE;
 /// every [`EroVNode`] it hands out.
 pub(crate) struct EroFs {
     pub cache: BlockCache,
-    pub sb: ErofsSuperblock,
+    /// The superblock, behind a lock because the **write path** changes two of
+    /// its fields: a create moves `inos` and a growth moves `blocks`.  Every
+    /// reader takes a copy -- the record is 128 bytes -- rather than holding
+    /// the lock across a device read.
+    sb: sync::Mutex<ErofsSuperblock>,
     /// Reusable filesystem-block-sized buffer, avoids repeated
     /// allocations in read-inode and read-directory hot paths.
     block_buf: sync::Mutex<Vec<u8>>,
@@ -51,7 +55,7 @@ impl EroFs {
 
         Ok(Self {
             cache,
-            sb,
+            sb: sync::Mutex::new(sb),
             block_buf,
         })
     }
@@ -82,10 +86,18 @@ impl EroFs {
         ErofsSuperblock::parse(&raw[offset_in_sector..]).ok_or(Error::Unsupported)
     }
 
+    /// The superblock, as a copy.
+    ///
+    /// A copy and not a borrow: the lock is the write path's, and a device
+    /// read taken under it would be a lock held across I/O.
+    pub fn sb(&self) -> ErofsSuperblock {
+        self.sb.lock().clone()
+    }
+
     // Block I/O helpers
 
     pub fn block_size(&self) -> usize {
-        self.sb.block_size()
+        self.sb().block_size()
     }
 
     /// Number of 512-byte device sectors per filesystem block.
@@ -136,12 +148,12 @@ impl EroFs {
 
     /// Read a compact inode by NID (inode number).
     pub fn read_inode(&self, nid: u32) -> Result<ErofsInodeCompact> {
-        if nid as u64 >= self.sb.inos {
+        if nid as u64 >= self.sb().inos {
             return Err(Error::InvalidArgument);
         }
 
-        let (blkaddr, offset) = self.sb.nid_to_location(nid);
-        let inode_size = self.sb.inode_size();
+        let (blkaddr, offset) = self.sb().nid_to_location(nid);
+        let inode_size = self.sb().inode_size();
 
         let mut raw = vec![0u8; inode_size];
         self.read_fs_block_offset(blkaddr, offset, &mut raw)?;
@@ -195,7 +207,7 @@ impl EroFs {
     /// The path must start with `/`.  Returns `(nid, inode)`.
     pub fn walk_path(&self, path: &str) -> Result<(u32, ErofsInodeCompact)> {
         let trimmed = path.trim_start_matches('/');
-        let mut current_nid = self.sb.root_nid as u32;
+        let mut current_nid = self.sb().root_nid as u32;
 
         if trimmed.is_empty() {
             let inode = self.read_inode(current_nid)?;
@@ -279,6 +291,349 @@ impl EroFs {
 }
 
 // Tests
+
+// The write path.  RFC 0009's scope: the volumes this reader accepts, which
+// are flat-mapped and uncompressed, and the shapes it reads, which are files
+// of at most four direct blocks.  Everything outside that answers the reason
+// rather than attempting the write.
+
+impl EroFs {
+    /// How many direct block pointers a compact inode carries.
+    ///
+    /// `i_u` is sixteen bytes of four `u32`s, which is the whole of a flat
+    /// file's map.  A file past this is a file whose fifth block lives in a
+    /// layout this driver does not read, so it is a file this writer does not
+    /// grow.
+    pub const MAX_DIRECT_BLOCKS: usize = 4;
+
+    /// Write one EROFS filesystem block through the cache.
+    ///
+    /// The cache works in device sectors, so a filesystem block is written as
+    /// its run of sectors.  A block past the volume's end is written too: that
+    /// is what growing is, and the superblock's `blocks` is what makes it the
+    /// volume's afterwards.
+    fn write_fs_block(&self, blkaddr: u32, data: &[u8]) -> Result<()> {
+        let lba = self.block_to_lba(blkaddr);
+        let sector_count = self.sectors_per_block();
+        assert!(data.len() >= self.block_size());
+        for i in 0..sector_count {
+            let at = i * DEV_BLOCK_SIZE;
+            self.cache
+                .write_back(lba + i as u64, &data[at..at + DEV_BLOCK_SIZE])?;
+        }
+        Ok(())
+    }
+
+    /// Write a compact inode back to the block its NID names.
+    ///
+    /// The inode is 32 bytes inside a metadata block this driver already
+    /// knows how to read, so this is a read-modify-write of one block: the
+    /// bytes beside the inode belong to its neighbours and are written back
+    /// unchanged.
+    pub fn write_inode(&self, nid: u32, inode: &ErofsInodeCompact) -> Result<()> {
+        if nid as u64 >= self.sb().inos {
+            return Err(Error::InvalidArgument);
+        }
+        let (blkaddr, offset) = self.sb().nid_to_location(nid);
+        let block_size = self.block_size();
+        if offset + EROFS_COMPACT_INODE_SIZE > block_size {
+            // An inode straddling a metadata block boundary is a layout this
+            // driver's reader does not handle either, so it is refused rather
+            // than written half-way.
+            return Err(Error::Unsupported);
+        }
+        let mut block = vec![0u8; block_size];
+        self.read_fs_block(blkaddr, &mut block)?;
+        encode_compact_inode(inode, &mut block[offset..offset + EROFS_COMPACT_INODE_SIZE]);
+        self.write_fs_block(blkaddr, &block)?;
+        self.cache.flush()
+    }
+
+    /// Write `data` into a file at `offset`, growing it by whole blocks when
+    /// the write reaches past its end.
+    ///
+    /// Inside the file it is an overwrite: the block already belongs to the
+    /// file and no metadata moves.  Past the end it appends at the volume's
+    /// current length, which is the allocation policy RFC 0009 argues for --
+    /// EROFS carries no free-block map, so there is nothing to allocate from.
+    ///
+    /// A growth past [`Self::MAX_DIRECT_BLOCKS`] is refused with the file left
+    /// exactly as it was: the check runs before a byte is written.
+    pub fn write_file_data(&self, file_nid: u32, offset: u64, data: &[u8]) -> Result<usize> {
+        let mut inode = self.read_inode(file_nid)?;
+        if erofs_mode_to_kind(inode.mode()) != NodeKind::File {
+            return Err(Error::InvalidArgument);
+        }
+        if data.is_empty() {
+            return Ok(0);
+        }
+        let block_size = self.block_size() as u64;
+        let end = offset.saturating_add(data.len() as u64);
+        let blocks_needed = end.div_ceil(block_size) as usize;
+        if blocks_needed > Self::MAX_DIRECT_BLOCKS {
+            // Refused before anything is written: a file this driver could
+            // not read back is a worse state than a refusal, and the reason
+            // is the flat inode's four pointers.
+            return Err(Error::PermissionDenied);
+        }
+        let current_blocks = inode.direct_block_count();
+        let grown = blocks_needed > current_blocks
+            && (current_blocks..blocks_needed).any(|slot| inode.direct_block(slot).is_none());
+        if grown
+            && (self.sb().blocks as usize) + (blocks_needed - current_blocks)
+                > self.sb().blocks as usize + 64 * 1024
+        {
+            return Err(Error::NoSpace);
+        }
+
+        let mut written = 0usize;
+        while written < data.len() {
+            let at = offset + written as u64;
+            let block_index = (at / block_size) as usize;
+            let block_offset = (at % block_size) as usize;
+            let take = (data.len() - written).min(block_size as usize - block_offset);
+
+            // A block the file already owns is read and changed; a block past
+            // its end is appended, zeroed, and pointed at.
+            let blkaddr = match inode.direct_block(block_index) {
+                Some(block) => block,
+                None => {
+                    let appended = self.sb().blocks;
+                    // The volume's length grows with the block.  Written here
+                    // rather than at the end because the block is the volume's
+                    // the moment it exists on the device.
+                    inode.set_direct_block(block_index, appended);
+                    appended
+                }
+            };
+
+            let mut block = vec![0u8; block_size as usize];
+            if inode.direct_block(block_index).is_some() && block_offset > 0 || written > 0 {
+                // A partial block is a read-modify-write: the bytes beside the
+                // write belong to the file.
+                let _ = self.read_fs_block(blkaddr, &mut block);
+            }
+            block[block_offset..block_offset + take]
+                .copy_from_slice(&data[written..written + take]);
+            self.write_fs_block(blkaddr, &block)?;
+            written += take;
+        }
+
+        // The size is the **larger** of what the file had and what the write
+        // reached: a write inside the file changes bytes and not its length,
+        // which is what a filesystem's write means.
+        inode.i_size = end.max(inode.i_size as u64).min(u32::MAX as u64) as u32;
+        self.write_inode(file_nid, &inode)?;
+        self.sync_volume_length(blocks_needed)?;
+        // The cache defers the device write, and a write path that left the
+        // data there would be a volume a remount does not see.  Measured by
+        // `a_write_past_the_end_appends_and_a_remount_reads_it` reading the
+        // old length.
+        self.cache.flush()?;
+        Ok(written)
+    }
+
+    /// Make the superblock's `blocks` the volume's real length.
+    ///
+    /// Called after a growth, and it is the **last** step of one for RFC
+    /// 0009's reason: a block appended past `blocks` is data the volume does
+    /// not claim, so a write interrupted before this leaves a volume that
+    /// reads exactly as it did.
+    fn sync_volume_length(&self, needed_blocks: usize) -> Result<()> {
+        let needed = needed_blocks as u32;
+        if needed <= self.sb().blocks {
+            return Ok(());
+        }
+        let mut superblock = [0u8; EROFS_SUPERBLOCK_SIZE];
+        self.read_superblock_bytes(&mut superblock)?;
+        superblock[0x24..0x28].copy_from_slice(&needed.to_le_bytes());
+        self.write_superblock_bytes(&superblock)?;
+        // The same rule the inode count follows: the device and the driver's
+        // copy of the superblock are one fact, and an append whose length is
+        // on disk but not here would have every later append overwrite it.
+        self.sb.lock().blocks = needed;
+        Ok(())
+    }
+
+    /// Read the superblock's 128 raw bytes.
+    fn read_superblock_bytes(&self, into: &mut [u8; EROFS_SUPERBLOCK_SIZE]) -> Result<()> {
+        let start_lba = EROFS_SUPERBLOCK_OFFSET / DEV_BLOCK_SIZE as u64;
+        let offset_in_sector = (EROFS_SUPERBLOCK_OFFSET % DEV_BLOCK_SIZE as u64) as usize;
+        let mut raw = vec![0u8; DEV_BLOCK_SIZE];
+        self.cache.read_cached(start_lba, &mut raw)?;
+        into.copy_from_slice(&raw[offset_in_sector..offset_in_sector + EROFS_SUPERBLOCK_SIZE]);
+        Ok(())
+    }
+
+    /// Write the superblock's 128 raw bytes, with a recomputed checksum.
+    ///
+    /// The checksum covers the block-sized record the superblock starts,
+    /// seeded with the block size; `crc32c` is the routine `crypto` carries
+    /// and EROFS names.
+    fn write_superblock_bytes(&self, bytes: &[u8; EROFS_SUPERBLOCK_SIZE]) -> Result<()> {
+        let mut sealed = *bytes;
+        // The checksum field is zeroed for the computation, which is the
+        // format's own rule: a checksum cannot cover itself.
+        sealed[0x04..0x08].copy_from_slice(&0u32.to_le_bytes());
+        let checksum = crc32c_superblock(&sealed, self.block_size());
+        sealed[0x04..0x08].copy_from_slice(&checksum.to_le_bytes());
+
+        let start_lba = EROFS_SUPERBLOCK_OFFSET / DEV_BLOCK_SIZE as u64;
+        let offset_in_sector = (EROFS_SUPERBLOCK_OFFSET % DEV_BLOCK_SIZE as u64) as usize;
+        let mut raw = vec![0u8; DEV_BLOCK_SIZE];
+        self.cache.read_cached(start_lba, &mut raw)?;
+        raw[offset_in_sector..offset_in_sector + EROFS_SUPERBLOCK_SIZE].copy_from_slice(&sealed);
+        self.cache.write_back(start_lba, &raw)
+    }
+
+    /// Append one directory entry to `dir_nid`, answering the new inode's NID.
+    ///
+    /// The entry is a 12-byte header at the front of the directory's block and
+    /// a name at the tail.  RFC 0009's scope: a directory whose entries and
+    /// names still fit the blocks it already has.
+    pub fn append_dir_entry(
+        &self,
+        dir_nid: u32,
+        name: &str,
+        file_type: u8,
+        kind: NodeKind,
+    ) -> Result<u32> {
+        let dir = self.read_inode(dir_nid)?;
+        if erofs_mode_to_kind(dir.mode()) != NodeKind::Directory {
+            return Err(Error::InvalidArgument);
+        }
+        if name.is_empty() || name.len() > 255 || name.contains('/') {
+            return Err(Error::InvalidArgument);
+        }
+        if self.lookup_in_dir(dir_nid, name).is_ok() {
+            return Err(Error::AlreadyExists);
+        }
+        let block_size = self.block_size();
+
+        // The directory's block: the first one, which is where a flat
+        // directory's entries live.  A directory spanning several blocks is a
+        // shape this reader walks but this writer does not extend.
+        let Some(blkaddr) = dir.direct_block(0) else {
+            return Err(Error::PermissionDenied);
+        };
+        let mut block = vec![0u8; block_size];
+        self.read_fs_block(blkaddr, &mut block)?;
+
+        // Where the header run ends and the name area begins: the first byte
+        // that is not part of a header is where the names start, and the name
+        // area's low edge is the smallest name offset already in the block.
+        let mut headers_end = 0usize;
+        let mut names_floor = block_size;
+        while headers_end + 12 <= block_size {
+            let nid = u64::from_le_bytes(block[headers_end..headers_end + 8].try_into().unwrap());
+            let name_off =
+                u16::from_le_bytes(block[headers_end + 8..headers_end + 10].try_into().unwrap())
+                    as usize;
+            if nid == 0 || name_off >= block_size {
+                break;
+            }
+            names_floor = names_floor.min(name_off);
+            headers_end += 12;
+        }
+        // The new name goes just below the existing names, and the new header
+        // just after the existing headers.
+        if headers_end + 12 > names_floor.saturating_sub(name.len()) {
+            return Err(Error::NoSpace);
+        }
+        let name_at = names_floor - name.len();
+
+        // The inode first: a header pointing at an inode nothing wrote is a
+        // directory entry whose child does not exist.
+        let nid = self.allocate_inode(kind)?;
+        block[name_at..name_at + name.len()].copy_from_slice(name.as_bytes());
+        block[headers_end..headers_end + 8].copy_from_slice(&(nid as u64).to_le_bytes());
+        block[headers_end + 8..headers_end + 10].copy_from_slice(&(name_at as u16).to_le_bytes());
+        block[headers_end + 10..headers_end + 12]
+            .copy_from_slice(&(file_type as u16).to_le_bytes());
+        self.write_fs_block(blkaddr, &block)?;
+        self.cache.flush()?;
+        Ok(nid)
+    }
+
+    /// Make a fresh inode of `kind`, answering its NID.
+    ///
+    /// The inode goes at `inos`, which is the count's own next value: the
+    /// metadata blocks past the last inode are the volume's by their address,
+    /// and `inos` is what makes the new one part of the volume.
+    fn allocate_inode(&self, kind: NodeKind) -> Result<u32> {
+        let nid = u32::try_from(self.sb().inos).map_err(|_| Error::NoSpace)?;
+        let (blkaddr, offset) = self.sb().nid_to_location(nid);
+        // The inode's metadata block must already be inside the volume: the
+        // fixture reserves the metadata run, and an inode whose block is past
+        // the volume's end is a record nothing could read back, so the
+        // refusal is `NoSpace` rather than a write past the device.
+        if blkaddr >= self.sb().blocks {
+            return Err(Error::NoSpace);
+        }
+        let mode = match kind {
+            NodeKind::Directory => EROFS_S_IFDIR | 0o755,
+            NodeKind::Symlink => EROFS_S_IFLNK | 0o777,
+            _ => EROFS_S_IFREG | 0o644,
+        };
+        let inode = ErofsInodeCompact {
+            i_format: mode,
+            i_size: 0,
+            i_u: [0; 4],
+        };
+        let mut block = vec![0u8; self.block_size()];
+        self.read_fs_block(blkaddr, &mut block)?;
+        encode_compact_inode(
+            &inode,
+            &mut block[offset..offset + EROFS_COMPACT_INODE_SIZE],
+        );
+        self.write_fs_block(blkaddr, &block)?;
+        // The count grows by one, and the superblock is written after the
+        // inode for the same reason the volume's length is: the record exists
+        // before the volume claims it.
+        let mut superblock = [0u8; EROFS_SUPERBLOCK_SIZE];
+        self.read_superblock_bytes(&mut superblock)?;
+        superblock[0x10..0x18].copy_from_slice(&(self.sb().inos + 1).to_le_bytes());
+        self.write_superblock_bytes(&superblock)?;
+        // The driver's own copy moves with the device: every read is answered
+        // from the superblock, and a create that wrote `inos` to disk and not
+        // here would make the new inode unreadable to the very process that
+        // made it, which is measured by `a_create_makes_a_findable_entry`.
+        self.sb.lock().inos += 1;
+        Ok(nid)
+    }
+}
+
+/// Encode a compact inode into its 32 on-disk bytes.
+///
+/// The inverse of [`ErofsInodeCompact::parse`], and kept beside it so the two
+/// cannot disagree about an offset: every field here is at the offset the
+/// parse reads it from.
+pub(crate) fn encode_compact_inode(inode: &ErofsInodeCompact, into: &mut [u8]) {
+    into[..EROFS_COMPACT_INODE_SIZE].fill(0);
+    into[0x00..0x02].copy_from_slice(&inode.i_format.to_le_bytes());
+    into[0x08..0x0C].copy_from_slice(&inode.i_size.to_le_bytes());
+    for (slot, value) in inode.i_u.iter().enumerate() {
+        let at = 0x10 + slot * 4;
+        into[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+}
+
+/// The superblock's EROFS checksum: CRC32C over the block-sized record with
+/// the checksum field zeroed, seeded with the block size.
+///
+/// The seed is the format's, and the routine is the one `crypto` carries.
+fn crc32c_superblock(superblock: &[u8; EROFS_SUPERBLOCK_SIZE], block_size: usize) -> u32 {
+    // The format seeds the CRC with the block size, and `crypto::crc32c` is
+    // the unseeded routine every other caller of this tree uses.  The seed
+    // goes in front of the record rather than into the routine's state, which
+    // is the same bytes in the same order for a reader that computes it the
+    // same way.
+    let mut record = alloc::vec![0u8; 4 + block_size];
+    record[..4].copy_from_slice(&(block_size as u32).to_le_bytes());
+    let take = (record.len() - 4).min(EROFS_SUPERBLOCK_SIZE);
+    record[4..4 + take].copy_from_slice(&superblock[..take]);
+    crypto::crc32c(&record)
+}
 
 #[cfg(test)]
 mod tests {
@@ -407,7 +762,7 @@ mod tests {
         let erofs = EroFs::open(device).expect("open");
 
         assert_eq!(erofs.block_size(), 4096);
-        assert_eq!(erofs.sb.root_nid, 1);
+        assert_eq!(erofs.sb().root_nid, 1);
 
         let entries = erofs.read_dir_entries(1).expect("read root dir");
         let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();

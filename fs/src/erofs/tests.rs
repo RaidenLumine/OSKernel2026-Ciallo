@@ -322,3 +322,181 @@ mod tests {
         ));
     }
 }
+
+// RFC 0009's write path, driven over the same fixture the reader's tests use:
+// the writer is exercised over the bytes the reader is.
+
+mod write_tests {
+    use super::BLOCK_SIZE;
+    use super::HELLO_CONTENT;
+    use super::build_erofs_image;
+    use crate::erofs::EroFsVolume;
+    use crate::filesystem::FileSystem as _;
+    use crate::types::NodeKind;
+    use abi::Error;
+    use alloc::sync::Arc;
+    use alloc::vec;
+    use alloc::vec::Vec;
+    use block::MemoryBlockDevice;
+
+    /// The device's bytes, read back through its own trait: what a remount
+    /// opens is what the device holds, not what the cache remembers.
+    fn snapshot(device: &Arc<MemoryBlockDevice>) -> Vec<u8> {
+        use block::BlockDevice;
+        let mut bytes = vec![0u8; device.block_count() as usize * BLOCK_SIZE.min(512)];
+        let sector = 512usize;
+        let blocks = device.block_count() as usize;
+        bytes.resize(blocks * sector, 0);
+        for lba in 0..blocks {
+            let at = lba * sector;
+            device
+                .read_blocks(lba as u64, &mut bytes[at..at + sector])
+                .expect("read back");
+        }
+        bytes
+    }
+
+    /// A volume over a copy of the fixture, and the bytes behind it so a test
+    /// can read the device rather than the cache.
+    fn volume() -> (EroFsVolume, Arc<MemoryBlockDevice>) {
+        let image = build_erofs_image();
+        // Writable: this fixture is the writer's device, and the reader's own
+        // fixture is opened read-only.
+        let device: Arc<MemoryBlockDevice> = MemoryBlockDevice::new("erofs-write", image, false);
+        let volume = EroFsVolume::open(device.clone()).expect("opens");
+        (volume, device)
+    }
+
+    /// A write inside the file overwrites in place: the block is the file's
+    /// already, the size does not move, and the bytes beside the write are
+    /// the file's own.
+    #[test]
+    fn a_write_inside_the_file_overwrites_in_place() {
+        let (volume, _device) = volume();
+        let file = volume.lookup("/hello.txt").expect("hello.txt");
+        let before = volume.lookup("/hello.txt").expect("again").size();
+        assert_eq!(
+            file.write(1, b"ELLO").expect("write"),
+            4,
+            "the answer is the byte count"
+        );
+        assert_eq!(file.size(), before, "an in-place write does not resize");
+        let mut back = vec![0u8; before];
+        assert_eq!(file.read(0, &mut back).expect("read"), before);
+        assert_eq!(&back[..5], b"HELLO", "the four bytes landed at offset 1");
+        assert_eq!(
+            &back[5..],
+            &HELLO_CONTENT[5..],
+            "the bytes beside the write are untouched"
+        );
+    }
+
+    /// A write past the end appends a block, and the volume's length grows
+    /// with it: a remount reads the data back, which is what says the device
+    /// has it rather than the cache.
+    #[test]
+    fn a_write_past_the_end_appends_and_a_remount_reads_it() {
+        let (volume, device) = volume();
+        let file = volume.lookup("/hello.txt").expect("hello.txt");
+        let before = file.size();
+        assert_eq!(file.write(before as u64, b"-tail").expect("append"), 5);
+        assert_eq!(file.size(), before + 5);
+
+        let bytes = snapshot(&device);
+        let remounted_device: Arc<MemoryBlockDevice> =
+            MemoryBlockDevice::new("erofs-remount", bytes, true);
+        let remounted = EroFsVolume::open(remounted_device).expect("the written volume parses");
+        let again = remounted.lookup("/hello.txt").expect("hello.txt");
+        assert_eq!(again.size(), before + 5);
+        let mut back = vec![0u8; before + 5];
+        assert_eq!(again.read(0, &mut back).expect("read"), before + 5);
+        assert_eq!(&back[before..], b"-tail");
+    }
+
+    /// Growing past the four direct pointers is refused, and the file is left
+    /// exactly as it was: the check runs before a byte is written.
+    #[test]
+    fn a_growth_past_four_blocks_is_refused() {
+        let (volume, _device) = volume();
+        let file = volume.lookup("/large.bin").expect("large.bin");
+        let before = file.size();
+        let at = (4 * BLOCK_SIZE) as u64;
+        assert!(
+            matches!(file.write(at, b"x"), Err(Error::PermissionDenied)),
+            "a flat inode has no fifth pointer"
+        );
+        assert_eq!(file.size(), before, "the refusal wrote nothing");
+        let mut back = vec![0u8; before];
+        assert_eq!(file.read(0, &mut back).expect("read"), before);
+    }
+
+    /// A create makes an entry the reader finds, and its inode reads back.
+    #[test]
+    fn a_create_makes_a_findable_entry() {
+        let (volume, device) = volume();
+        let created = volume.create_file("/made.txt").expect("create");
+        assert_eq!(created.name(), "made.txt");
+        assert_eq!(created.size(), 0);
+        assert!(matches!(created.kind(), NodeKind::File));
+        let found = volume.lookup("/made.txt").expect("the reader finds it");
+        assert_eq!(found.size(), 0);
+
+        // The volume's inode count grew, and a remount agrees.
+        let bytes = snapshot(&device);
+        let remounted_device: Arc<MemoryBlockDevice> =
+            MemoryBlockDevice::new("erofs-remount", bytes, true);
+        let remounted = EroFsVolume::open(remounted_device).expect("parses");
+        assert!(remounted.lookup("/made.txt").is_ok());
+    }
+
+    /// A second create of one name is refused.
+    #[test]
+    fn a_second_create_of_one_name_is_refused() {
+        let (volume, _device) = volume();
+        volume.create_file("/twice.txt").expect("first");
+        assert!(matches!(
+            volume.create_file("/twice.txt"),
+            Err(Error::AlreadyExists)
+        ));
+    }
+
+    /// A create inside a directory that does not exist is a refusal, not a
+    /// create at the root.
+    #[test]
+    fn a_create_in_a_missing_directory_is_refused() {
+        let (volume, _device) = volume();
+        assert!(matches!(
+            volume.create_file("/nowhere/x.txt"),
+            Err(Error::NotFound)
+        ));
+    }
+
+    /// A directory create makes a directory the reader reports as one.
+    #[test]
+    fn a_created_directory_reads_back_as_a_directory() {
+        let (volume, _device) = volume();
+        volume.create_dir("/made-dir").expect("create dir");
+        let found = volume.lookup("/made-dir").expect("found");
+        assert!(matches!(found.kind(), NodeKind::Directory));
+    }
+
+    /// A removal is refused with the reason: the entry would go and the
+    /// blocks would not.
+    #[test]
+    fn a_removal_is_refused() {
+        let (volume, _device) = volume();
+        assert!(matches!(
+            volume.remove_path("/hello.txt"),
+            Err(Error::PermissionDenied)
+        ));
+        assert!(volume.lookup("/hello.txt").is_ok());
+    }
+
+    /// Writing into an inline symlink's inode is not a file write.
+    #[test]
+    fn a_write_to_a_symlink_is_refused() {
+        let (volume, _device) = volume();
+        let link = volume.lookup("/link").expect("link");
+        assert!(matches!(link.write(0, b"x"), Err(Error::InvalidArgument)));
+    }
+}

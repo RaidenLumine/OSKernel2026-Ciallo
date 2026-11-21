@@ -3610,14 +3610,28 @@ ones a demonstration needs.  The ten are proven by the host suites and by one
 harness, and the evidence is named here so a reader can re-run it rather than
 take the word "ported".
 
-**Six formats write, four read, and the FUSE client is the protocol.**  `ext4`,
-`f2fs`, `fat32`, `exfat`, `iso9660` and `ntfs` implement `FileSystem` and
-answer creates, removals and renames; `xfs`, `squashfs`, `erofs` and `btrfs`
-refuse every mutation in their own impls; `fuse` sends each mutation to the
-program on the other side, so its writes are that program's.  The division is
-the old tree's: `xfs` answered `PermissionDenied` to every write there too, and
-the three compressed formats have no write path in either tree.  A reader that
-became a writer by being ported would be a claim this tree cannot support.
+**Seven formats write, three read, and the FUSE client is the protocol.**
+`ext4`, `f2fs`, `fat32`, `exfat`, `iso9660`, `ntfs` and, since
+[RFC 0009](rfcs/0009-let-erofs-write-on-the-volumes-it-can-read.md),
+`erofs` implement `FileSystem` and answer creates and writes; `xfs`,
+`squashfs` and `btrfs` refuse every mutation in their own impls; `fuse` sends
+each mutation to the program on the other side, so its writes are that
+program's.  Three of the four that stayed readers are the old tree's answer
+carried over: `xfs` answered `PermissionDenied` to every write there too, and
+the two compressed formats have no write path in either tree.
+
+`erofs` writes what this driver reads: a flat, uncompressed volume whose files
+are at most four direct blocks.  A write inside a file overwrites in place, a
+write past its end appends a block at the volume's length, and a create makes
+an entry in the block its directory already has.  Three things it does **not**
+do, each with the reason rather than a silent failure: a growth past four
+blocks is `PermissionDenied`, because a compact inode's `i_u` is four
+pointers and an indirect layout is a shape the **reader** does not have; a
+removal is `PermissionDenied`, because there is no free-block map to hand the
+blocks back to; and a create with no room for its entry is `NoSpace`.  A
+volume written this way grows and never shrinks, which is the price of a
+format that carries no allocation structure.  RFC 0009 is the decision.
+
 
 **What each suite proves.**  Every format's tests build a volume of its own
 and mount it, so no test depends on an image nobody rebuilt:
