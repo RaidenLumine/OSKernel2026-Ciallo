@@ -1,6 +1,6 @@
 # RFC 0010: Let SquashFS write, in place, on the one-block files it reads
 
-- **Status:** Proposed
+- **Status:** Implemented
 - **Author(s):** Raiden Lumine <2557597107@qq.com>
 - **Date:** 2026-11-21
 - **Supersedes:** none

@@ -384,3 +384,119 @@ fn read_device_vec(
     read_device_bytes(device, byte_offset, &mut buf)?;
     Ok(buf)
 }
+
+// The write path.  RFC 0010's scope: one operation on one shape, a write that
+// fits the single uncompressed block the file already has.  SquashFS stores
+// each block's length in a header every later block's position is computed
+// from, so a write that changed a length would move the rest of the volume.
+// An in-place write changes no length and moves nothing.
+
+/// Write `data` into the device at `byte_offset`, changing only the sectors it
+/// touches.
+///
+/// The mirror of [`read_device_bytes`], and it is a read-modify-write per
+/// sector at the two ends: a write that starts or ends inside a sector must
+/// keep the bytes beside it, because the sector's other half belongs to
+/// something else.
+pub fn write_device_bytes(
+    device: &Arc<dyn BlockDevice>,
+    byte_offset: u64,
+    data: &[u8],
+) -> Result<(), Error> {
+    if data.is_empty() {
+        return Ok(());
+    }
+    let dev_bs = device.block_size() as u64;
+    let start_lba = byte_offset / dev_bs;
+    let start_off = (byte_offset % dev_bs) as usize;
+    let end_byte = byte_offset + data.len() as u64;
+    let end_lba = end_byte.div_ceil(dev_bs);
+    let total_blocks = (end_lba - start_lba) as usize;
+
+    let mut written = 0usize;
+    for i in 0..total_blocks {
+        let lba = start_lba + i as u64;
+        let mut sector = vec![0u8; dev_bs as usize];
+        // The first and last sectors are changed, not replaced: the bytes
+        // beside the write are somebody else's.
+        let lo = if i == 0 { start_off } else { 0 };
+        let hi = (data.len() - written).min(dev_bs as usize - lo);
+        if lo > 0 || hi < dev_bs as usize {
+            device.read_blocks(lba, &mut sector)?;
+        }
+        sector[lo..lo + hi].copy_from_slice(&data[written..written + hi]);
+        device.write_blocks(lba, &sector)?;
+        written += hi;
+    }
+    Ok(())
+}
+
+/// Whether a file's data is one uncompressed block this driver can overwrite.
+///
+/// The two facts the write path is keyed on, read from the block's own header:
+/// the block is not marked compressed, and the file's size fits it.  A file
+/// whose size is larger than one block is a file this driver's reader would
+/// short-read, so it is a file this writer does not write.
+pub fn in_place_target(
+    device: &Arc<dyn BlockDevice>,
+    sb: &Superblock,
+    file: &FileInode,
+) -> Result<InPlaceBlock, Error> {
+    let block_size = sb.block_size as u64;
+    if file.file_size > block_size {
+        return Err(Error::PermissionDenied);
+    }
+    let base = SUPERBLOCK_SIZE as u64 + file.start_block * block_size;
+    let mut hdr_buf = [0u8; 2];
+    read_device_bytes(device, base, &mut hdr_buf)?;
+    let hdr = u16::from_le_bytes(hdr_buf);
+    if hdr & 0x8000 != 0 {
+        // Compressed: the tree has no compressor, and a recompressed block of
+        // a different size would move every byte after it.
+        return Err(Error::PermissionDenied);
+    }
+    let block_len = (hdr & !0x8000) as usize;
+    Ok(InPlaceBlock {
+        data_at: base + 2,
+        block_len,
+    })
+}
+
+/// Where an in-place write lands, and how much room the block has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InPlaceBlock {
+    /// The device byte offset of the block's first data byte.
+    pub data_at: u64,
+    /// How many bytes the block holds.
+    pub block_len: usize,
+}
+
+/// Overwrite part of a file's one uncompressed block, in place.
+///
+/// RFC 0010's whole write path: the bytes go where the file's block already
+/// is, and no length on the volume changes, so nothing after the block moves.
+pub fn write_file_in_place(
+    device: &Arc<dyn BlockDevice>,
+    sb: &Superblock,
+    file: &FileInode,
+    offset: u64,
+    buffer: &[u8],
+) -> Result<usize, Error> {
+    let target = in_place_target(device, sb, file)?;
+    let end = offset.saturating_add(buffer.len() as u64);
+    if end > file.file_size {
+        // Growing a SquashFS file means a new block and a new inode, which is
+        // a create by another name; and the block's own length is what the
+        // header says, so a write past it would need the header rewritten and
+        // every later offset moved.
+        return Err(Error::PermissionDenied);
+    }
+    if buffer.is_empty() {
+        return Ok(0);
+    }
+    if end > target.block_len as u64 {
+        return Err(Error::NoSpace);
+    }
+    write_device_bytes(device, target.data_at + offset, buffer)?;
+    Ok(buffer.len())
+}

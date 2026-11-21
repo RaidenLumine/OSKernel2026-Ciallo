@@ -3610,15 +3610,26 @@ ones a demonstration needs.  The ten are proven by the host suites and by one
 harness, and the evidence is named here so a reader can re-run it rather than
 take the word "ported".
 
-**Seven formats write, three read, and the FUSE client is the protocol.**
+**Eight formats write, two read, and the FUSE client is the protocol.**
 `ext4`, `f2fs`, `fat32`, `exfat`, `iso9660`, `ntfs` and, since
 [RFC 0009](rfcs/0009-let-erofs-write-on-the-volumes-it-can-read.md),
-`erofs` implement `FileSystem` and answer creates and writes; `xfs`,
-`squashfs` and `btrfs` refuse every mutation in their own impls; `fuse` sends
-each mutation to the program on the other side, so its writes are that
-program's.  Three of the four that stayed readers are the old tree's answer
+`erofs` implement `FileSystem` and answer creates and writes, and `squashfs`
+answers an in-place write since
+[RFC 0010](rfcs/0010-let-squashfs-write-in-place-on-one-block-files.md);
+`xfs` and `btrfs` refuse every mutation in their own impls; `fuse` sends each
+mutation to the program on the other side, so its writes are that program's.  Three of the four that stayed readers are the old tree's answer
 carried over: `xfs` answered `PermissionDenied` to every write there too, and
 the two compressed formats have no write path in either tree.
+
+`squashfs` writes one operation on one shape: a write that fits the single
+uncompressed block a file already has, landing in place, which changes no
+length on the volume and so moves nothing after the block.  Everything else is
+refused, and the reasons are the format's: a compressed block, because the
+tree has no compressor and a recompressed block of another size moves every
+byte after it; a file of more than one block, because this reader reaches one;
+a write past the size, because growth is a create by another name; and the
+four metadata mutations, because the inode and directory tables are framed
+chains whose growth moves the tables after them.
 
 `erofs` writes what this driver reads: a flat, uncompressed volume whose files
 are at most four direct blocks.  A write inside a file overwrites in place, a

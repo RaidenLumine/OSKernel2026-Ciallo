@@ -20,7 +20,7 @@ and the decision the level turned on.
 | 3 | the process model | **done** |
 | 4 | time and randomness | **done** |
 | 5 | the network | **done** |
-| 6 | the filesystems | **in progress**: all ten formats moved; `erofs` writes per [RFC 0009](rfcs/0009-let-erofs-write-on-the-volumes-it-can-read.md), `squashfs`'s in-place path is [RFC 0010](rfcs/0010-let-squashfs-write-in-place-on-one-block-files.md), and `xfs` and `btrfs` are each still owed one |
+| 6 | the filesystems | **in progress**: all ten formats moved; `erofs` writes per [RFC 0009](rfcs/0009-let-erofs-write-on-the-volumes-it-can-read.md) and `squashfs` has an in-place write per [RFC 0010](rfcs/0010-let-squashfs-write-in-place-on-one-block-files.md), so `xfs` and `btrfs` are the two still owed a write path |
 | 7 | the drivers | **done but for two placeholders** (VIRGL has no machine to prove; `e1000` and `sound` are reserved, not blocked) |
 | 7.5 | the defects a contributor found | **done**, every one closed with a test that fails without the fix |
 | 8 | the mechanisms the numbers name | **done but for three rows**: introspection seven of nine per [RFC 0007](rfcs/0007-give-the-kernel-a-log-ring-and-a-call-that-reads-it.md), io_uring refused, power, audit and policy five of eleven |
@@ -187,7 +187,7 @@ The rows below are the ones left.  The levels that landed took every row whose
 |---|---|---|
 | **threads** | no, one task per process | no |
 | **pass a handle to another process** | no, `Descriptor` has eighteen variants but none of them is one a program may give away | no |
-| a write path for `xfs` or `btrfs` | the readers are whole; RFC 0009 landed `erofs`, RFC 0010 adds SquashFS's in-place write | no; each is its own RFC |
+| a write path for `xfs` or `btrfs` | the readers are whole; RFC 0009 landed `erofs` and RFC 0010 `squashfs` | no; each is its own RFC |
 | io_uring, GPU 3D, seccomp, ptrace | no | no, twenty-six numbers refused by name |
 
 ### The syscall census, by family
@@ -366,7 +366,7 @@ carried over and, where a write path was missing, built:
 | `exfat` | `fs/src/exfat/` | reads and writes; the checksummed boot region, 32-bit FAT plus allocation bitmap, NoFatChain streams |
 | `iso9660` | `fs/src/iso9660/` | reads and writes; whole write path, with path tables rebuilt from the tree |
 | `ntfs` | `fs/src/ntfs/` | reads and writes; MFT and attribute lists, index trees split and merged, the cluster bitmap, LZNT1 streams, and a harness judging it against a volume `mkntfs` made |
-| `squashfs` | `fs/src/squashfs/` | **read-only**; LZ4 and ZSTD metadata and data blocks, fragments |
+| `squashfs` | `fs/src/squashfs/` | LZ4 and ZSTD metadata and data blocks, fragments; an in-place write into a single uncompressed block per RFC 0010 |
 | `erofs` | `fs/src/erofs/` | reads and writes; compact inodes, flat block mapping, 16-byte fast symlinks, in-place overwrite and append-to-grow per RFC 0009 |
 | `btrfs` | `fs/src/btrfs/` | **read-only**; superblock, chunk map, checksummed trees |
 | `fuse` client | `fs/src/fuse/` | reads and writes through the protocol; each VFS operation is a request, so what it can do is what the program on the other side does |

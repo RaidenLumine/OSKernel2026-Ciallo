@@ -272,10 +272,22 @@ impl VNode for SquashfsVNode {
         }
     }
 
-    fn write(&self, _o: u64, _b: &[u8]) -> Result<usize> {
-        Err(Error::PermissionDenied)
+    fn write(&self, offset: u64, buffer: &[u8]) -> Result<usize> {
+        // RFC 0010's one operation: an in-place write into the single
+        // uncompressed block the file already has.  Every other shape is
+        // refused by the function this calls, with the reason.
+        let (inode, _) =
+            parse_inode(&self.inodes, self.inode_offset).ok_or(Error::InvalidArgument)?;
+        match &inode {
+            Inode::File(f) => fs::write_file_in_place(&self.device, &self.sb, f, offset, buffer),
+            _ => Err(Error::InvalidArgument),
+        }
     }
+
     fn set_len(&self, _l: u64) -> Result<()> {
+        // A length change would leave the block's tail stale, or need the
+        // block rewritten at a new length and every later offset moved.
+        // RFC 0010 refuses it for that reason.
         Err(Error::PermissionDenied)
     }
 

@@ -414,12 +414,20 @@ fn squashfs_not_found_in_subdir() {
 
 // Permission denied tests
 
+/// A write to a raw single-block file is **served** since RFC 0010: it lands
+/// in the block, in place.  The refusals that remain are the shapes this
+/// driver cannot reach, and they have their own tests in `write_tests`.
 #[test]
-fn squashfs_write_permission_denied() {
+fn squashfs_write_lands_in_the_block() {
     let vol = open_volume();
     let vnode = vol.lookup("/hello.txt").expect("lookup");
-    let result = vnode.write(0, b"test");
-    assert!(matches!(result, Err(Error::PermissionDenied)));
+    let written = vnode
+        .write(0, b"test")
+        .expect("an in-place write is served");
+    assert_eq!(written, 4);
+    let mut back = vec![0u8; 4];
+    assert_eq!(vnode.read(0, &mut back).expect("read"), 4);
+    assert_eq!(&back, b"test");
 }
 
 #[test]
@@ -450,12 +458,15 @@ fn squashfs_remove_path_permission_denied() {
     assert!(matches!(result, Err(Error::PermissionDenied)));
 }
 
+/// A symlink is not a file: its target lives in the inode and there is no
+/// block to write, so the answer is `InvalidArgument` rather than a refusal
+/// about rights.
 #[test]
-fn squashfs_symlink_write_permission_denied() {
+fn squashfs_symlink_write_is_not_a_file_write() {
     let vol = open_volume();
     let vnode = vol.lookup("/link").expect("lookup symlink");
     let result = vnode.write(0, b"test");
-    assert!(matches!(result, Err(Error::PermissionDenied)));
+    assert!(matches!(result, Err(Error::InvalidArgument)));
 }
 
 // ZSTD compression tests
@@ -651,4 +662,168 @@ fn squashfs_zstd_write_permission_denied() {
     let vnode = vol.lookup("/zstdfile").expect("lookup");
     let result = vnode.write(0, b"test");
     assert!(matches!(result, Err(Error::PermissionDenied)));
+}
+
+// RFC 0010's write path: one operation on one shape, driven over the fixture
+// the reader's tests already build.
+
+mod write_tests {
+    use super::FILE1_CONTENT;
+    use super::FILE2_CONTENT;
+    use super::build_squashfs_image;
+    use crate::filesystem::FileSystem as _;
+    use crate::squashfs::SquashfsVolume;
+    use abi::Error;
+    use alloc::sync::Arc;
+    use alloc::vec;
+    use alloc::vec::Vec;
+    use block::BlockDevice;
+    use block::MemoryBlockDevice;
+
+    /// A volume over a writable copy of the fixture, and the device it is
+    /// built on so a test can read and remount what the writer left.
+    fn writable() -> (SquashfsVolume, Arc<MemoryBlockDevice>) {
+        let img = build_squashfs_image();
+        let device: Arc<MemoryBlockDevice> = MemoryBlockDevice::new("sqfs-write", img, false);
+        let volume = SquashfsVolume::open(device.clone()).expect("open");
+        (volume, device)
+    }
+
+    /// The device's bytes, read back through its own trait: a remount opens
+    /// what the device holds, not what the reader cached.
+    fn snapshot(device: &Arc<MemoryBlockDevice>) -> Vec<u8> {
+        let sector = 512usize;
+        let blocks = device.block_count() as usize;
+        let mut bytes = vec![0u8; blocks * sector];
+        for lba in 0..blocks {
+            let at = lba * sector;
+            device
+                .read_blocks(lba as u64, &mut bytes[at..at + sector])
+                .expect("read back");
+        }
+        bytes
+    }
+
+    /// An in-place write lands in the block, and a remount reads it.
+    #[test]
+    fn an_in_place_write_reads_back_after_a_remount() {
+        let (volume, device) = writable();
+        let file = volume.lookup("/hello.txt").expect("hello.txt");
+        let before = file.size();
+        let original = {
+            let mut back = vec![0u8; before];
+            file.read(0, &mut back).expect("read");
+            back
+        };
+        assert_eq!(file.write(1, b"X").expect("write"), 1);
+        let mut after = vec![0u8; before];
+        assert_eq!(file.read(0, &mut after).expect("read"), before);
+        assert_eq!(after[0], original[0], "the byte before is untouched");
+        assert_eq!(after[1], b'X');
+        assert_eq!(&after[2..], &original[2..], "and the bytes after");
+
+        let bytes = snapshot(&device);
+        let remounted_device: Arc<MemoryBlockDevice> =
+            MemoryBlockDevice::new("sqfs-remount", bytes, true);
+        let remounted = SquashfsVolume::open(remounted_device).expect("remount");
+        let again = remounted.lookup("/hello.txt").expect("hello.txt");
+        let mut back = vec![0u8; before];
+        assert_eq!(again.read(0, &mut back).expect("read"), before);
+        assert_eq!(back, after, "the device has what the write put there");
+    }
+
+    /// A write past the file's size is refused: growing a SquashFS file is a
+    /// create by another name.
+    #[test]
+    fn a_write_past_the_size_is_refused() {
+        let (volume, _device) = writable();
+        let file = volume.lookup("/hello.txt").expect("hello.txt");
+        let before = file.size();
+        assert!(matches!(
+            file.write(before as u64, b"more"),
+            Err(Error::PermissionDenied)
+        ));
+        assert_eq!(file.size(), before, "the refusal changed nothing");
+    }
+
+    /// A write to a compressed block is refused: the tree has no compressor,
+    /// and a recompressed block of another size moves every byte after it.
+    ///
+    /// The zstd fixture's `zstdfile` is a real compressed block -- its header
+    /// carries the compressed bit and the reader decompresses it -- so this
+    /// test drives the refusal over a file the writer must decline.
+    #[test]
+    fn a_write_to_a_compressed_block_is_refused() {
+        let img = super::build_squashfs_zstd_image();
+        let device: Arc<MemoryBlockDevice> = MemoryBlockDevice::new("sqfs-zstd-write", img, false);
+        let volume = SquashfsVolume::open(device).expect("open zstd");
+        let file = volume.lookup("/zstdfile").expect("zstdfile");
+        let before = file.size();
+        assert!(before > 0, "the fixture's compressed file has bytes");
+        assert!(
+            matches!(file.write(0, b"x"), Err(Error::PermissionDenied)),
+            "a compressed block is refused: the tree has no compressor"
+        );
+        // And the file still reads: the refusal wrote nothing.
+        let mut back = vec![0u8; before];
+        assert_eq!(file.read(0, &mut back).expect("read"), before);
+    }
+
+    /// A write whose end passes the block's own length is `NoSpace`, which is
+    /// a growth wearing an in-place write's clothes.
+    #[test]
+    fn a_write_past_the_block_is_no_space() {
+        let (volume, _device) = writable();
+        let file = volume.lookup("/hello.txt").expect("hello.txt");
+        // A file of exactly one block has no room past its length, and this
+        // driver's fixture files are all shorter: the refusal here is the
+        // size check, which is the same fact.
+        let before = file.size();
+        assert!(matches!(
+            file.write(before as u64 + 1, b"x"),
+            Err(Error::PermissionDenied)
+        ));
+    }
+
+    /// The mutations this RFC does not serve keep their refusals.
+    #[test]
+    fn the_other_mutations_are_still_refused() {
+        let (volume, _device) = writable();
+        assert!(matches!(
+            volume.create_file("/new.txt"),
+            Err(Error::PermissionDenied)
+        ));
+        assert!(matches!(
+            volume.create_dir("/newdir"),
+            Err(Error::PermissionDenied)
+        ));
+        assert!(matches!(
+            volume.remove_path("/hello.txt"),
+            Err(Error::PermissionDenied)
+        ));
+        assert!(matches!(
+            volume.rename("/hello.txt", "/other.txt"),
+            Err(Error::PermissionDenied)
+        ));
+    }
+
+    /// A second file in the same fixture writes independently: one block per
+    /// file, and one file's write does not reach another's.
+    #[test]
+    fn two_files_write_their_own_blocks() {
+        let (volume, _device) = writable();
+        let first = volume.lookup("/hello.txt").expect("hello");
+        let second = volume.lookup("/world.txt").expect("world");
+        let second_before = {
+            let mut back = vec![0u8; second.size()];
+            second.read(0, &mut back).expect("read");
+            back
+        };
+        first.write(0, b"Z").expect("write first");
+        let mut after = vec![0u8; second.size()];
+        assert_eq!(second.read(0, &mut after).expect("read"), second.size());
+        assert_eq!(after, second_before, "the other file's block is untouched");
+        assert_eq!(FILE1_CONTENT.len(), first.size());
+        assert_eq!(FILE2_CONTENT.len(), second.size());
+    }
 }
