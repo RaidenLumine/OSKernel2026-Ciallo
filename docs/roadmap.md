@@ -25,13 +25,14 @@ and the decision the level turned on.
 | 7.5 | the defects a contributor found | **done**, every one closed with a test that fails without the fix |
 | 8 | the mechanisms the numbers name | **done but for three rows**: introspection seven of nine per [RFC 0007](rfcs/0007-give-the-kernel-a-log-ring-and-a-call-that-reads-it.md), io_uring refused, power, audit and policy five of eleven |
 | 9 | the programs | **done** |
-| 10 | the device model | **done for this tree**: a handle opens, submits and moves per [RFC 0005](rfcs/0005-let-a-program-give-a-handle-to-another-process.md), and the boot's block device is behind the trait per [RFC 0006](rfcs/0006-put-a-device-behind-the-service-trait.md); what remains is the narrowing decision both documents name as open |
+| 10 | the device model | **in progress**: a handle opens, submits and moves per [RFC 0005](rfcs/0005-let-a-program-give-a-handle-to-another-process.md), and the boot's block device is behind the trait per [RFC 0006](rfcs/0006-put-a-device-behind-the-service-trait.md); the narrowing both name as open is [RFC 0008](rfcs/0008-narrow-a-handle-before-it-is-given-away.md) |
 
 The one line to read if reading one line: **the next work is Level 10's
-remaining decision -- a rights mask on a handle -- or a write path for one of
-the four read-only filesystem formats, or the two rows Level 8 has left;
-everything else on this page is history that says why the state above is the
-state; Level 8's `KernelLog` landed with [RFC 0007](rfcs/0007-give-the-kernel-a-log-ring-and-a-call-that-reads-it.md).**
+remaining decision, a rights mask on a handle, which is
+[RFC 0008](rfcs/0008-narrow-a-handle-before-it-is-given-away.md) and is
+Proposed -- or a write path for one of the four read-only filesystem formats,
+or the two rows Level 8 has left; everything else on this page is history that
+says why the state above is the state.**
 
 ## The measurement, and when it was taken
 
@@ -632,9 +633,11 @@ service trait, whose request carries bytes safely; that decision is now
 written as [RFC 0006](rfcs/0006-put-a-device-behind-the-service-trait.md),
 status **Implemented** -- the boot's block device under the name `block`, a
 byte submit that copies into kernel memory and parks, and the tick as the
-poller that wakes it.  The level's own open question is the narrowing the two
-RFCs name: a handle that carries a rights mask, which is what a write-capable
-block handle and a device service's request-with-bytes both wait on.
+poller that wakes it.  The level's own open question is the narrowing both
+RFCs name, and it is written as
+[RFC 0008](rfcs/0008-narrow-a-handle-before-it-is-given-away.md): a handle
+that carries a rights mask, narrowed by the donor at the move, which is what
+a write-capable block handle waits on.
 
 ### In parallel, the drivers
 
