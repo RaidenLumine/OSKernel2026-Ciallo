@@ -1611,6 +1611,7 @@ pub(crate) fn send_handle(
     donor_pid: u32,
     pid: u32,
     descriptor: crate::syscall::table::Descriptor,
+    rights: u32,
 ) -> Result<(), (abi::Error, crate::syscall::table::Descriptor)> {
     // Every failure of this move answers the handle back beside its error,
     // and the caller's path is what puts it back: a move that lost the handle
@@ -1618,7 +1619,7 @@ pub(crate) fn send_handle(
     // registry's absence is the same kind of failure, and it cannot happen on
     // a machine that is running a program, which is the only caller.
     with_scheduler(|scheduler| match scheduler.as_mut() {
-        Some(scheduler) => scheduler.send_handle_to(donor_pid, pid, descriptor),
+        Some(scheduler) => scheduler.send_handle_to(donor_pid, pid, descriptor, rights),
         None => Err((abi::Error::NotImplemented, descriptor)),
     })
 }
@@ -1632,7 +1633,7 @@ pub(crate) fn send_handle(
 #[cfg(target_os = "none")]
 pub(crate) fn receive_handle(
     frame: &arch::Context,
-) -> Option<(crate::syscall::table::Descriptor, u32)> {
+) -> Option<(crate::syscall::table::Descriptor, u32, u32)> {
     let cpu = this_cpu();
     with_scheduler(|scheduler| scheduler.as_mut()?.receive_handle_current(cpu, frame))
 }

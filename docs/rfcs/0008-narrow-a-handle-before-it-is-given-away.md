@@ -1,6 +1,6 @@
 # RFC 0008: Narrow a handle before it is given away
 
-- **Status:** Proposed
+- **Status:** Implemented
 - **Author(s):** Raiden Lumine <2557597107@qq.com>
 - **Date:** 2026-11-21
 - **Supersedes:** none

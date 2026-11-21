@@ -276,6 +276,7 @@ dependencies = [
  "nvme",
  "paging",
  "pci",
+ "rights",
  "security",
  "spin",
  "sync",

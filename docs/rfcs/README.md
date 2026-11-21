@@ -125,7 +125,7 @@ its status says which of the two happened.
 | [0005](0005-let-a-program-give-a-handle-to-another-process.md) | Implemented | Let a program give a handle to another process |
 | [0006](0006-put-a-device-behind-the-service-trait.md) | Implemented | Put a device behind the service trait |
 | [0007](0007-give-the-kernel-a-log-ring-and-a-call-that-reads-it.md) | Implemented | Give the kernel a log ring, and a call that reads it |
-| [0008](0008-narrow-a-handle-before-it-is-given-away.md) | Proposed | Narrow a handle before it is given away |
+| [0008](0008-narrow-a-handle-before-it-is-given-away.md) | Implemented | Narrow a handle before it is given away |
 <!-- rfcs-table:end -->
 
 The table is generated from the documents between the two markers above.  Each

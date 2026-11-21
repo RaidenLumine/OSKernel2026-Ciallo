@@ -3318,6 +3318,30 @@ protofire: a handle received from process 1
 protofire: a handle gave its service away
 ```
 
+**A handle carries rights, and a donor narrows them.**  RFC 0008's mask: each
+descriptor's rights live in a parallel array beside its slot, derived at
+insert from what the variant means -- a file's from the two booleans its open
+recorded, a service's `READ`, everything else the full set -- and narrowed
+only by a transfer.  `SendHandle` grows a third word, the mask the donor
+grants, and refuses a grant outside what it holds **before** the take, so a
+refused grant leaves the table as it was.
+
+The four ways a handle multiplies are all copies and never grants, and two of
+them were widening until a test said so: `duplicate_for` and `inherit` both
+went through `insert`, which derives the mask from the variant and would hand
+a `Dup` or a fork the wider default a narrowed handle had been granted away
+from.  `a_duplicate_copies_the_mask` failed with 3 where it wanted 1, and the
+two paths take the source's mask now.
+
+```
+protofire: a send refused a grant outside the donor's rights
+protofire: a narrowed handle refused a write
+```
+
+The first line is the pre-take check, and the program asserts the handle is
+still its own afterwards by reading through it; the second is a handle the
+recipient received granted `READ`, refusing the write its mask does not carry.
+
 **The device behind the trait, and the bytes its request carries.**  The
 boot's own block device is the table's second entry, under the name `block`,
 over the same `Arc` the volume mounts on -- the card when the bus has one, the

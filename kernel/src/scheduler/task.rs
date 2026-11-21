@@ -368,6 +368,13 @@ pub struct Task {
     /// which is what makes a transfer's two lines pair in one log.
     #[cfg(target_os = "none")]
     pub(crate) handle_senders: [u32; HANDLE_MAILBOX_SLOTS],
+    /// The rights each moved handle arrives with, beside it.
+    ///
+    /// RFC 0008's mask, carried with the handle through the mailbox because
+    /// the recipient never opened anything and has nothing to derive it from:
+    /// the mask the donor granted is the only record of what the move meant.
+    #[cfg(target_os = "none")]
+    pub(crate) handle_rights: [u32; HANDLE_MAILBOX_SLOTS],
     /// How many of the mailbox's slots hold a handle.
     #[cfg(target_os = "none")]
     pub(crate) handle_mailbox_len: usize,
@@ -525,6 +532,7 @@ impl Task {
         &mut self,
         descriptor: crate::syscall::table::Descriptor,
         donor: u32,
+        rights: u32,
     ) -> Result<(), (abi::Error, crate::syscall::table::Descriptor)> {
         let Some(index) = self.handle_mailbox.iter().position(|slot| slot.is_none()) else {
             // The mailbox is the handle's only home now: a full one answers
@@ -534,6 +542,7 @@ impl Task {
         };
         self.handle_mailbox[index] = Some(descriptor);
         self.handle_senders[index] = donor;
+        self.handle_rights[index] = rights;
         self.handle_mailbox_len += 1;
         Ok(())
     }
@@ -541,19 +550,24 @@ impl Task {
     /// Take the oldest moved handle with the process that sent it, or `None`
     /// when the mailbox is empty.
     #[cfg(target_os = "none")]
-    pub(crate) fn take_handle(&mut self) -> Option<(crate::syscall::table::Descriptor, u32)> {
+    pub(crate) fn take_handle(&mut self) -> Option<(crate::syscall::table::Descriptor, u32, u32)> {
         let index = self.handle_mailbox.iter().position(|slot| slot.is_some())?;
         let taken = self.handle_mailbox[index].take();
         let donor = self.handle_senders[index];
+        let rights = self.handle_rights[index];
         let last = self.handle_mailbox_len - 1;
-        // The donors shift down with the handles, so the pairs stay paired.
+        // The donors and the rights shift down with the handles, so the three
+        // stay paired: a mask read beside the wrong handle would grant one
+        // handle's rights to another.
         self.handle_senders.copy_within(index + 1..last + 1, index);
+        self.handle_rights.copy_within(index + 1..last + 1, index);
         for slot in self.handle_mailbox[last..].iter_mut() {
             *slot = None;
         }
         self.handle_senders[last] = 0;
+        self.handle_rights[last] = 0;
         self.handle_mailbox_len -= 1;
-        taken.map(|descriptor| (descriptor, donor))
+        taken.map(|descriptor| (descriptor, donor, rights))
     }
 }
 
@@ -658,6 +672,8 @@ impl Task {
             #[cfg(target_os = "none")]
             handle_senders: [0; HANDLE_MAILBOX_SLOTS],
             #[cfg(target_os = "none")]
+            handle_rights: [0; HANDLE_MAILBOX_SLOTS],
+            #[cfg(target_os = "none")]
             handle_mailbox_len: 0,
             #[cfg(target_os = "none")]
             service_submit: None,
@@ -712,6 +728,8 @@ impl Task {
             handle_mailbox: [const { None }; HANDLE_MAILBOX_SLOTS],
             #[cfg(target_os = "none")]
             handle_senders: [0; HANDLE_MAILBOX_SLOTS],
+            #[cfg(target_os = "none")]
+            handle_rights: [0; HANDLE_MAILBOX_SLOTS],
             #[cfg(target_os = "none")]
             handle_mailbox_len: 0,
             #[cfg(target_os = "none")]

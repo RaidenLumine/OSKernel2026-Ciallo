@@ -136,10 +136,22 @@ fn service_open(call: arch::CallFrame, caller: Option<u32>) -> CallOutcome {
 fn send_handle(call: arch::CallFrame, caller: Option<u32>) -> CallOutcome {
     let descriptor = call.arguments[0];
     let peer = call.arguments[1] as u32;
+    let granted = call.arguments[2] as u32;
     let donor = caller.unwrap_or(crate::programs::BOOT_PROCESS);
     // A move whose source and destination are one process is a `Dup` spelled
     // strangely, and the refusal names it before anything is taken.
     if caller.is_some_and(|holder| holder == peer) {
+        return CallOutcome::Return(abi::syscall::encode_error(Error::InvalidArgument));
+    }
+    // A donor cannot give what it does not hold.  The check runs before the
+    // take, so a refused grant leaves the table exactly as it was: RFC 0008's
+    // rule, and the one line that makes a narrowed handle a grant rather than
+    // a request.
+    let Some(held) = crate::syscall::table::rights_of(descriptor, caller) else {
+        return CallOutcome::Return(abi::syscall::encode_error(Error::InvalidArgument));
+    };
+    if granted & !held != 0 {
+        arch::serial::write_str("protofire: a send refused a grant outside the donor's rights\n");
         return CallOutcome::Return(abi::syscall::encode_error(Error::InvalidArgument));
     }
     // The take and the move are two steps, and a failure in either hands the
@@ -149,10 +161,12 @@ fn send_handle(call: arch::CallFrame, caller: Option<u32>) -> CallOutcome {
         Ok(taken) => taken,
         Err(error) => return CallOutcome::Return(abi::syscall::encode_error(error)),
     };
-    let (error, taken) = match crate::scheduler::send_handle(donor, peer, taken) {
+    let (error, taken) = match crate::scheduler::send_handle(donor, peer, taken, granted) {
         Ok(()) => {
             arch::serial::write_str("protofire: a handle moved to process ");
             arch::serial::write_u32(peer);
+            arch::serial::write_str(" with rights ");
+            arch::serial::write_u32(granted);
             arch::serial::write_str("\n");
             return CallOutcome::Return(0);
         }
@@ -176,14 +190,19 @@ fn send_handle(call: arch::CallFrame, caller: Option<u32>) -> CallOutcome {
 /// mailbox parks the caller, the same rewinding park a signal's wait makes,
 /// and the send's wake ends it.
 fn receive_handle(frame: &mut arch::Context, caller: Option<u32>) -> Option<CallOutcome> {
-    let Some((taken, donor)) = crate::scheduler::receive_handle(frame) else {
+    let Some((taken, donor, granted)) = crate::scheduler::receive_handle(frame) else {
         // Parked.  The frame was saved and the call restarts on the wake;
         // answering with this task's own frame would describe a call that
         // never finished.
         return Some(crate::scheduler::switch_without_saving(frame));
     };
     let holder = caller.unwrap_or(crate::programs::BOOT_PROCESS);
-    let Some(descriptor) = crate::syscall::table::insert_unowned(taken, holder) else {
+    // The recipient's handle carries the mask the donor granted, not the one
+    // the object would default to: it never opened anything, so the grant is
+    // the only record of what the move meant.
+    let Some(descriptor) =
+        crate::syscall::table::insert_unowned_with_rights(taken, holder, granted)
+    else {
         return Some(CallOutcome::Return(abi::syscall::encode_error(
             Error::OutOfMemory,
         )));
@@ -206,6 +225,14 @@ fn service_submit(call: arch::CallFrame, caller: Option<u32>) -> CallOutcome {
     let descriptor = call.arguments[0];
     let argument = call.arguments[1] as u64;
     let length = call.arguments[2];
+    // RFC 0008's check: the handle must carry the right the call needs.  A
+    // handle narrowed to nothing reaches the object and may not read it,
+    // which is the property the grant exists for.
+    if !crate::syscall::table::rights_of(descriptor, caller)
+        .is_some_and(|held| crate::syscall::table::allows(held, rights::HANDLE_RIGHT_READ))
+    {
+        return CallOutcome::Return(abi::syscall::encode_error(Error::PermissionDenied));
+    }
     let Some((service, name)) = crate::syscall::table::service_at(descriptor, caller) else {
         return CallOutcome::Return(abi::syscall::encode_error(Error::InvalidArgument));
     };
@@ -293,6 +320,14 @@ fn service_submit_bytes(
     }
     if !crate::address_space::user_range(buffer, length, true) {
         return CallOutcome::Return(abi::syscall::encode_error(Error::InvalidArgument));
+    }
+    // RFC 0008's check: the handle must carry the right the call needs.  A
+    // handle narrowed to nothing reaches the object and may not read it,
+    // which is the property the grant exists for.
+    if !crate::syscall::table::rights_of(descriptor, caller)
+        .is_some_and(|held| crate::syscall::table::allows(held, rights::HANDLE_RIGHT_READ))
+    {
+        return CallOutcome::Return(abi::syscall::encode_error(Error::PermissionDenied));
     }
     let Some((service, name)) = crate::syscall::table::service_at(descriptor, caller) else {
         return CallOutcome::Return(abi::syscall::encode_error(Error::InvalidArgument));

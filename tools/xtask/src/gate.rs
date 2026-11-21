@@ -1301,10 +1301,10 @@ impl Machine {
                 // printed 131071 here, and one did before `mark` learned to
                 // free an unattached region.
                 (
-                    "protofire: address spaces reaped 25, 131072 frame(s) free",
+                    "protofire: address spaces reaped 26, 131072 frame(s) free",
                     true,
                 ),
-                ("protofire: address spaces reaped at switch = 25", true),
+                ("protofire: address spaces reaped at switch = 26", true),
                 // Twenty-one and not twenty: the local-domain exchange, the
                 // shared-memory, timer, signalfd and epoll exercises once
                 // more each, the mq exercise twice, and the identity,
@@ -1538,6 +1538,14 @@ impl Machine {
                 // log it is reading.
                 ("protofire: the kernel log answered", true),
                 ("protofire: the log read answered", true),
+                // RFC 0008's narrowing: a narrowed handle still reads and
+                // refuses a write, and a donor cannot grant a right it does not
+                // hold.
+                (
+                    "protofire: a send refused a grant outside the donor's rights",
+                    true,
+                ),
+                ("protofire: a narrowed handle refused a write", true),
                 // The affinity exercise: the pin stored, read back, and
                 // inherited by a fork.  The line is the whole of the three,
                 // and the child's exit is pinned below: a scheduler that
@@ -1657,10 +1665,10 @@ impl Machine {
                     // after installing the next or kernel root, not by the
                     // final fallback sweep.
                     (
-                        "protofire: address spaces reaped 25, 16384 frame(s) free",
+                        "protofire: address spaces reaped 26, 16384 frame(s) free",
                         true,
                     ),
-                    ("protofire: address spaces reaped at switch = 25", true),
+                    ("protofire: address spaces reaped at switch = 26", true),
                     // One invalidation, acknowledged, and no wait ran out.
                     // This core's ECAM window is past the identity map, so the
                     // boot creates a mapping for it after the second core is
@@ -1866,6 +1874,14 @@ impl Machine {
                     // line in the log it is reading.
                     ("protofire: the kernel log answered", true),
                     ("protofire: the log read answered", true),
+                    // RFC 0008's narrowing: a narrowed handle still reads and
+                    // refuses a write, and a donor cannot grant a right it does
+                    // not hold.
+                    (
+                        "protofire: a send refused a grant outside the donor's rights",
+                        true,
+                    ),
+                    ("protofire: a narrowed handle refused a write", true),
                     // The affinity exercise, for the reason the first list's
                     // comment gives.
                     ("protofire: pinned a process and read its mask back", true),
@@ -3155,6 +3171,14 @@ impl Machine {
                 // log it is reading.
                 ("protofire: the kernel log answered", true),
                 ("protofire: the log read answered", true),
+                // RFC 0008's narrowing: a narrowed handle still reads and
+                // refuses a write, and a donor cannot grant a right it does not
+                // hold.
+                (
+                    "protofire: a send refused a grant outside the donor's rights",
+                    true,
+                ),
+                ("protofire: a narrowed handle refused a write", true),
                 // The affinity exercise: the pin stored, read back, and
                 // inherited by a fork.  The line is the whole of the three,
                 // and the child's exit is pinned below: a scheduler that
@@ -3214,10 +3238,10 @@ impl Machine {
                 // other two machines, the supervisor's own two runs and the
                 // transfer's receiver included.
                 (
-                    "protofire: address spaces reaped 25, 16384 frame(s) free",
+                    "protofire: address spaces reaped 26, 16384 frame(s) free",
                     true,
                 ),
-                ("protofire: address spaces reaped at switch = 25", true),
+                ("protofire: address spaces reaped at switch = 26", true),
                 // No invalidation, and that is this machine's fact rather than
                 // a gap.  Its ECAM window is at `0x3000_0000`, inside the four
                 // gigabyte identity map, so the boot finds it already mapped

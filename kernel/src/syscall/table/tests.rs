@@ -3989,3 +3989,227 @@ fn poll_refuses_a_bad_array() {
         "a count whose byte length overflows is refused, not wrapped"
     );
 }
+
+/// The rights mask RFC 0008 gives a handle: what a variant starts with, what
+/// a duplicate copies, what a move can narrow, and what `allows` decides.
+mod rights_tests {
+    use alloc::sync::Arc;
+
+    use fs::FileSystem;
+
+    use super::super::Descriptor;
+    use super::super::SyscallTable;
+    use super::super::allows;
+    use super::super::default_rights;
+
+    /// A node a `File` descriptor can hold, from the synthetic volume every
+    /// test here builds.
+    fn a_node() -> Arc<dyn fs::VNode> {
+        fs::StaticFileSystem::with_entries(
+            "rights",
+            &[
+                ("/", fs::NodeKind::Directory, b""),
+                ("/f", fs::NodeKind::File, b"x"),
+            ],
+        )
+        .lookup("/f")
+        .expect("the fixture has /f")
+    }
+
+    /// A file opened for reading starts with `READ` and nothing else: the mask
+    /// is the open's, which is the reading the variant's own comment states.
+    #[test]
+    fn a_file_derives_its_mask_from_the_open() {
+        let node = a_node();
+        let read_only = Descriptor::File {
+            node: Arc::clone(&node),
+            readable: true,
+            writable: false,
+            offset: 0,
+            path: alloc::string::String::from("/f"),
+            owner: 1,
+        };
+        assert_eq!(default_rights(&read_only), rights::HANDLE_RIGHT_READ);
+        let write_only = Descriptor::File {
+            node: Arc::clone(&node),
+            readable: false,
+            writable: true,
+            offset: 0,
+            path: alloc::string::String::from("/f"),
+            owner: 1,
+        };
+        assert_eq!(default_rights(&write_only), rights::HANDLE_RIGHT_WRITE);
+        let both = Descriptor::File {
+            node,
+            readable: true,
+            writable: true,
+            offset: 0,
+            path: alloc::string::String::from("/f"),
+            owner: 1,
+        };
+        assert_eq!(
+            default_rights(&both),
+            rights::HANDLE_RIGHT_READ | rights::HANDLE_RIGHT_WRITE
+        );
+    }
+
+    /// `allows` is a containment test, and needing nothing is always allowed.
+    #[test]
+    fn allows_is_containment() {
+        let read = rights::HANDLE_RIGHT_READ;
+        let write = rights::HANDLE_RIGHT_WRITE;
+        assert!(allows(read | write, read));
+        assert!(allows(read | write, write));
+        assert!(allows(read | write, read | write));
+        assert!(!allows(read, write));
+        assert!(!allows(write, read));
+        assert!(!allows(0, read));
+        assert!(allows(0, 0), "a call needing no right is always allowed");
+    }
+
+    /// A move narrows, and the narrowed mask is what the slot carries.
+    #[test]
+    fn a_move_narrows_the_mask() {
+        let mut table = SyscallTable::new();
+        let node = a_node();
+        let descriptor = table
+            .insert(Descriptor::File {
+                node,
+                readable: true,
+                writable: true,
+                offset: 0,
+                path: alloc::string::String::from("/f"),
+                owner: 1,
+            })
+            .expect("insert");
+        assert_eq!(
+            table.rights_at(descriptor),
+            Some(rights::HANDLE_RIGHT_READ | rights::HANDLE_RIGHT_WRITE)
+        );
+        // The narrowing's shape in the tree is the move's: the donor builds a
+        // handle carrying the grant, and that is what the recipient installs.
+        let narrowed = table
+            .insert_with_rights(
+                Descriptor::File {
+                    node: a_node(),
+                    readable: true,
+                    writable: true,
+                    offset: 0,
+                    path: alloc::string::String::from("/g"),
+                    owner: 2,
+                },
+                rights::HANDLE_RIGHT_READ,
+            )
+            .expect("insert");
+        assert_eq!(table.rights_at(narrowed), Some(rights::HANDLE_RIGHT_READ));
+    }
+
+    /// Every way a handle multiplies is a copy rather than a grant.
+    #[test]
+    fn a_duplicate_copies_the_mask() {
+        let mut table = SyscallTable::new();
+        // Only the narrowed handle is needed: the wide default is what the
+        // variant would derive, and this test is that the copy does not take
+        // it.
+        let narrowed = table
+            .insert_with_rights(
+                Descriptor::File {
+                    node: a_node(),
+                    readable: true,
+                    writable: true,
+                    offset: 0,
+                    path: alloc::string::String::from("/g"),
+                    owner: 1,
+                },
+                rights::HANDLE_RIGHT_READ,
+            )
+            .expect("insert");
+        let copy = table.duplicate_for(narrowed, Some(1)).expect("duplicate");
+        assert_eq!(
+            table.rights_at(copy),
+            Some(rights::HANDLE_RIGHT_READ),
+            "a duplicate never widens"
+        );
+        let onto = table
+            .duplicate_onto_for(narrowed, copy + 1, Some(1))
+            .expect("duplicate onto");
+        assert_eq!(table.rights_at(onto), Some(rights::HANDLE_RIGHT_READ));
+    }
+
+    /// A fork's copy carries the mask too: `inherit` goes through `insert`,
+    /// which would derive the wider default from the variant.
+    #[test]
+    fn a_fork_copies_the_mask() {
+        let mut table = SyscallTable::new();
+        // One narrowed handle under pid 1, and the child's copy is what this
+        // test reads.
+        table
+            .insert_with_rights(
+                Descriptor::File {
+                    node: a_node(),
+                    readable: true,
+                    writable: true,
+                    offset: 0,
+                    path: alloc::string::String::from("/g"),
+                    owner: 1,
+                },
+                rights::HANDLE_RIGHT_READ,
+            )
+            .expect("insert");
+        // One file is the parent's, so the child inherits one: the narrow
+        // copy is the check, and it must stay narrow.
+        let copied = table.inherit(1, 7);
+        assert_eq!(copied, 1);
+        let child_masks: alloc::vec::Vec<u32> = table
+            .descriptors
+            .iter()
+            .enumerate()
+            .filter(|(_, slot)| matches!(slot, Some(Descriptor::File { owner, .. }) if *owner == 7))
+            .filter_map(|(index, _)| table.rights_at(index))
+            .collect();
+        assert!(
+            child_masks.contains(&rights::HANDLE_RIGHT_READ),
+            "the narrowed file's copy kept its mask, and a fork never widens"
+        );
+    }
+
+    /// A closed slot carries no mask, so a number a later open reuses cannot
+    /// arrive holding a stranger's rights.
+    #[test]
+    fn a_closed_slot_keeps_no_rights() {
+        let mut table = SyscallTable::new();
+        let node = a_node();
+        let descriptor = table
+            .insert(Descriptor::File {
+                node,
+                readable: true,
+                writable: false,
+                offset: 0,
+                path: alloc::string::String::from("/f"),
+                owner: 1,
+            })
+            .expect("insert");
+        table.close_for(descriptor, Some(1)).expect("close");
+        assert_eq!(table.rights_at(descriptor), None);
+    }
+
+    /// A moved handle installed with an explicit mask carries that mask, not
+    /// the variant's default: the recipient never opened the object.
+    #[test]
+    fn an_install_with_rights_uses_the_grant() {
+        let mut table = SyscallTable::new();
+        let node = a_node();
+        let descriptor = Descriptor::File {
+            node,
+            readable: true,
+            writable: true,
+            offset: 0,
+            path: alloc::string::String::from("/f"),
+            owner: 2,
+        };
+        let number = table
+            .insert_with_rights(descriptor, rights::HANDLE_RIGHT_READ)
+            .expect("insert");
+        assert_eq!(table.rights_at(number), Some(rights::HANDLE_RIGHT_READ));
+    }
+}

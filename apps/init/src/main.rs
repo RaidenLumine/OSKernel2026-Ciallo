@@ -2279,7 +2279,11 @@ pub extern "C" fn _start() -> ! {
         }
         sys_exit(0);
     }
-    insist(user_abi::sys_send_handle(handle, receiver));
+    insist(user_abi::sys_send_handle_with_rights(
+        handle,
+        receiver,
+        user_abi::HANDLE_RIGHT_READ,
+    ));
     // The donor's slot is gone.  The submit the handle used to answer must
     // now be refused, and `insist` is the assertion: a slot that survived the
     // send exits 323 here rather than passing.
@@ -2342,6 +2346,76 @@ pub extern "C" fn _start() -> ! {
     }
     user_abi::sys_write_debug(b"protofire: a block read answered 512\n");
     user_abi::sys_write_debug(b"protofire: the two block reads agree\n");
+
+    // RFC 0008's narrowing, and the two facts a grant must have: a handle
+    // narrowed to `READ` still reads, and a donor cannot grant a right it does
+    // not hold.  The receiver here is forked first, so the handle it gets is
+    // the one this process granted, at a mask the donor chose.
+    let narrowed = insist(user_abi::sys_service_open("block"));
+    let rights_receiver = sys_fork();
+    if rights_receiver == 0 {
+        let received = insist(user_abi::sys_receive_handle());
+        // The page the memory call mapped, not the stack: the stack is one
+        // page and this frame fills most of it, the same reason the block
+        // exercise above reads into `mapping`.
+        let read = insist(user_abi::sys_service_submit_bytes(
+            received,
+            user_abi::SERVICE_READ,
+            0,
+            mapping,
+            SECTOR_BYTES,
+        ));
+        if read != SECTOR_BYTES {
+            sys_exit(330);
+        }
+        // The same handle, same process: the grant it arrived with is the one
+        // it carries, and a write is refused on it rather than on the build.
+        let write = user_abi::sys_service_submit_bytes(
+            received,
+            user_abi::SERVICE_WRITE,
+            0,
+            mapping,
+            SECTOR_BYTES,
+        );
+        if !user_abi::is_error_status(write) {
+            sys_exit(331);
+        }
+        sys_exit(0);
+    }
+    insist(user_abi::sys_send_handle_with_rights(
+        narrowed,
+        rights_receiver,
+        user_abi::HANDLE_RIGHT_READ,
+    ));
+    // A grant outside what the donor holds is refused, and refused before the
+    // move: the handle must still be this process's, which the submit after it
+    // proves.
+    let wider = user_abi::sys_service_open("block");
+    if !user_abi::is_error_status(user_abi::sys_send_handle_with_rights(
+        wider,
+        rights_receiver,
+        user_abi::HANDLE_RIGHT_WRITE,
+    )) {
+        sys_exit(332);
+    }
+    // The child runs first, and that order is the service's own rule: the
+    // wrapper holds one transfer at a time, so this process's read into the
+    // mapped page would be `Busy` while the child's is in flight.  Measured on
+    // aarch64, where the child's device defers and the parent raced it.
+    if insist(sys_wait_process_of(rights_receiver)) != 0 {
+        sys_exit(334);
+    }
+    if insist(user_abi::sys_service_submit_bytes(
+        wider,
+        user_abi::SERVICE_READ,
+        0,
+        mapping,
+        SECTOR_BYTES,
+    )) != SECTOR_BYTES
+    {
+        sys_exit(333);
+    }
+    user_abi::sys_write_debug(b"protofire: a narrowed handle refused a write\n");
 
     // The supervisor, and the declaration that hands it a service.
     //

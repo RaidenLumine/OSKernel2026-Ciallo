@@ -319,6 +319,11 @@ pub const SYS_SEND_HANDLE: usize = SyscallNumber::SendHandle as usize;
 pub const SYS_RECEIVE_HANDLE: usize = SyscallNumber::ReceiveHandle as usize;
 /// `ServiceSubmitBytes`, one read of a device through a service handle.
 pub const SYS_SERVICE_SUBMIT_BYTES: usize = SyscallNumber::ServiceSubmitBytes as usize;
+/// `HANDLE_RIGHT_READ`, the right a handle needs to read what it names.
+pub const HANDLE_RIGHT_READ: u32 = 1;
+/// `HANDLE_RIGHT_WRITE`, the right a handle needs to write it.
+pub const HANDLE_RIGHT_WRITE: u32 = 2;
+
 /// The byte submit's read direction.
 pub const SERVICE_READ: usize = 0;
 /// The byte submit's write direction, refused by this build.
@@ -1461,7 +1466,19 @@ pub fn sys_service_submit(descriptor: usize, argument: u64, length: usize) -> us
 /// error and the handle is back at a descriptor the answer names.
 #[cfg(target_os = "none")]
 pub fn sys_send_handle(descriptor: usize, peer: usize) -> usize {
-    syscall6(SYS_SEND_HANDLE, descriptor, peer, 0, 0, 0, 0)
+    sys_send_handle_with_rights(descriptor, peer, HANDLE_RIGHT_READ | HANDLE_RIGHT_WRITE)
+}
+
+/// `send_handle(descriptor, peer, rights)`: the handle moves, narrowed to the
+/// rights the donor grants.
+///
+/// The third word is RFC 0008's mask, and it must be inside what the donor
+/// holds: a grant outside its own rights is refused and the handle stays
+/// where it was.  `sys_send_handle` is the whole-handle spelling, which is
+/// what a donor that means "all of it" says.
+#[cfg(target_os = "none")]
+pub fn sys_send_handle_with_rights(descriptor: usize, peer: usize, rights: u32) -> usize {
+    syscall6(SYS_SEND_HANDLE, descriptor, peer, rights as usize, 0, 0, 0)
 }
 
 /// `receive_handle()`: the oldest moved handle, as this process's own

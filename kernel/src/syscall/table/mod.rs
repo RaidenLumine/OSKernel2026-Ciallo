@@ -461,6 +461,14 @@ pub struct SyscallTable {
     /// A slot whose descriptor is `None` has nothing to read here, which is
     /// why the two are cleared together rather than separately.
     descriptor_flags: [u8; MAX_DESCRIPTORS],
+    /// The rights each descriptor carries, one word beside each slot.
+    ///
+    /// A parallel array for the reason `descriptor_flags` gives, and the
+    /// reason RFC 0008 states: a field on [`Descriptor`] would be repeated in
+    /// nineteen variants and would say nothing about the one it sits on.  What
+    /// the mask means per variant is [`default_rights`]'s to state, and it is
+    /// narrowed only by a transfer -- a `Dup` and a fork copy it.
+    descriptor_rights: [u32; MAX_DESCRIPTORS],
     namespace: Option<Arc<MountTable>>,
 }
 
@@ -471,6 +479,7 @@ impl SyscallTable {
             slots: [Handler::Unimplemented; MAX_SYSCALLS],
             descriptors: [const { None }; MAX_DESCRIPTORS],
             descriptor_flags: [0; MAX_DESCRIPTORS],
+            descriptor_rights: [0; MAX_DESCRIPTORS],
             namespace: None,
         }
     }
@@ -576,6 +585,9 @@ impl SyscallTable {
         // set, which `insert` also guards against and this makes redundant
         // rather than merely unlikely.
         self.descriptor_flags[descriptor] = 0;
+        // The rights go with the slot, for the reason the flags do: a number
+        // a later open reuses must not arrive carrying a stranger's mask.
+        self.descriptor_rights[descriptor] = 0;
         taken
     }
 
@@ -852,7 +864,13 @@ impl SyscallTable {
             .ok_or(Error::InvalidArgument)?;
         let owner = caller.unwrap_or(crate::programs::BOOT_PROCESS);
         let copy = source.for_owner(owner);
-        self.insert(copy)
+        // The mask travels with the copy.  `insert` derives a mask from the
+        // variant, which for a narrowed handle is the **wider** one it was
+        // narrowed from: a `Dup` of a read-only view would hand back the
+        // writable right it was granted away from, measured by
+        // `a_duplicate_copies_the_mask` failing with 3 where it wanted 1.
+        let mask = self.descriptor_rights[descriptor];
+        self.insert_with_rights(copy, mask)
     }
 
     /// Duplicate a descriptor **onto** a number the caller names.
@@ -899,6 +917,9 @@ impl SyscallTable {
         // to a child's exec has marked both, which is what one handle means in
         // two slots.
         self.descriptor_flags[target] = self.descriptor_flags[descriptor];
+        // A duplicate is a copy and never a grant: it carries the mask it was
+        // duplicated from, which is what one handle in two slots means.
+        self.descriptor_rights[target] = self.descriptor_rights[descriptor];
         Ok(target)
     }
 
@@ -1171,7 +1192,35 @@ impl SyscallTable {
     }
 
     /// Put one descriptor in a free slot and answer its index.
+    /// The rights a descriptor carries.
+    #[cfg(any(test, target_os = "none"))]
+    pub(crate) fn rights_at(&self, descriptor: usize) -> Option<u32> {
+        if self.descriptors.get(descriptor)?.is_none() {
+            return None;
+        }
+        Some(self.descriptor_rights[descriptor])
+    }
+
+    /// Install a descriptor with an explicit mask, `ReceiveHandle`'s door.
+    ///
+    /// The mask is the donor's grant rather than the variant's default, which
+    /// is why this exists beside [`Self::insert`]: everything else in the
+    /// table derives its rights from what the object is, and a moved handle
+    /// carries what the move was allowed to carry.
+    pub(crate) fn insert_with_rights(
+        &mut self,
+        descriptor: Descriptor,
+        rights: u32,
+    ) -> Result<usize> {
+        let index = self.insert(descriptor)?;
+        self.descriptor_rights[index] = rights;
+        Ok(index)
+    }
+
     pub(crate) fn insert(&mut self, descriptor: Descriptor) -> Result<usize> {
+        // Read before the slot takes ownership: the mask is the variant's
+        // meaning, and the variant is moved into the table below.
+        let mask = default_rights(&descriptor);
         for (index, slot) in self.descriptors.iter_mut().enumerate() {
             if slot.is_none() {
                 *slot = Some(descriptor);
@@ -1180,6 +1229,11 @@ impl SyscallTable {
                 // one would be a descriptor closed on an exec it never asked
                 // to be.
                 self.descriptor_flags[index] = 0;
+                // The mask the variant's own meaning gives it: a file's from
+                // the open's flags, a service's read, and everything else the
+                // full set, because a variant with no narrower meaning hands
+                // the holder what it always could do.
+                self.descriptor_rights[index] = mask;
                 return Ok(index);
             }
         }
@@ -1456,12 +1510,20 @@ impl SyscallTable {
                 | Descriptor::Service { owner, .. } = descriptor
                 && *owner == parent
             {
-                inherited.push((index, descriptor.for_owner(child)));
+                // The mask travels with the copy, for `duplicate_for`'s
+                // reason: `insert` would derive the wider default from the
+                // variant and hand a child a right its parent had been
+                // granted away from.
+                inherited.push((
+                    index,
+                    descriptor.for_owner(child),
+                    self.descriptor_rights[index],
+                ));
             }
         }
         let mut copied = 0;
-        for (_, descriptor) in inherited {
-            if self.insert(descriptor).is_ok() {
+        for (_, descriptor, mask) in inherited {
+            if self.insert_with_rights(descriptor, mask).is_ok() {
                 copied += 1;
             } else {
                 // The table is full.  What was copied stays and the count says
@@ -2106,6 +2168,40 @@ pub(crate) fn insert_unowned(mut descriptor: Descriptor, owner: u32) -> Option<u
 /// `SendHandle`'s facade, and the same shape [`event_at`] keeps: the table's
 /// lock is taken for the take and not held past it, and the descriptor that
 /// comes back is the donor's until the receiver's install re-owns it.
+/// The rights a descriptor carries, for a donor that is about to grant some.
+///
+/// The owner check is `take_handle_from`'s, applied early: a donor naming a
+/// stranger's descriptor is refused before anything is taken, which is what
+/// makes a refused grant leave the table as it was.
+#[cfg(target_os = "none")]
+pub(crate) fn rights_of(descriptor: usize, caller: Option<u32>) -> Option<u32> {
+    let table = REGISTRY.lock();
+    let table = table.as_ref()?;
+    table
+        .rights_at(descriptor)
+        .filter(|_| caller.is_none_or(|holder| table.owner_of(descriptor) == Some(holder)))
+}
+
+/// Install a descriptor with `owner` as its holder and `rights` as its mask.
+///
+/// `ReceiveHandle`'s install, and the difference from [`insert_unowned`] is
+/// the whole of RFC 0008: the recipient never opened the object, so the mask
+/// the donor granted is what the handle carries rather than what the variant
+/// would default to.
+#[cfg(target_os = "none")]
+pub(crate) fn insert_unowned_with_rights(
+    descriptor: Descriptor,
+    owner: u32,
+    rights: u32,
+) -> Option<usize> {
+    let descriptor = descriptor.for_owner(owner);
+    REGISTRY
+        .lock()
+        .as_mut()?
+        .insert_with_rights(descriptor, rights)
+        .ok()
+}
+
 #[cfg(target_os = "none")]
 pub(crate) fn take_handle_from(descriptor: usize, caller: Option<u32>) -> Result<Descriptor> {
     REGISTRY
@@ -2576,3 +2672,41 @@ pub fn served_numbers() -> usize {
 }
 #[cfg(test)]
 mod tests;
+
+/// The rights a descriptor of this shape starts with.
+///
+/// The one place the variant's meaning is stated.  A **file** takes its mask
+/// from the booleans the open recorded, which is the reading `Descriptor::File`
+/// argues for: the right is the open's, not the node's.  A **service** gets
+/// `READ`, because a service handle can read and, until the volume's own
+/// policy decides otherwise, not write.  Every other variant gets the full
+/// set, which is what "the holder may do what it always could" means for a
+/// shape that has no narrower meaning.
+pub(crate) fn default_rights(descriptor: &Descriptor) -> u32 {
+    match descriptor {
+        Descriptor::File {
+            readable, writable, ..
+        } => {
+            let mut mask = 0;
+            if *readable {
+                mask |= rights::HANDLE_RIGHT_READ;
+            }
+            if *writable {
+                mask |= rights::HANDLE_RIGHT_WRITE;
+            }
+            mask
+        }
+        Descriptor::Service { .. } => rights::HANDLE_RIGHT_READ,
+        _ => rights::HANDLE_RIGHT_READ | rights::HANDLE_RIGHT_WRITE,
+    }
+}
+
+/// Whether `held` carries every right in `needed`.
+///
+/// `needed` of zero is always allowed: a call that needs no right is a call
+/// whose right is the object's, and a handle granted nothing may still name
+/// what it cannot touch.
+#[cfg(any(test, target_os = "none"))]
+pub(crate) fn allows(held: u32, needed: u32) -> bool {
+    held & needed == needed
+}

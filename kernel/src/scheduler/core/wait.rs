@@ -344,11 +344,12 @@ impl Scheduler {
         donor_pid: u32,
         pid: u32,
         descriptor: crate::syscall::table::Descriptor,
+        rights: u32,
     ) -> Result<(), (abi::Error, crate::syscall::table::Descriptor)> {
         let Some(target) = self.tasks.iter_mut().find(|task| task.pid == pid) else {
             return Err((abi::Error::NotFound, descriptor));
         };
-        target.push_handle(descriptor, donor_pid)?;
+        target.push_handle(descriptor, donor_pid, rights)?;
         self.wake_blocked();
         #[cfg(target_os = "none")]
         // SAFETY: the boot's own inter-CPU line, installed before any program
@@ -370,7 +371,7 @@ impl Scheduler {
         &mut self,
         cpu: usize,
         frame: &Context,
-    ) -> Option<(crate::syscall::table::Descriptor, u32)> {
+    ) -> Option<(crate::syscall::table::Descriptor, u32, u32)> {
         let answer = self
             .running
             .get(cpu)
