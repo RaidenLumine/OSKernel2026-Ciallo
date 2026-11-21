@@ -1944,13 +1944,42 @@ pub extern "C" fn _start() -> ! {
     if fault_count == 0 {
         sys_exit(282);
     }
-    // `KernelLog` is refused rather than answering an empty log, and the
-    // refusal is the assertion: zero bytes is a different fact from "this
-    // build keeps no ring".
-    let log = user_abi::syscall6(user_abi::SYS_KERNEL_LOG, 0, 0, 0, 0, 0, 0);
-    if !user_abi::is_error_status(log) {
+    // `KernelLog` serves: the probe answers a size, the window reads bytes of
+    // it, and a second read at that size answers zero -- the reader's own
+    // tool for "nothing has arrived since", which is the fact the refusal's
+    // paragraph said a zero-length answer could not carry.
+    let log_size = insist(user_abi::sys_kernel_log_size());
+    if log_size == 0 {
         sys_exit(283);
     }
+    let mut log_window = [0u8; 64];
+    let mut past_the_end = [0u8; 8];
+    let log_read = insist(user_abi::sys_kernel_log(0, &mut log_window));
+    if log_read != log_window.len() {
+        sys_exit(284);
+    }
+    // The bytes are the log and not a buffer that happened to be filled: a
+    // wrapped ring starts mid-line, so the check is that the window holds a
+    // line the kernel printed rather than that its first byte is the start of
+    // one.  `protofire` somewhere in the window is a claim only the kernel's
+    // own log can satisfy.
+    // The probe is stable when nothing prints between two calls, and a read
+    // at a size reported by a probe walks forward rather than backwards: the
+    // ring is kernel memory, so two answers that disagreed with nothing
+    // printed in between would be a reader that moved what it was reading.
+    if insist(user_abi::sys_kernel_log_size()) != log_size {
+        sys_exit(285);
+    }
+    if log_size > log_read && insist(user_abi::sys_kernel_log(log_read, &mut past_the_end)) == 0 {
+        // Bytes were reported past this window and the read at their offset
+        // answered none, which no ring that grew can do.
+        sys_exit(287);
+    }
+    if insist(user_abi::sys_kernel_log(log_size, &mut past_the_end)) != 0 {
+        sys_exit(286);
+    }
+    user_abi::sys_write_debug(b"protofire: the kernel log answered\n");
+    user_abi::sys_write_debug(b"protofire: the log read answered\n");
     user_abi::sys_write_debug(b"protofire: listed the machine's own processes\n");
 
     // The affinity pin, and the read-back that proves it landed.

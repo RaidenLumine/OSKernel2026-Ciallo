@@ -615,10 +615,12 @@ identity, the status, whether a wait consumed it, the last CPU, and a thread
 id that equals the pid because one task is one thread here.  The fault
 listing is a history rather than a state, and a fault a program's own
 handler took is recorded with that fact, because "the process faulted" and
-"the process died" are different and only the second ends it.  `KernelLog`,
-`Ptrace` and `Seccomp` are refused: this build keeps no log ring in memory,
-has no debugger interface, and has no syscall filter, and a call that
-answered success would be a program believing it had been given something.
+"the process died" are different and only the second ends it.  `KernelLog`
+serves: the kernel keeps the lines it prints in a ring, and the call reads
+them at an offset with a zero length asking how much there is.  `Ptrace` and
+`Seccomp` are refused: this build has no debugger interface and no syscall
+filter, and a call that answered success would be a program believing it had
+been given something.
 The boot lists its own processes, asserts its own record is runnable and a
 forked child's record names **this** process as its parent, checks the
 thread count against the process count, and finds the bad-write program's
@@ -627,6 +629,35 @@ fault in the fault listing.  Required on all four machines:
 ```
 protofire: listed the machine's own processes
 ```
+
+**The kernel's log, read back by a program.**  Every line the kernel prints is
+now also kept: a fixed ring in `kernel/src/log_ring.rs`, filled by a sink the
+console calls once per completed line, at the point the device has the line
+and the console lock is released -- a sink called while a line was still
+buffered put its own announcement in the middle of that line, measured as
+`a program woke, 1 of themprotofire: the kernel log ring wrapped`.  `KernelLog`
+reads it at an offset, and a zero length is the probe that answers its size,
+which is the one shape the call's own old refusal demanded: an empty log and
+no log at all must not read alike.
+
+The ring overwrites its oldest bytes rather than refusing a write, because a
+log that stops recording when it is full stops when there is most to record,
+and its first wrap prints one line saying so.  `init` probes the size, reads a
+window, checks that a probe twice in a row agrees, and checks that an offset
+past the end answers zero rather than an error -- the reader's own tool for
+"nothing has arrived".  The call prints no boot line of its own: a line about
+reading the log would land in the log it was reading, which the first version
+did, and a reader that compared two reads saw its own reads arrive.
+
+```
+protofire: the kernel log answered
+protofire: the log read answered
+```
+
+The ring's own six host tests drive the arithmetic a boot cannot isolate: a
+line at the offset it starts at, a read past the end, a window shorter than
+what is left, a full ring keeping its newest bytes, the announce owed once,
+and a read that crosses the seam without losing or repeating a byte.
 
 **Affinity.**  `SchedSetAffinity(mask)` pins the **calling** process, and
 `SchedGetAffinity()` reads the mask back: one argument and no pid, the shape
@@ -658,8 +689,9 @@ The archived tree answered most of them with "acknowledge and do nothing":
 `PR_SET_SECCOMP` returned success and installed no filter, `PR_SET_SECUREBITS`
 took a word and stored nothing.  A program told its request landed when
 nothing acted on it has been lied to, and this tree refuses that shape.
-`KernelLog`, `Ptrace` and `Seccomp` stay refused for their own reasons,
-written where the calls are served.  The boot sets a name, reads it back and
+`Ptrace` and `Seccomp` stay refused for their own reasons, written where the
+calls are served; `KernelLog` serves now, and the reason it was refused -- no
+ring in memory -- is the mechanism RFC 0007 built.  The boot sets a name, reads it back and
 compares it byte for byte, then asserts that an option this build does not
 serve is an error.  Required on all four machines:
 
@@ -2946,7 +2978,7 @@ than the list.
 |---|---|---|
 | the memory layer | **done**, `Mmap`, `Munmap`, `Brk`, `ReclaimPages` served | the `program memory call` lines below |
 | a process a program can start | **done**, `SpawnProcess` plus the six signal calls | `process 1 spawned /bin/shell as pid 5` |
-| a way to reach the table from ring 3 | **done**, 203 numbers have a branch, 175 serve, the registry holding 99 of them | `syscall table installed, 99 number(s) served` |
+| a way to reach the table from ring 3 | **done**, 203 numbers have a branch, 176 serve, the registry holding 99 of them | `syscall table installed, 99 number(s) served` |
 | **a handle that can be given away** | **not started** | `Descriptor` has eighteen variants, and not one of them is something a program may hand to another process |
 
 The last one is the one that matters now, and the fourth line of the old list
@@ -3176,8 +3208,8 @@ side's build rather than drifting until a host test notices.
 
 Verified by the lines above on every machine, by the gate's required lines
 for the spawn, the two waits and the suspend, and by `protofire: syscall
-table installed, 99 number(s) served` with **175 of the 201** reachable from
-ring 3 and 26 refused by name.
+table installed, 99 number(s) served` with **176 of the 201** reachable from
+ring 3 and 25 refused by name.
 
 **A shell that runs commands, and the console read behind it.**  `/bin/shell`
 buffers the bytes the keyboard sends, submits a line on `ret`, and serves six
@@ -3251,7 +3283,7 @@ The exec block grew to 512 bytes for it: a worst-case legal spawn needs 300
 bytes from the block's header, and the 256 the first version reserved a
 worst-case spawn would have written past the block's top and into the
 hand-over push the size exists to protect.  `EnvValue` serving moves the
-census: **175 of the 201** numbers serve and 26 are refused by name.
+census: **176 of the 201** numbers serve and 25 are refused by name.
 
 **A supervisor holds what `init` declares.**  `/bin/service_manager` is the
 image's third program, started last on purpose -- everything the gate types
@@ -3446,7 +3478,7 @@ Two defects the first ring-3 boot of this found:
 
 Verified by the six lines above on every machine, by the gate's required lines
 for all four calls, and by `protofire: syscall table installed, 81 number(s)
-served` with **175 of the 201** served and 26 refused by name.
+served` with **176 of the 201** served and 25 refused by name.
 
 **The second CPU.**  A task is not pinned, so one that is preempted or woken
 is placed again, and the boot counts and names the placement.  Placement

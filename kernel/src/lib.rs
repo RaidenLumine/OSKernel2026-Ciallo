@@ -73,6 +73,7 @@ pub mod interrupts;
 pub mod iso_disc;
 pub mod loader;
 pub mod local;
+pub mod log_ring;
 pub mod mq;
 pub mod net;
 pub mod nvme;

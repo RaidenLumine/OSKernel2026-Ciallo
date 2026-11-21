@@ -355,7 +355,10 @@ pub const SYS_LIST_PROCESSES: usize = SyscallNumber::ListProcesses as usize;
 pub const SYS_LIST_THREADS: usize = SyscallNumber::ListThreads as usize;
 /// `ListProcessFaults`, the faults the kernel has reported.
 pub const SYS_LIST_PROCESS_FAULTS: usize = SyscallNumber::ListProcessFaults as usize;
-/// `KernelLog`, refused: this kernel keeps no log ring.
+/// `KernelLog`, the lines the kernel has printed, read at an offset.
+///
+/// A zero length asks how much there is: the probe exists so that an empty
+/// log and no log at all cannot read alike.  RFC 0007 is the decision.
 pub const SYS_KERNEL_LOG: usize = SyscallNumber::KernelLog as usize;
 /// `GetUid`, the running process's user id.
 pub const SYS_GET_UID: usize = SyscallNumber::GetUid as usize;
@@ -1513,6 +1516,31 @@ pub fn sys_env_value(buffer: &mut [u8]) -> usize {
         0,
         0,
     )
+}
+
+/// `kernel_log(offset, buffer)`: the kernel's log, from `offset` on.
+///
+/// The answer is how many bytes were copied, and an offset at the end answers
+/// zero rather than an error: a reader that polls with the size it last read
+/// depends on exactly that.  `sys_kernel_log_size` is the probe, the same call
+/// with nothing asked for.
+#[cfg(target_os = "none")]
+pub fn sys_kernel_log(offset: usize, buffer: &mut [u8]) -> usize {
+    syscall6(
+        SYS_KERNEL_LOG,
+        offset,
+        buffer.as_mut_ptr() as usize,
+        buffer.len(),
+        0,
+        0,
+        0,
+    )
+}
+
+/// `kernel_log` probe: how many bytes the kernel's log currently holds.
+#[cfg(target_os = "none")]
+pub fn sys_kernel_log_size() -> usize {
+    syscall6(SYS_KERNEL_LOG, 0, 0, 0, 0, 0, 0)
 }
 
 /// `current_dir(buffer)`: the calling process's directory.

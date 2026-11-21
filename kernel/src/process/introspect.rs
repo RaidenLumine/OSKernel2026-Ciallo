@@ -21,16 +21,17 @@
 //! accepted a filter and installed nothing would be a program believing it had
 //! been confined.  It is refused too.
 //!
-//! `KernelLog` is refused for a third reason: this kernel writes its log to
-//! the serial port and keeps no ring of it in memory, so there is nothing to
-//! answer with.  A call that answered zero bytes would be indistinguishable
-//! from a log that is empty, which is a different fact.
+//! `KernelLog` serves: the kernel keeps the lines it prints in a ring
+//! (`crate::log_ring`), and the call reads them at an offset, with a zero
+//! length asking how much there is.  RFC 0007 is the decision, and the shape
+//! its two words carry is the reference tree's.
 
 use abi::Error;
 use abi::introspect as introspect_abi;
 use syscall::SyscallNumber;
 
 use arch::CallOutcome;
+use paging::PAGE_SIZE;
 
 /// Serve the introspection family, or answer `None` for another number.
 pub(crate) fn serve_introspect(
@@ -51,10 +52,7 @@ pub(crate) fn serve_introspect(
         return Some(list_faults(call));
     }
     if number == SyscallNumber::KernelLog as usize {
-        // No ring: the log is the serial port's, and nothing keeps a copy.
-        return Some(CallOutcome::Return(abi::syscall::encode_error(
-            Error::NotImplemented,
-        )));
+        return Some(kernel_log(call));
     }
     if number == SyscallNumber::SchedSetAffinity as usize {
         return Some(set_affinity(call));
@@ -381,4 +379,66 @@ fn write_fault(destination: &mut [u8], index: usize, record: &introspect_abi::Fa
         destination[offset..offset + core::mem::size_of::<usize>()]
             .copy_from_slice(&word.to_le_bytes());
     }
+}
+
+/// Serve `KernelLog(offset, buffer, length)`: the kernel's own log.
+///
+/// Three words, and the reference tree's reading of them: a zero `length` is
+/// the probe and answers the ring's current size without writing anything,
+/// and otherwise `offset` says where to start and the answer is how many bytes
+/// were copied.  The probe is not a second number because it is not a second
+/// operation -- it is this one, with nothing asked for -- and it is what makes
+/// the call's own refusal reason obsolete: "a call that answered zero bytes
+/// would be indistinguishable from a log that is empty" is answered by there
+/// being a way to ask how much there is.
+///
+/// The copy runs page by page over the caller's buffer with the copy-on-write
+/// resolve done **explicitly**, for the reason RFC 0006's byte submit records:
+/// a fork demotes the caller's writable pages, `user_range` admits the
+/// demoted page as the logically writable thing it is, and a supervisor-mode
+/// fault taken to settle it is a path riscv64 measured as fatal.
+fn kernel_log(call: arch::CallFrame) -> CallOutcome {
+    let offset = call.arguments[0];
+    let buffer = call.arguments[1];
+    let length = call.arguments[2];
+    if length == 0 {
+        return CallOutcome::Return(crate::log_ring::length());
+    }
+    // A read longer than the ring is asking for bytes that do not exist; the
+    // ring is the bound rather than a bound of the call's own.
+    if length > crate::log_ring::RING_BYTES {
+        return CallOutcome::Return(abi::syscall::encode_error(Error::InvalidArgument));
+    }
+    if !crate::address_space::user_range(buffer, length, true) {
+        return CallOutcome::Return(abi::syscall::encode_error(Error::InvalidArgument));
+    }
+    if let Some(root) = arch::installed_root_table() {
+        let first = buffer & !(PAGE_SIZE - 1);
+        let last = (buffer + length - 1) & !(PAGE_SIZE - 1);
+        let mut page = first;
+        while page <= last {
+            let writable = crate::address_space::permissions_of(root, page)
+                .is_some_and(|perms| perms.is_some_and(|set| set.writable));
+            if !writable {
+                let resolved =
+                    crate::scheduler::with_current_space(crate::per_cpu::current_slot(), |space| {
+                        crate::address_space::resolve_copy_on_write(space, page)
+                    })
+                    .unwrap_or(false);
+                if !resolved {
+                    return CallOutcome::Return(abi::syscall::encode_error(Error::InvalidArgument));
+                }
+            }
+            page += PAGE_SIZE;
+        }
+    }
+    // SAFETY: the range was admitted writable above, the pages were made
+    // writable by the walk, and the ring's copy never writes past what it was
+    // given.
+    let destination = unsafe { core::slice::from_raw_parts_mut(buffer as *mut u8, length) };
+    // No boot line here, deliberately: this call's answer would be a line in
+    // the very log it is reading, so a reader that compared two reads would
+    // see its own reads land.  The exercise's own lines are the evidence.
+    let copied = crate::log_ring::read(offset, destination);
+    CallOutcome::Return(copied)
 }

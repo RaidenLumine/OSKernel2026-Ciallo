@@ -1531,6 +1531,13 @@ impl Machine {
                 // field written as zero the boot exits 280 and the gate is
                 // red.
                 ("protofire: listed the machine's own processes", true),
+                // The kernel's log, read back by a program: the probe's size,
+                // a window of it, and the reader's own two contracts.  The
+                // lines are the program's, because the call prints nothing --
+                // a boot line about reading the log would be a line in the
+                // log it is reading.
+                ("protofire: the kernel log answered", true),
+                ("protofire: the log read answered", true),
                 // The affinity exercise: the pin stored, read back, and
                 // inherited by a fork.  The line is the whole of the three,
                 // and the child's exit is pinned below: a scheduler that
@@ -1852,6 +1859,13 @@ impl Machine {
                     // The introspection exercise, for the reason the first
                     // list's comment gives.
                     ("protofire: listed the machine's own processes", true),
+                    // The kernel's log, read back by a program: the probe's
+                    // size, a window of it, and the reader's own two contracts.
+                    // The lines are the program's, because the call prints
+                    // nothing -- a boot line about reading the log would be a
+                    // line in the log it is reading.
+                    ("protofire: the kernel log answered", true),
+                    ("protofire: the log read answered", true),
                     // The affinity exercise, for the reason the first list's
                     // comment gives.
                     ("protofire: pinned a process and read its mask back", true),
@@ -3134,6 +3148,13 @@ impl Machine {
                 // field written as zero the boot exits 280 and the gate is
                 // red.
                 ("protofire: listed the machine's own processes", true),
+                // The kernel's log, read back by a program: the probe's size,
+                // a window of it, and the reader's own two contracts.  The
+                // lines are the program's, because the call prints nothing --
+                // a boot line about reading the log would be a line in the
+                // log it is reading.
+                ("protofire: the kernel log answered", true),
+                ("protofire: the log read answered", true),
                 // The affinity exercise: the pin stored, read back, and
                 // inherited by a fork.  The line is the whole of the three,
                 // and the child's exit is pinned below: a scheduler that

@@ -153,6 +153,38 @@ fn transmit_ready() -> bool {
 /// deadlock or lose the line, so the one installed here only writes pixels into
 /// a framebuffer it was handed at install time.
 static MIRROR: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+/// The kernel log's sink: called once per **completed line**.
+///
+/// The mirror above takes one byte, because a screen shows what the wire
+/// shows; this takes a line, because the ring's reader wants text and taking
+/// its lock once per byte would make the boot's log a lock per character.
+/// Called from `push` at the newline, **before** the device write and before
+/// the console lock: a sink that ran inside that lock could not print, and
+/// this one prints the wrap announcement.
+static LINE_SINK: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// Install the kernel log's line sink.
+///
+/// `None` removes it, which is what a test wants between cases.
+pub fn set_log_sink(sink: Option<fn(&[u8])>) {
+    let address = sink.map_or(0, |sink| sink as usize);
+    LINE_SINK.store(address, core::sync::atomic::Ordering::Release);
+}
+
+/// Hand one completed line to the log's sink, when there is one.
+#[cfg(target_os = "none")]
+fn log_line(bytes: &[u8]) {
+    let address = LINE_SINK.load(core::sync::atomic::Ordering::Acquire);
+    if address == 0 {
+        return;
+    }
+    // SAFETY: the address was stored by `set_log_sink` from a `fn(&[u8])` and
+    // nothing else writes it, so a non-zero value is a live function pointer.
+    // The ordering pair is what makes a sink installed on one CPU visible to a
+    // line written on another.
+    let sink: fn(&[u8]) = unsafe { core::mem::transmute(address) };
+    sink(bytes);
+}
 
 /// Install the second sink.  `None` removes it.
 pub fn set_console_mirror(sink: Option<fn(u8)>) {
@@ -254,6 +286,24 @@ pub fn write_str(text: &str) {
     }
 }
 
+/// Hand a completed line to the log's sink, newline included.
+///
+/// Called after the device write and after the console lock is released, so a
+/// sink that prints appends its own line rather than splicing into this one.
+/// The line's bytes are the ones the device just received: the console hands
+/// them over already assembled, because the buffer they came from is drained
+/// by the write and nothing may read it afterwards.
+#[cfg(target_os = "none")]
+fn log_line_unbuffered(line: &[u8]) {
+    log_line(line);
+}
+
+/// A host build has no line sink to hand a line to, and no device to have
+/// completed one: the console records bytes in an array and the ring is not
+/// part of a host build.
+#[cfg(not(target_os = "none"))]
+fn log_line_unbuffered(_line: &[u8]) {}
+
 /// Add one byte to this CPU's line, writing the line out at a newline.
 ///
 /// Every console function goes through here, including the number formatters:
@@ -286,6 +336,12 @@ fn push(byte: u8) {
     // state, and holding the mask across it would lengthen a critical section
     // for no exclusion.
     let enabled = crate::interrupts::save_and_disable();
+    // The line, kept for the log's sink beside the copy the device gets: the
+    // drain below empties the buffer, and the ring reads what the wire read.
+    let mut assembled = [0u8; LINE_CAPACITY + 1];
+    let length = line.length.min(LINE_CAPACITY);
+    assembled[..length].copy_from_slice(&line.bytes[..length]);
+    assembled[length] = b'\n';
     // SAFETY: interrupts are masked on this CPU, and the release below is the
     // one matching acquisition.
     unsafe {
@@ -297,6 +353,13 @@ fn push(byte: u8) {
         CONSOLE_LOCK.release();
     }
     crate::interrupts::restore(enabled);
+
+    // The log's sink takes the line **after** the console lock is released:
+    // a sink that printed while a line was still buffered for the device put
+    // its announcement in the middle of that line, measured as
+    // `a program woke, 1 of themprotofire: the kernel log ring wrapped`.  With
+    // the line out, a sink that prints appends a whole line of its own.
+    log_line_unbuffered(&assembled[..length + 1]);
 }
 
 /// How long one buffered line may be.

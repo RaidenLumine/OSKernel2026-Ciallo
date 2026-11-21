@@ -64,6 +64,14 @@ pub fn kernel_main() -> ! {
 
     crate::console::report_handshake();
 
+    // The kernel log's ring starts here, as early as a line can be recorded:
+    // the three lines above are the only ones before it, and every line after
+    // this point is in the ring a program will read.  It is installed before
+    // the heap because it allocates nothing -- a fixed array in `.bss` -- and
+    // before any program because a program's first call may be the read.
+    #[cfg(target_os = "none")]
+    arch::set_log_sink(Some(crate::log_ring::sink));
+
     // SAFETY: called once, from the kernel's entry, with the console up so a
     // failure past this point is visible.  The table it installs covers the
     // code performing the install.
