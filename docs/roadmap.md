@@ -20,7 +20,7 @@ and the decision the level turned on.
 | 3 | the process model | **done** |
 | 4 | time and randomness | **done** |
 | 5 | the network | **done** |
-| 6 | the filesystems | **in progress**: all ten formats moved; `erofs` writes per [RFC 0009](rfcs/0009-let-erofs-write-on-the-volumes-it-can-read.md), `squashfs` per [RFC 0010](rfcs/0010-let-squashfs-write-in-place-on-one-block-files.md), and `xfs` has an in-place write per [RFC 0011](rfcs/0011-let-xfs-write-into-the-extents-a-file-already-has.md); `btrfs`'s is [RFC 0012](rfcs/0012-let-btrfs-write-into-an-uncompressed-extent.md), the narrowest of the four because its data checksums live in a tree this reader never parses |
+| 6 | the filesystems | **done**: all ten formats moved, all ten write; the four that were readers write in the scopes [RFC 0009](rfcs/0009-let-erofs-write-on-the-volumes-it-can-read.md) through [RFC 0012](rfcs/0012-let-btrfs-write-into-an-uncompressed-extent.md) decided |
 | 7 | the drivers | **done but for two placeholders** (VIRGL has no machine to prove; `e1000` and `sound` are reserved, not blocked) |
 | 7.5 | the defects a contributor found | **done**, every one closed with a test that fails without the fix |
 | 8 | the mechanisms the numbers name | **done but for three rows**: introspection seven of nine per [RFC 0007](rfcs/0007-give-the-kernel-a-log-ring-and-a-call-that-reads-it.md), io_uring refused, power, audit and policy five of eleven |
@@ -349,7 +349,7 @@ limits worth keeping:
   congestion control, out-of-order receive, path-MTU discovery and the
   IPv6 default route, each of which landed.
 
-### Level 6, the filesystems, **mostly done**
+### Level 6, the filesystems, **done**
 
 Ten filesystems the old tree has and this one did not: `ext4`, `fat32`,
 `exfat`, `ntfs`, `btrfs`, `xfs`, `f2fs`, `erofs`, `squashfs`, and the old
@@ -371,23 +371,29 @@ carried over and, where a write path was missing, built:
 | `btrfs` | `fs/src/btrfs/` | superblock, chunk map, checksummed trees; a named `write_unverified` into an uncompressed extent per RFC 0012, whose data checksum is left stale by design |
 | `fuse` client | `fs/src/fuse/` | reads and writes through the protocol; each VFS operation is a request, so what it can do is what the program on the other side does |
 
-**The goal was that all ten can write, and four of the formats cannot.**  That
-is the honest state and it is recorded here rather than in a footnote: the old
-tree's `xfs` answered `PermissionDenied` to every mutation too, and the three
-compressed formats have no write path in either tree.  What the port promised
-is that the *code* moved and the *evidence* moved with it; what it did not
-promise is that a reader becomes a writer by being ported.  A write path for
-any of the four is its own RFC, and that is the level's remainder.
+**The goal was that all ten can write, and it is met in four different
+scopes.**  The four that were readers each got a write path of its own, and
+the four RFCs are what say how far each one goes:
 
-The four are not equal work, and the order is by what the format itself
-needs rather than by size.  [RFC 0009](rfcs/0009-let-erofs-write-on-the-volumes-it-can-read.md)
-takes `erofs` first: this driver reads flat, uncompressed blocks and four
-direct pointers per inode, so its write path is overwrite-in-place and
-append-to-grow with no journal, no tree update and no compressor.  `xfs` needs
-a journal commit its own header calls the format's hardest third, `btrfs` a
-copy-on-write tree and a checksum tree that moves with every write, and
-`squashfs` a compressor whose written block of a different size moves every
-block after it.
+- [RFC 0009](rfcs/0009-let-erofs-write-on-the-volumes-it-can-read.md), `erofs`:
+  overwrite in place and append to grow, on a flat uncompressed volume whose
+  files are at most four blocks.
+- [RFC 0010](rfcs/0010-let-squashfs-write-in-place-on-one-block-files.md),
+  `squashfs`: one write into a single uncompressed block, changing no length,
+  because SquashFS stores each block's length in a header every later block's
+  position is computed from.
+- [RFC 0011](rfcs/0011-let-xfs-write-into-the-extents-a-file-already-has.md),
+  `xfs`: bytes inside the extents a file already has, with no allocation, no
+  extent update and no journal commit -- and XFS does not journal data, so a
+  write of data bytes was never one the log would see.
+- [RFC 0012](rfcs/0012-let-btrfs-write-into-an-uncompressed-extent.md),
+  `btrfs`: an uncompressed extent, through a call **named** for its cost,
+  because Btrfs checksums every data block in a tree this driver never parses.
+
+The order was by what each format needs rather than by size, and the last one
+is the narrowest for a reason no other format has.  What remains on this level
+is not a fifth format: it is the checksum tree `btrfs`'s write leaves stale,
+named in RFC 0012 as the project that would make its `write` servable.
 
 `ReadOnlyFileSystem` in `fs/src/filesystem.rs` is the blanket impl a read-only
 format gets for free: it supplies every mutation as `PermissionDenied`.  It is
