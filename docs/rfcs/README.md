@@ -123,7 +123,7 @@ its status says which of the two happened.
 | [0003](0003-name-the-object-a-waiter-waits-on.md) | Implemented | Name the object a waiter waits on |
 | [0004](0004-fan-a-wake-out-to-registered-waiters.md) | Implemented | Fan a wake out to the instances that registered |
 | [0005](0005-let-a-program-give-a-handle-to-another-process.md) | Implemented | Let a program give a handle to another process |
-| [0006](0006-put-a-device-behind-the-service-trait.md) | Accepted | Put a device behind the service trait |
+| [0006](0006-put-a-device-behind-the-service-trait.md) | Implemented | Put a device behind the service trait |
 <!-- rfcs-table:end -->
 
 The table is generated from the documents between the two markers above.  Each

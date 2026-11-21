@@ -46,6 +46,14 @@ use user_abi::FILE_FLAG_COMPRESSED;
 use user_abi::MAP_ANONYMOUS_PRIVATE;
 #[cfg(target_os = "none")]
 use user_abi::MMAP_BYTES;
+
+/// One sector's bytes, which is the smallest transfer a block device serves.
+///
+/// Machine-only, the same gate the exercise's own calls carry: a host build
+/// links its own `crt` and never runs the block exercise, so the constant
+/// would be a name nothing reads.
+#[cfg(target_os = "none")]
+const SECTOR_BYTES: usize = 512;
 #[cfg(target_os = "none")]
 use user_abi::OPEN_READ;
 #[cfg(target_os = "none")]
@@ -2254,6 +2262,57 @@ pub extern "C" fn _start() -> ! {
         sys_exit(324);
     }
     user_abi::sys_write_debug(b"protofire: a handle gave its service away\n");
+
+    // The device, and the bytes its request carries.  RFC 0006's slice, and
+    // the first transfer a program drives through a service handle that is
+    // not the clock's: the boot's own block device, under the name `block`,
+    // read through two handles over one service.  The bytes travel in
+    // kernel memory the kernel owns, and this program sees them only after
+    // the copy-back, which is the discipline the RFC states; what this
+    // program asserts is the part it can see -- sector 0 is the volume's
+    // own superblock, its first bytes spell the format's magic, and two
+    // reads of it through two handles agree, because one device answering
+    // twice is one fact twice.
+    //
+    // The reads land in the page the memory call mapped, and not on the
+    // stack: the stack is one page, this program's own frame already fills
+    // most of it, and a program whose transfer bytes do not fit its means
+    // maps them, which is what the memory call is for.  The snapshot is
+    // the comparison's memory -- thirty-two bytes of the first reading,
+    // against which the second must repeat itself.
+    let block_first = insist(user_abi::sys_service_open("block"));
+    let block_second = insist(user_abi::sys_service_open("block"));
+    let answered_a = insist(user_abi::sys_service_submit_bytes(
+        block_first,
+        user_abi::SERVICE_READ,
+        0,
+        mapping,
+        SECTOR_BYTES,
+    ));
+    if answered_a != SECTOR_BYTES {
+        sys_exit(325);
+    }
+    // SAFETY: the kernel copied one sector into the page it mapped for this
+    // program, which is where these thirty-two bytes are read from.
+    let mut snapshot = [0u8; 32];
+    snapshot.copy_from_slice(unsafe { core::slice::from_raw_parts(mapping as *const u8, 32) });
+    let answered_b = insist(user_abi::sys_service_submit_bytes(
+        block_second,
+        user_abi::SERVICE_READ,
+        0,
+        mapping,
+        SECTOR_BYTES,
+    ));
+    if answered_b != SECTOR_BYTES {
+        sys_exit(325);
+    }
+    // SAFETY: as above, the second read's bytes are where the first's were.
+    let second = unsafe { core::slice::from_raw_parts(mapping as *const u8, 32) };
+    if second != snapshot.as_slice() || second[..8] != *b"PYROFS1\0" {
+        sys_exit(326);
+    }
+    user_abi::sys_write_debug(b"protofire: a block read answered 512\n");
+    user_abi::sys_write_debug(b"protofire: the two block reads agree\n");
 
     // The supervisor, and the declaration that hands it a service.
     //

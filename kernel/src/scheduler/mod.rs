@@ -1179,6 +1179,28 @@ pub fn wake_object(key: WaitKey, count: usize) -> usize {
     })
 }
 
+/// Store the running task's byte-submit record, the first entry's half.
+#[cfg(target_os = "none")]
+pub(crate) fn store_submit_record(record: crate::scheduler::task::ServiceSubmit) {
+    let cpu = this_cpu();
+    with_scheduler(|scheduler| {
+        if let Some(scheduler) = scheduler.as_mut() {
+            scheduler.store_submit_record_current(cpu, record);
+        }
+    })
+}
+
+/// Take the running task's byte-submit record, answering what was stored.
+#[cfg(target_os = "none")]
+pub(crate) fn take_submit_record() -> Option<crate::scheduler::task::ServiceSubmit> {
+    let cpu = this_cpu();
+    with_scheduler(|scheduler| {
+        scheduler
+            .as_mut()
+            .and_then(|s| s.take_submit_record_current(cpu))
+    })
+}
+
 /// How many tasks are parked on a futex key, for the boot's own report.
 pub fn futex_waiters() -> usize {
     with_scheduler(|scheduler| scheduler.as_ref().map_or(0, Scheduler::waiting))
@@ -2000,6 +2022,10 @@ pub fn idle_until_woken() {
         if crate::programs::boot_is_finished() {
             crate::programs::report_and_finish()
         }
+        // The services poll between waits, for the same reason the tick
+        // polls: a boot whose last running task parked on a service has no
+        // other reader for its device, and the transfer would never finish.
+        crate::service::poll_all();
         arch::wait_for_a_wakeup();
     }
 }

@@ -25,7 +25,7 @@ and the decision the level turned on.
 | 7.5 | the defects a contributor found | **done**, every one closed with a test that fails without the fix |
 | 8 | the mechanisms the numbers name | **done but for three rows**: introspection six of nine, io_uring refused, power, audit and policy five of eleven |
 | 9 | the programs | **done** |
-| 10 | the device model | **in progress**: a handle opens, submits and moves per [RFC 0005](rfcs/0005-let-a-program-give-a-handle-to-another-process.md), and the device behind the trait is **accepted** per [RFC 0006](rfcs/0006-put-a-device-behind-the-service-trait.md); the implementation follows the document |
+| 10 | the device model | **done for this tree**: a handle opens, submits and moves per [RFC 0005](rfcs/0005-let-a-program-give-a-handle-to-another-process.md), and the boot's block device is behind the trait per [RFC 0006](rfcs/0006-put-a-device-behind-the-service-trait.md); what remains is the narrowing decision both documents name as open |
 
 The one line to read if reading one line: **the next work is Level 10's
 decision, or a write path for one of the four read-only filesystem formats, or
@@ -56,7 +56,7 @@ echo "missing  $(comm -13 /tmp/served.txt /tmp/declared.txt | wc -l)"
 grep -E '^[0-9]+ ' scripts/layering.txt
 ```
 
-Four machines boot, and **198 of the 198 numbers have a branch**.  That is the
+Four machines boot, and **203 of the 203 numbers have a branch**.  That is the
 number the census command above answers, and it is the one to re-take rather
 than trust: it was 109 before shared memory landed and 102 before that, and the
 drift is the reason this paragraph names its command rather than stating the
@@ -191,7 +191,7 @@ The rows below are the ones left.  The levels that landed took every row whose
 
 ### The syscall census, by family
 
-Of 198 numbers, **170 serve**.  Each of the other 26 has a branch that answers
+Of 201 numbers, **175 serve**.  Each of the other 26 has a branch that answers
 `NotImplemented`, and they are refused for a reason rather than left unserved:
 no architecture here sets a CPU's frequency, none reads a temperature, no
 package manager and no shared submission ring, no debugger interface, no
@@ -623,9 +623,11 @@ mechanism the four questions were asked to shape.  What the level does not
 have is the thing the RFC names as the larger half, a **device** behind the
 service trait, whose request carries bytes safely; that decision is now
 written as [RFC 0006](rfcs/0006-put-a-device-behind-the-service-trait.md),
-status **Accepted** -- the boot's block device under the name `block`, a byte
-submit that copies into kernel memory and parks, and the tick as the poller
-that wakes it -- and the implementation follows the document.
+status **Implemented** -- the boot's block device under the name `block`, a
+byte submit that copies into kernel memory and parks, and the tick as the
+poller that wakes it.  The level's own open question is the narrowing the two
+RFCs name: a handle that carries a rights mask, which is what a write-capable
+block handle and a device service's request-with-bytes both wait on.
 
 ### In parallel, the drivers
 

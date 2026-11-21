@@ -18,6 +18,8 @@
 use abi::Error;
 use syscall::SyscallNumber;
 
+use async_io::BlockOp;
+use async_io::Completion;
 use async_io::CompletionStatus;
 use async_io::Request;
 use async_io::RequestId;
@@ -39,6 +41,25 @@ const SERVICE_NAME_MAX: usize = 32;
 /// than parking a caller nothing would wake.
 const SUBMIT_POLLS: usize = 8;
 
+/// The most bytes one byte submit transfers, which is the bounce's bound.
+///
+/// Eight sectors, a page's worth on every machine this tree builds for, and
+/// a bound that makes the bounce an allocation the submit path can afford to
+/// refuse: a bigger transfer is the caller's loop of submits, and a request
+/// whose size nothing bounds would be a bounce the kernel allocates because
+/// a program said so.
+const SERVICE_BYTES_MAX: usize = 4096;
+
+/// The byte width one sector has, which every device this tree has spoken
+/// to uses and the length must be a multiple of.
+const SERVICE_SECTOR: usize = block::BLOCK_SIZE;
+
+/// Where the byte submits' tokens come from.
+///
+/// The sequence bits of `BlockOp::token`, taken from one counter so two
+/// submissions never share a token, however close together they arrive.
+static SUBMIT_SEQUENCE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
+
 /// Serve the service family, or answer `None` for another number.
 pub(crate) fn serve_service(
     call: arch::CallFrame,
@@ -57,6 +78,9 @@ pub(crate) fn serve_service(
     }
     if number == SyscallNumber::ReceiveHandle as usize {
         return receive_handle(frame, caller);
+    }
+    if number == SyscallNumber::ServiceSubmitBytes as usize {
+        return Some(service_submit_bytes(call, frame, caller));
     }
     if number == SyscallNumber::ServiceDeclare as usize
         || number == SyscallNumber::ServiceStartAll as usize
@@ -218,6 +242,228 @@ fn service_submit(call: arch::CallFrame, caller: Option<u32>) -> CallOutcome {
     };
     if completion.id != token {
         return CallOutcome::Return(abi::syscall::encode_error(Error::InvalidArgument));
+    }
+    match completion.status {
+        CompletionStatus::Ok(value) => CallOutcome::Return(value),
+        CompletionStatus::Err(error) => CallOutcome::Return(abi::syscall::encode_error(error)),
+    }
+}
+
+/// Serve `ServiceSubmitBytes(descriptor, direction, sector, buffer, length)`:
+/// one read of a device through a handle, with the bytes the request moves.
+///
+/// The two-word submit cannot take bytes, and this is why: a request's buffer
+/// address would become a user word, and a user word in the slot the queue
+/// treats as kernel memory is the borrow RFC 0006 exists to forbid.  Here the
+/// kernel builds the request instead.  The caller's bytes are never handed to
+/// a service; the transfer moves them between the device and a **bounce**, a
+/// kernel allocation this task's record owns for the request's life, and the
+/// copy-back to the caller's buffer happens after the completion is taken, in
+/// the task that owns both ends.
+///
+/// The park is the receive's idiom with a named wake: the record is the
+/// re-entry's discriminator, the task parks on the service's own key, and the
+/// tick -- or the idle loop, when nothing else runs -- polls the service and
+/// wakes it.  A completion that arrived between the submit and the park is
+/// answered by the re-check under the scheduler's lock, the same discipline
+/// the pipe's waiter keeps.
+fn service_submit_bytes(
+    call: arch::CallFrame,
+    frame: &mut arch::Context,
+    caller: Option<u32>,
+) -> CallOutcome {
+    let descriptor = call.arguments[0];
+    let direction = call.arguments[1];
+    let sector = call.arguments[2] as u64;
+    let buffer = call.arguments[3];
+    let length = call.arguments[4];
+    // The volume is the boot's, and a raw write under a mounted filesystem is
+    // a policy this build has not decided: the narrowing decision RFC 0005
+    // holds open is what a write-capable handle would need, and until then
+    // the refusal is the answer a caller can act on.
+    if direction == 1 {
+        return CallOutcome::Return(abi::syscall::encode_error(Error::PermissionDenied));
+    }
+    if direction != 0
+        || length == 0
+        || !length.is_multiple_of(SERVICE_SECTOR)
+        || length > SERVICE_BYTES_MAX
+    {
+        return CallOutcome::Return(abi::syscall::encode_error(Error::InvalidArgument));
+    }
+    if !crate::address_space::user_range(buffer, length, true) {
+        return CallOutcome::Return(abi::syscall::encode_error(Error::InvalidArgument));
+    }
+    let Some((service, name)) = crate::syscall::table::service_at(descriptor, caller) else {
+        return CallOutcome::Return(abi::syscall::encode_error(Error::InvalidArgument));
+    };
+    let Some(key) = crate::service::table::key_for(&name) else {
+        return CallOutcome::Return(abi::syscall::encode_error(Error::InvalidArgument));
+    };
+
+    // The re-entry.  A record in hand means the first entry already handed
+    // the transfer to the device, and the wake that rewound this call into
+    // running again is the wake that may have news; nothing here re-submits.
+    let mut record = crate::scheduler::take_submit_record();
+    if let Some(stored) = record.as_ref() {
+        let completion = {
+            let mut service = service.lock();
+            service.take_completion()
+        };
+        match completion {
+            Some(completion) if completion.id == stored.token => {
+                let record = record.take().expect("the record in hand");
+                return answer_byte_submit(record, completion);
+            }
+            // Not the token this record submitted under.  The service holds
+            // one transfer at a time, so this is a broken invariant rather
+            // than a race; answering the error clears the record a stuck
+            // park would keep.
+            Some(_) => {
+                arch::serial::write_str("protofire: a block submit woke to a stranger's token\n");
+                return CallOutcome::Return(abi::syscall::encode_error(Error::InvalidArgument));
+            }
+            // A wake with no news: the spurious case.  The record in hand
+            // goes back to the park below, and the task waits again.
+            None => {}
+        }
+    }
+
+    // The first entry.  The bounce is the request's only home for bytes, and
+    // the record that keeps it alive is built here, before the park, because
+    // a completion that arrives inside the submit's own polls must find an
+    // owner for the bytes all the same.
+    if record.is_none() {
+        let token = BlockOp::Read {
+            sector,
+            count: length / SERVICE_SECTOR,
+        }
+        .token(SUBMIT_SEQUENCE.fetch_add(1, core::sync::atomic::Ordering::Relaxed));
+        let bounce = alloc::vec![0u8; length];
+        let request = Request::with_arguments(token, bounce.as_ptr() as u64, length);
+        let submitted = {
+            let mut service = service.lock();
+            service.submit(request)
+        };
+
+        // The fast path: a depth-one device finished inside the submit, and
+        // a completion that arrives within the bounded polls is one the
+        // caller's own polls drove.  Neither waits.
+        let polled = match submitted {
+            Some(completion) => Some(completion),
+            None => {
+                let mut service = service.lock();
+                let mut answered = None;
+                for _ in 0..SUBMIT_POLLS {
+                    service.poll();
+                    if let Some(completion) = service.take_completion() {
+                        answered = Some(completion);
+                        break;
+                    }
+                }
+                answered
+            }
+        };
+        if let Some(completion) = polled {
+            return answer_byte_submit(
+                crate::scheduler::task::ServiceSubmit {
+                    token,
+                    bounce,
+                    user_buffer: buffer,
+                    length,
+                },
+                completion,
+            );
+        }
+        record = Some(crate::scheduler::task::ServiceSubmit {
+            token,
+            bounce,
+            user_buffer: buffer,
+            length,
+        });
+        arch::serial::write_str("protofire: a block submit waits for its device\n");
+    }
+
+    // The park, first entry and spurious re-entry alike: the record is
+    // stored, the task parks on the service's key with the re-check under
+    // the scheduler's lock, and the wake -- the tick's, after a poll that
+    // produced the completion -- re-enters this call at the top.
+    let record = record.take().expect("the first entry built one");
+    crate::scheduler::store_submit_record(record);
+    let answered = crate::scheduler::block_on_object(key, None, frame, || {
+        let mut service = service.lock();
+        service.take_completion()
+    });
+    let Some(completion) = answered else {
+        // Parked.  The frame was saved and rewound; the wake re-enters the
+        // call, where the record waits to be taken.
+        return crate::scheduler::switch_without_saving(frame);
+    };
+    let Some(record) = crate::scheduler::take_submit_record() else {
+        // The re-check answered, which only happens with a record stored
+        // above; a take that found none is the same broken invariant the
+        // re-entry's stranger's token names.
+        arch::serial::write_str("protofire: a block submit answered with no record\n");
+        return CallOutcome::Return(abi::syscall::encode_error(Error::InternalError));
+    };
+    answer_byte_submit(record, completion)
+}
+
+/// Copy the bounce to the caller's buffer and answer the completion.
+///
+/// The one place the request's bytes cross back to user memory, and the
+/// reason the discipline holds: the copy runs in the task that owns the
+/// bounce and the buffer, after the completion says the device is done with
+/// the bounce, and the range was admitted writable at the first entry of
+/// the very call whose record this is.
+fn answer_byte_submit(
+    record: crate::scheduler::task::ServiceSubmit,
+    completion: Completion,
+) -> CallOutcome {
+    if !crate::address_space::user_range(record.user_buffer, record.length, true) {
+        return CallOutcome::Return(abi::syscall::encode_error(Error::InvalidArgument));
+    }
+    // The copy-back does not take a fault on purpose.  `user_range` admits a
+    // fork-demoted page as the logically writable thing it is, and the
+    // resolve that makes the write true runs **here**, page by page, as an
+    // explicit call rather than as a supervisor-mode fault the trap path has
+    // to classify -- measured on riscv64, where the faulting form killed the
+    // kernel and this form resolves the same page the same way.  A page that
+    // is neither writable nor copy-on-write is refused rather than written:
+    // the caller named it, and a buffer it does not own is not the device's
+    // to fill.
+    let Some(root) = arch::installed_root_table() else {
+        return CallOutcome::Return(abi::syscall::encode_error(Error::InvalidArgument));
+    };
+    let first = record.user_buffer & !(paging::PAGE_SIZE - 1);
+    let last = (record.user_buffer + record.length - 1) & !(paging::PAGE_SIZE - 1);
+    let mut page = first;
+    while page <= last {
+        let writable = crate::address_space::permissions_of(root, page)
+            .is_some_and(|perms| perms.is_some_and(|set| set.writable));
+        if !writable {
+            let resolved =
+                crate::scheduler::with_current_space(crate::per_cpu::current_slot(), |space| {
+                    crate::address_space::resolve_copy_on_write(space, page)
+                })
+                .unwrap_or(false);
+            if !resolved {
+                arch::serial::write_str("protofire: a block read refused its buffer\n");
+                return CallOutcome::Return(abi::syscall::encode_error(Error::InvalidArgument));
+            }
+        }
+        page += paging::PAGE_SIZE;
+    }
+    // SAFETY: the range was admitted by `user_range` above, for this task's
+    // own buffer, and every page it touches was made writable by the walk
+    // above; the bounce holds exactly `length` bytes the device finished
+    // writing, which the completion's token matches.
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            record.bounce.as_ptr(),
+            record.user_buffer as *mut u8,
+            record.length,
+        );
     }
     match completion.status {
         CompletionStatus::Ok(value) => CallOutcome::Return(value),

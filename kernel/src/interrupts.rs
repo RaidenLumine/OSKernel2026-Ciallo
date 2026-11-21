@@ -170,6 +170,11 @@ pub fn handle(frame: irq::Frame) -> bool {
         // fallback the controller's interrupt path names for itself.
         crate::xhci::poll();
         crate::virtio_input::poll();
+        // The service table's poller: a device behind the trait completes
+        // into its queue the way a card completes into a ring, and the tick
+        // is what drives it when its submitter is parked.  The poll is the
+        // same wait every polling driver here asks of its device.
+        crate::service::poll_all();
 
         return true;
     }

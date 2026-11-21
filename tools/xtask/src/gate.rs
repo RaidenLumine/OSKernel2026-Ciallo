@@ -364,8 +364,15 @@ impl Machine {
                 // walk's own evidence, and a shell without a history prints
                 // it once.
                 ("rematch", 2),
+                // The device behind the trait: the exercise opens `block`
+                // twice, two handles over one service, and a count is what
+                // says both opens reached the table.
+                ("protofire: service handle opened for \"block\"", 2),
             ],
-            Self::Aarch64 | Self::Riscv64 | Self::Riscv64Aia => &[(" says hello", 6)],
+            Self::Aarch64 | Self::Riscv64 | Self::Riscv64Aia => &[
+                (" says hello", 6),
+                ("protofire: service handle opened for \"block\"", 2),
+            ],
         }
     }
 
@@ -491,6 +498,11 @@ impl Machine {
                 ("protofire: a handle moved to process ", false),
                 ("protofire: a handle received from process ", false),
                 ("protofire: clock service answered ", false),
+                // The device behind the trait: two handles over one block
+                // service, two reads of the volume's own superblock, and
+                // the agreement that says one device answered twice.
+                ("protofire: a block read answered 512", true),
+                ("protofire: the two block reads agree", true),
                 // The memory calls, answered by the kernel because a program
                 // cannot print a value.  `67` is `Mmap` and `92` is `Brk`; the
                 // numbers are the ABI's, so the line is also a check that the
@@ -1957,6 +1969,10 @@ impl Machine {
                     ("protofire: a handle moved to process ", false),
                     ("protofire: a handle received from process ", false),
                     ("protofire: clock service answered ", false),
+                    // The device behind the trait: the double read and its
+                    // agreement, the same pair the other machines require.
+                    ("protofire: a block read answered 512", true),
+                    ("protofire: the two block reads agree", true),
                     // The memory calls, answered by the kernel because a
                     // program cannot print a value.  `67` is `Mmap` and `92` is
                     // `Brk`; the numbers are the ABI's, so the line is also a
@@ -2494,6 +2510,11 @@ impl Machine {
                 ("protofire: a handle moved to process ", false),
                 ("protofire: a handle received from process ", false),
                 ("protofire: clock service answered ", false),
+                // The device behind the trait: two handles over one block
+                // service, two reads of the volume's own superblock, and
+                // the agreement that says one device answered twice.
+                ("protofire: a block read answered 512", true),
+                ("protofire: the two block reads agree", true),
                 // The memory calls, answered by the kernel because a program
                 // cannot print a value.  `67` is `Mmap` and `92` is `Brk`; the
                 // numbers are the ABI's, so the line is also a check that the

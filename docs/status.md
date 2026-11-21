@@ -2946,7 +2946,7 @@ than the list.
 |---|---|---|
 | the memory layer | **done**, `Mmap`, `Munmap`, `Brk`, `ReclaimPages` served | the `program memory call` lines below |
 | a process a program can start | **done**, `SpawnProcess` plus the six signal calls | `process 1 spawned /bin/shell as pid 5` |
-| a way to reach the table from ring 3 | **done**, 198 numbers have a branch, 170 serve, the registry holding 100 of them | `syscall table installed, 100 number(s) served` |
+| a way to reach the table from ring 3 | **done**, 203 numbers have a branch, 175 serve, the registry holding 99 of them | `syscall table installed, 99 number(s) served` |
 | **a handle that can be given away** | **not started** | `Descriptor` has eighteen variants, and not one of them is something a program may hand to another process |
 
 The last one is the one that matters now, and the fourth line of the old list
@@ -3176,7 +3176,7 @@ side's build rather than drifting until a host test notices.
 
 Verified by the lines above on every machine, by the gate's required lines
 for the spawn, the two waits and the suspend, and by `protofire: syscall
-table installed, 100 number(s) served` with **170 of the 198** reachable from
+table installed, 99 number(s) served` with **175 of the 201** reachable from
 ring 3 and 26 refused by name.
 
 **A shell that runs commands, and the console read behind it.**  `/bin/shell`
@@ -3251,7 +3251,7 @@ The exec block grew to 512 bytes for it: a worst-case legal spawn needs 300
 bytes from the block's header, and the 256 the first version reserved a
 worst-case spawn would have written past the block's top and into the
 hand-over push the size exists to protect.  `EnvValue` serving moves the
-census: **170 of the 198** numbers serve and 26 are refused by name.
+census: **175 of the 201** numbers serve and 26 are refused by name.
 
 **A supervisor holds what `init` declares.**  `/bin/service_manager` is the
 image's third program, started last on purpose -- everything the gate types
@@ -3285,6 +3285,43 @@ protofire: a handle moved to process 22
 protofire: a handle received from process 1
 protofire: a handle gave its service away
 ```
+
+**The device behind the trait, and the bytes its request carries.**  The
+boot's own block device is the table's second entry, under the name `block`,
+over the same `Arc` the volume mounts on -- the card when the bus has one, the
+in-memory device when it does not, one name either way.  `init` opens it twice,
+submits a read of sector 0 through each handle, and asserts the two readings
+agree and begin with the volume format's own magic, which is the one check a
+program can make that says a device answered twice with its own bytes:
+
+```
+protofire: service handle opened for "block"
+protofire: a block read answered 512
+protofire: the two block reads agree
+```
+
+The request the kernel builds carries the tree's own shape -- the operation in
+the token, the buffer's address and the length in the two words -- with one
+owner changed: the buffer is a **bounce**, kernel memory the submitter's record
+owns for the request's life, and the copy back to the caller's buffer happens
+after the completion is taken, in the task that owns both ends.  A user pointer
+never enters a request, nothing is borrowed across a wait, and the queue's
+fixed entries hold one address.
+
+The submit is the first deferring service: the transfer is handed to the
+device, the bounded polls a submit affords run first, and past them the task
+parks on the service's own key -- the key the install issued, the wake the tick
+names after a poll that produced the completion.  The idle loop polls between
+waits for the boot whose every task is parked.  The device's own interrupt
+stays what it was, a count; the park line printed in five of six boots, so the
+gate requires the answers and the log names which path ran.
+
+The copy back does not take a fault on purpose: a fork demotes the caller's
+writable pages, `user_range` admits the demoted page as the logically writable
+thing it is, and the resolve runs **explicitly**, page by page, before the
+copy.  Measured on riscv64, where the faulting form of the same resolve killed
+the kernel with a write to a stack address and this form resolves the same page
+the way the aarch64 fault path always has.
 
 Its syntax lives in `apps/shell/src/line.rs`, beside the layout table and for the
 same reason: what turns typed bytes into words is a program's decision, and a
@@ -3409,7 +3446,7 @@ Two defects the first ring-3 boot of this found:
 
 Verified by the six lines above on every machine, by the gate's required lines
 for all four calls, and by `protofire: syscall table installed, 81 number(s)
-served` with **170 of the 198** served and 26 refused by name.
+served` with **175 of the 201** served and 26 refused by name.
 
 **The second CPU.**  A task is not pinned, so one that is preempted or woken
 is placed again, and the boot counts and names the placement.  Placement

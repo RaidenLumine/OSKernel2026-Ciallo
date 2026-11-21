@@ -184,6 +184,35 @@ impl FutexKey {
     }
 }
 
+/// One byte submit a task has in flight: the state a parked call leaves
+/// behind for its own re-entry.
+///
+/// The byte submit parks the rewinding way, and the wake re-enters the call,
+/// which re-runs it from the top with the same arguments.  What tells the
+/// re-entry "you are the second half of a submit already handed to the
+/// device" is this record, and nothing else: a first entry has none, and a
+/// re-entry takes it.  The bounce is owned here, which is the borrowing
+/// discipline RFC 0006 states made concrete -- the device reads and writes
+/// kernel memory that outlives the wait, and the caller's buffer is a name
+/// the copy-back keeps, not a borrow the device holds.
+///
+/// A forked child starts with `None`: the transfer in flight is the
+/// caller's, and a child that inherited it would have two tasks believing
+/// they own one bounce.
+#[cfg(target_os = "none")]
+pub(crate) struct ServiceSubmit {
+    /// The token the request was submitted under, which the completion
+    /// carries back and the answering path matches.
+    pub(crate) token: async_io::RequestId,
+    /// The bounce the device fills, owned by this record until the
+    /// completion is taken.
+    pub(crate) bounce: alloc::vec::Vec<u8>,
+    /// The caller's buffer, as an address the first entry admitted writable.
+    pub(crate) user_buffer: usize,
+    /// The byte count the transfer moves and the completion answers with.
+    pub(crate) length: usize,
+}
+
 /// One program the scheduler can run.
 pub struct Task {
     /// Its name, for a boot line that reports what ran.
@@ -342,6 +371,14 @@ pub struct Task {
     /// How many of the mailbox's slots hold a handle.
     #[cfg(target_os = "none")]
     pub(crate) handle_mailbox_len: usize,
+    /// The byte submit this task has in flight, if it has one.
+    ///
+    /// One, not a queue: the call is synchronous-parking, so a task can have
+    /// at most one, and the record is the re-entry's discriminator rather
+    /// than a table the kernel walks.  `None` is a task that is not inside a
+    /// byte submit, which is every task most of the time.
+    #[cfg(target_os = "none")]
+    pub(crate) service_submit: Option<ServiceSubmit>,
     /// The directory a relative path is resolved against, as bytes.
     ///
     /// `AT_FDCWD` used to mean "the root" everywhere, which made
@@ -622,6 +659,8 @@ impl Task {
             handle_senders: [0; HANDLE_MAILBOX_SLOTS],
             #[cfg(target_os = "none")]
             handle_mailbox_len: 0,
+            #[cfg(target_os = "none")]
+            service_submit: None,
             current_dir: {
                 let mut dir = [0u8; CURRENT_DIR_MAX];
                 dir[0] = b'/';
@@ -675,6 +714,8 @@ impl Task {
             handle_senders: [0; HANDLE_MAILBOX_SLOTS],
             #[cfg(target_os = "none")]
             handle_mailbox_len: 0,
+            #[cfg(target_os = "none")]
+            service_submit: None,
             current_dir: {
                 let mut dir = [0u8; CURRENT_DIR_MAX];
                 dir[0] = b'/';

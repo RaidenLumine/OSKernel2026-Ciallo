@@ -100,6 +100,20 @@ pub fn install_all() -> usize {
     installed
 }
 
+/// Poll every installed service, and wake what parks on the ones with news.
+///
+/// The tick's poller, and the idle loop's between waits: a boot whose every
+/// task is parked on a service has no user-context tick to do this, and a
+/// kernel that stops polling when its last task parks is a kernel that never
+/// wakes.  The poll drives the device and queues the completion; the wake
+/// sends the parked submitter back into its call, which takes the completion
+/// and answers.
+pub fn poll_all() {
+    for key in table::poll_ready().into_iter().flatten() {
+        crate::scheduler::wake_object(key, usize::MAX);
+    }
+}
+
 /// Ask the clock what the counter reads, through the table.
 ///
 /// This is the self-test: it does not call [`clock::Clock`] directly, because

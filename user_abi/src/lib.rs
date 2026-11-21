@@ -317,6 +317,12 @@ pub const SYS_SERVICE_SUBMIT: usize = SyscallNumber::ServiceSubmit as usize;
 pub const SYS_SEND_HANDLE: usize = SyscallNumber::SendHandle as usize;
 /// `ReceiveHandle`, take the oldest handle the mailbox holds.
 pub const SYS_RECEIVE_HANDLE: usize = SyscallNumber::ReceiveHandle as usize;
+/// `ServiceSubmitBytes`, one read of a device through a service handle.
+pub const SYS_SERVICE_SUBMIT_BYTES: usize = SyscallNumber::ServiceSubmitBytes as usize;
+/// The byte submit's read direction.
+pub const SERVICE_READ: usize = 0;
+/// The byte submit's write direction, refused by this build.
+pub const SERVICE_WRITE: usize = 1;
 /// `CurrentDir`, where a relative path resolves.
 pub const SYS_CURRENT_DIR: usize = SyscallNumber::CurrentDir as usize;
 /// `SetCurrentDir`, change where a relative path resolves.
@@ -1461,6 +1467,34 @@ pub fn sys_send_handle(descriptor: usize, peer: usize) -> usize {
 #[cfg(target_os = "none")]
 pub fn sys_receive_handle() -> usize {
     syscall6(SYS_RECEIVE_HANDLE, 0, 0, 0, 0, 0, 0)
+}
+
+/// `service_submit_bytes(descriptor, direction, sector, buffer, length)`: one
+/// read of a device through a service handle.
+///
+/// The five words are the call's own, and the answer is the byte count on
+/// success.  The bytes travel in kernel memory the kernel owns: the buffer
+/// is the caller's, and the kernel copies the device's answer into it after
+/// the transfer finishes, which is why a read that parks is safe to wait in.
+/// A write is refused `PermissionDenied` by this build, and the direction
+/// constants say which word is which.
+#[cfg(target_os = "none")]
+pub fn sys_service_submit_bytes(
+    descriptor: usize,
+    direction: usize,
+    sector: u64,
+    buffer: usize,
+    length: usize,
+) -> usize {
+    syscall6(
+        SYS_SERVICE_SUBMIT_BYTES,
+        descriptor,
+        direction,
+        sector as usize,
+        buffer,
+        length,
+        0,
+    )
 }
 
 /// `env_value(buffer)`: the first environment string this program has.

@@ -464,6 +464,38 @@ impl Scheduler {
         }
     }
 
+    /// Store the running task's byte-submit record, the first entry's half.
+    ///
+    /// The record is the re-entry's discriminator, so it is stored before the
+    /// park and taken at the answering path, the same single-writer rule the
+    /// wait deadline's slot keeps: the task's own CPU is the only writer
+    /// while the task runs.
+    #[cfg(target_os = "none")]
+    pub(crate) fn store_submit_record_current(
+        &mut self,
+        cpu: usize,
+        record: crate::scheduler::task::ServiceSubmit,
+    ) {
+        if let Some(index) = self.running.get(cpu).copied().flatten()
+            && let Some(task) = self.tasks.get_mut(index)
+        {
+            task.service_submit = Some(record);
+        }
+    }
+
+    /// Take the running task's byte-submit record, answering what was stored.
+    ///
+    /// Taking clears: a record answered once is a record answered, and a
+    /// re-entry that parks again stores a fresh one.
+    #[cfg(target_os = "none")]
+    pub(crate) fn take_submit_record_current(
+        &mut self,
+        cpu: usize,
+    ) -> Option<crate::scheduler::task::ServiceSubmit> {
+        let index = self.running.get(cpu).copied().flatten()?;
+        self.tasks.get_mut(index)?.service_submit.take()
+    }
+
     /// Run the calling task's ring under `mask`, and answer an unblocked
     /// signal with the mask put back.
     ///

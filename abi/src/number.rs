@@ -388,13 +388,22 @@ pub enum SyscallNumber {
     /// signal's wait makes; the descriptor that comes back is the caller's
     /// own, at a number the caller's table chose.
     ReceiveHandle = 201,
+    /// service_submit_bytes, one read of a device through a handle (#202).
+    ///
+    /// Five words: the descriptor, the direction, the first sector, the
+    /// caller's buffer and its length.  The kernel builds the request from
+    /// them, which is where RFC 0006's borrowing discipline lives: the bytes
+    /// travel in kernel memory the submit path owns, copied back at the
+    /// completion, and a user pointer never enters a request.  Reads serve;
+    /// a write is refused until the narrowing decision RFC 0005 holds open.
+    ServiceSubmitBytes = 202,
 }
 
 /// How many syscall numbers this build serves.
 ///
 /// The dispatch table is sized by it and a program's `SYSCALL_COUNT` must not
 /// exceed it, so it is public: it is the number both sides agree on.
-pub const PUBLIC_SYSCALL_COUNT: u32 = SyscallNumber::ReceiveHandle as u32 + 1;
+pub const PUBLIC_SYSCALL_COUNT: u32 = SyscallNumber::ServiceSubmitBytes as u32 + 1;
 
 #[cfg(test)]
 mod tests {
@@ -411,7 +420,7 @@ mod tests {
     fn the_public_range_ends_at_the_last_number() {
         assert_eq!(
             PUBLIC_SYSCALL_COUNT,
-            SyscallNumber::ReceiveHandle as u32 + 1
+            SyscallNumber::ServiceSubmitBytes as u32 + 1
         );
         // The last number this build serves, pinned so that appending one is a
         // deliberate edit here rather than a count that moved on its own.  The
@@ -423,6 +432,7 @@ mod tests {
         assert_eq!(SyscallNumber::ServiceSubmit as u32, 199);
         assert_eq!(SyscallNumber::SendHandle as u32, 200);
         assert_eq!(SyscallNumber::ReceiveHandle as u32, 201);
+        assert_eq!(SyscallNumber::ServiceSubmitBytes as u32, 202);
     }
 
     /// A number, once assigned, never moves.

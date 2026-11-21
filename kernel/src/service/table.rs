@@ -83,10 +83,17 @@ pub const MAX_SERVICES: usize = 8;
 /// the lookup that produced it.
 pub type Shared = Arc<Mutex<Box<dyn Service + Send>>>;
 
-/// One entry: the name the boot chose, and the thing it answers with.
+/// One entry: the name the boot chose, the thing it answers with, and the
+/// wake key the service is waitable under.
 struct Entry {
     name: &'static str,
     service: Shared,
+    /// The key a task parks on while it waits for this service, and the one
+    /// a completed request's wake names.  Issued here, at the install,
+    /// because install is the moment the service becomes an object a caller
+    /// can wait on, and a key from the one counter is a key no other
+    /// object's wake can name.
+    key: crate::scheduler::task::WaitKey,
 }
 
 impl Entry {
@@ -163,7 +170,11 @@ impl Table {
         let Some(slot) = self.entries.iter_mut().find(|slot| slot.is_none()) else {
             return Err(InstallError::TableFull);
         };
-        *slot = Some(Entry { name, service });
+        *slot = Some(Entry {
+            name,
+            service,
+            key: crate::scheduler::task::WaitKey::issue(),
+        });
         Ok(())
     }
 
@@ -180,6 +191,40 @@ impl Table {
     /// The service answering to `name` in this table.
     pub fn lookup(&self, name: &str) -> Option<Shared> {
         self.find(name).cloned()
+    }
+
+    /// The wake key of the service answering to `name`.
+    ///
+    /// The byte submit parks on it, and the tick's wake names it, which is
+    /// why the key lives with the entry: both sides reach it through the
+    /// name the install froze, and two handles over one service get one
+    /// key, because one service is one thing to wait on.
+    pub fn key_for(&self, name: &str) -> Option<crate::scheduler::task::WaitKey> {
+        self.entries
+            .iter()
+            .flatten()
+            .find(|entry| entry.answers_to(name))
+            .map(|entry| entry.key)
+    }
+
+    /// Poll every installed service once, answering the keys of the ones
+    /// whose poll produced a completion.
+    ///
+    /// The tick's walk.  It polls and does **not** take: a completion is the
+    /// submitter's, and the wake this answers for sends the submitter back
+    /// into its call to take it.  The service lock is taken one entry at a
+    /// time and released before the caller wakes anyone, so the lock order
+    /// stays one-directional: the table's, then a service's, and never the
+    /// reverse.
+    pub fn poll_ready(&self) -> [Option<crate::scheduler::task::WaitKey>; MAX_SERVICES] {
+        let mut ready = [const { None }; MAX_SERVICES];
+        for (slot, entry) in ready.iter_mut().zip(self.entries.iter().flatten()) {
+            let mut service = entry.service.lock();
+            if service.poll() {
+                *slot = Some(entry.key);
+            }
+        }
+        ready
     }
 }
 
@@ -243,6 +288,20 @@ pub fn installed() -> usize {
 /// resolved a name once cannot find a different service behind it later.
 pub fn lookup(name: &str) -> Option<Shared> {
     SERVICES.lock().lookup(name)
+}
+
+/// The wake key of the service answering to `name`, if it is installed.
+pub fn key_for(name: &str) -> Option<crate::scheduler::task::WaitKey> {
+    SERVICES.lock().key_for(name)
+}
+
+/// Poll every installed service once, answering the keys of the ones whose
+/// poll produced a completion.
+///
+/// The free function is the tick's entry, one lock and a walk of the method
+/// beside it: the same shape `lookup` keeps over the table's own.
+pub fn poll_ready() -> [Option<crate::scheduler::task::WaitKey>; MAX_SERVICES] {
+    SERVICES.lock().poll_ready()
 }
 
 /// Submit a request to the service answering to `name`, and drain what it
