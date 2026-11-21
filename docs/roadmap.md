@@ -617,9 +617,13 @@ the decision, and it is the reason the remaining shape is narrower than this
 page once claimed.
 
 **Nothing in Level 10 is scheduled, and no work on the transfer itself should
-start before the four questions above are answered in writing.**  The levels before
-it do not depend on it; it is listed last because it is the only one whose
-first step is a decision rather than a file.
+start before the four questions above are answered in writing.**  The answer
+is drafted: [RFC 0005](rfcs/0005-let-a-program-give-a-handle-to-another-process.md)
+answers all four, names the four numbers the first slice needs, and states
+what would prove it wrong.  Its status is the state of the decision;
+**Proposed** means the mechanism waits for the maintainer's acceptance, and
+the levels before this one do not depend on it either way.  It is listed last
+because it is the only one whose first step is a decision rather than a file.
 
 ### In parallel, the drivers
 
