@@ -27,11 +27,14 @@ and the decision the level turned on.
 | 9 | the programs | **done** |
 | 10 | the device model | **done for this tree**: a handle opens, submits and moves per [RFC 0005](rfcs/0005-let-a-program-give-a-handle-to-another-process.md), the boot's block device is behind the trait per [RFC 0006](rfcs/0006-put-a-device-behind-the-service-trait.md), and the narrowing both named is [RFC 0008](rfcs/0008-narrow-a-handle-before-it-is-given-away.md) |
 
-The one line to read if reading one line: **what is left is Level 8's two
-rows -- `Ptrace` and `Seccomp`, both of which need machinery this tree has
-decided against -- and the one project Level 6 named as outstanding, Btrfs's
-checksum tree; everything else on this page is history that says why the state
-above is the state.**
+The one line to read if reading one line: **nothing on these levels is left to
+build, and the three rows Level 8 still shows are each a decision not to**:
+`Ptrace` needs a debugger interface, `Seccomp` a filter, and io_uring a second
+way to do what every call above already does; power, audit and the policy's
+row refuses a hardware interface and a package format this tree does not have.
+Btrfs's checksum tree is the one piece of work the levels name as outstanding,
+and RFC 0012 is where it is named.  Everything else on this page is history
+that says why the state above is the state.
 
 ## The measurement, and when it was taken
 
