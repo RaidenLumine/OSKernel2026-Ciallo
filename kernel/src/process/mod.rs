@@ -202,7 +202,7 @@ pub fn serve(call: arch::CallFrame, frame: &mut arch::Context) -> arch::CallOutc
     if let Some(outcome) = serve_gpu(call, frame, number, caller) {
         return outcome;
     }
-    if let Some(outcome) = serve_service(call, number, caller) {
+    if let Some(outcome) = serve_service(call, frame, number, caller) {
         return outcome;
     }
 

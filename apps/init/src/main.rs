@@ -2225,6 +2225,36 @@ pub extern "C" fn _start() -> ! {
     user_abi::sys_write_debug(b"protofire: service handle opened for \"clock\"\n");
     user_abi::sys_write_debug(b"protofire: service submit answered the counter\n");
 
+    // The transfer, and the half that makes the handle a thing a program can
+    // give away.  A child is forked first, so nothing is inherited: it parks
+    // in `ReceiveHandle`, and the handle it holds when it wakes is the one
+    // this process sends, at a descriptor the child's own table chose.  The
+    // child's two readings must not go backwards, and this process's own
+    // submit after the send must be refused, because a move that left the
+    // donor's slot in place would be `Dup` under a different name.
+    let receiver = sys_fork();
+    if receiver == 0 {
+        let received = insist(user_abi::sys_receive_handle());
+        let child_first = insist(user_abi::sys_service_submit(received, 0, 0));
+        let child_second = insist(user_abi::sys_service_submit(received, 0, 0));
+        if child_second < child_first || child_first < service_second {
+            sys_exit(322);
+        }
+        sys_exit(0);
+    }
+    insist(user_abi::sys_send_handle(handle, receiver));
+    // The donor's slot is gone.  The submit the handle used to answer must
+    // now be refused, and `insist` is the assertion: a slot that survived the
+    // send exits 323 here rather than passing.
+    let refused = user_abi::sys_service_submit(handle, 0, 0);
+    if !user_abi::is_error_status(refused) {
+        sys_exit(323);
+    }
+    if insist(sys_wait_process_of(receiver)) != 0 {
+        sys_exit(324);
+    }
+    user_abi::sys_write_debug(b"protofire: a handle gave its service away\n");
+
     // The supervisor, and the declaration that hands it a service.
     //
     // This process is the boot's declarer: the argument names the service and

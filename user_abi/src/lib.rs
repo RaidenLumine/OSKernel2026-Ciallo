@@ -313,6 +313,10 @@ pub const SYS_ENV_VALUE: usize = SyscallNumber::EnvValue as usize;
 pub const SYS_SERVICE_OPEN: usize = SyscallNumber::ServiceOpen as usize;
 /// `ServiceSubmit`, one request through a service handle.
 pub const SYS_SERVICE_SUBMIT: usize = SyscallNumber::ServiceSubmit as usize;
+/// `SendHandle`, move a handle to another process.
+pub const SYS_SEND_HANDLE: usize = SyscallNumber::SendHandle as usize;
+/// `ReceiveHandle`, take the oldest handle the mailbox holds.
+pub const SYS_RECEIVE_HANDLE: usize = SyscallNumber::ReceiveHandle as usize;
 /// `CurrentDir`, where a relative path resolves.
 pub const SYS_CURRENT_DIR: usize = SyscallNumber::CurrentDir as usize;
 /// `SetCurrentDir`, change where a relative path resolves.
@@ -1441,6 +1445,22 @@ pub fn sys_service_submit(descriptor: usize, argument: u64, length: usize) -> us
         0,
         0,
     )
+}
+
+/// `send_handle(descriptor, peer)`: the handle moves, and the donor's slot
+/// goes.  A peer that does not exist, or a mailbox that is full, answers an
+/// error and the handle is back at a descriptor the answer names.
+#[cfg(target_os = "none")]
+pub fn sys_send_handle(descriptor: usize, peer: usize) -> usize {
+    syscall6(SYS_SEND_HANDLE, descriptor, peer, 0, 0, 0, 0)
+}
+
+/// `receive_handle()`: the oldest moved handle, as this process's own
+/// descriptor.  Parks until one arrives, the same rewinding park a signal's
+/// wait makes.
+#[cfg(target_os = "none")]
+pub fn sys_receive_handle() -> usize {
+    syscall6(SYS_RECEIVE_HANDLE, 0, 0, 0, 0, 0, 0)
 }
 
 /// `env_value(buffer)`: the first environment string this program has.

@@ -482,6 +482,14 @@ impl Machine {
                 ("protofire: services installed = ", false),
                 ("protofire: service handle opened for \"clock\"", true),
                 ("protofire: service submit answered the counter", true),
+                // The transfer, and the pair that proves it moved.  The send
+                // names the process it moved the handle to and the receive
+                // names the process it came from, so the two lines pair in
+                // one log; a copy that left the donor's slot in place would
+                // print the first and never the second's refusal, which the
+                // program's own check asserts with its exit.
+                ("protofire: a handle moved to process ", false),
+                ("protofire: a handle received from process ", false),
                 ("protofire: clock service answered ", false),
                 // The memory calls, answered by the kernel because a program
                 // cannot print a value.  `67` is `Mmap` and `92` is `Brk`; the
@@ -1269,22 +1277,22 @@ impl Machine {
                 // count is the pool's whole size.  A release that leaks even
                 // the walk's scaffolding, three tables per space, fifteen on
                 // this boot, prints a smaller number and fails here.
-                // Twenty-four and not twenty-one: the identity and
+                // Twenty-five and not twenty-one: the identity and
                 // introspection exercises fork one each, the affinity
-                // exercise one more, and the supervisor the boot ends with
-                // runs itself and its service twice -- three programs whose
-                // spaces go back the same way.  The free-frame count is
-                // unchanged, which is the half of this line that matters:
-                // the region's frame went back to the pool when the last
-                // detach took its mapping away and `IPC_RMID` found nothing
-                // attached. A region that leaked printed 131071 here, and
-                // one did before `mark` learned to free an unattached
-                // region.
+                // exercise one more, the supervisor runs itself and its
+                // service twice, and the transfer forks the receiver the
+                // handle moves to -- five programs whose spaces go back the
+                // same way.  The free-frame count is unchanged, which is the
+                // half of this line that matters: the region's frame went
+                // back to the pool when the last detach took its mapping away
+                // and `IPC_RMID` found nothing attached. A region that leaked
+                // printed 131071 here, and one did before `mark` learned to
+                // free an unattached region.
                 (
-                    "protofire: address spaces reaped 24, 131072 frame(s) free",
+                    "protofire: address spaces reaped 25, 131072 frame(s) free",
                     true,
                 ),
-                ("protofire: address spaces reaped at switch = 24", true),
+                ("protofire: address spaces reaped at switch = 25", true),
                 // Twenty-one and not twenty: the local-domain exchange, the
                 // shared-memory, timer, signalfd and epoll exercises once
                 // more each, the mq exercise twice, and the identity,
@@ -1624,15 +1632,16 @@ impl Machine {
                     ("protofire: parallel, programs ended on ", false),
                     // Every finished program's address space went back, and the
                     // pool it returned to is reported beside it.  The second
-                    // line is the stronger claim: all twenty-four -- the
-                    // supervisor's own two runs included -- were released by
-                    // the switch that left them after installing the next or
-                    // kernel root, not by the final fallback sweep.
+                    // line is the stronger claim: all twenty-five -- the
+                    // supervisor's own two runs and the transfer's receiver
+                    // included -- were released by the switch that left them
+                    // after installing the next or kernel root, not by the
+                    // final fallback sweep.
                     (
-                        "protofire: address spaces reaped 24, 16384 frame(s) free",
+                        "protofire: address spaces reaped 25, 16384 frame(s) free",
                         true,
                     ),
-                    ("protofire: address spaces reaped at switch = 24", true),
+                    ("protofire: address spaces reaped at switch = 25", true),
                     // One invalidation, acknowledged, and no wait ran out.
                     // This core's ECAM window is past the identity map, so the
                     // boot creates a mapping for it after the second core is
@@ -1938,6 +1947,15 @@ impl Machine {
                     ("protofire: services installed = ", false),
                     ("protofire: service handle opened for \"clock\"", true),
                     ("protofire: service submit answered the counter", true),
+                    // The transfer, and the pair that proves it moved.  The
+                    // send names the process it moved the handle to and the
+                    // receive names the process it came from, so the two lines
+                    // pair in one log; a copy that left the donor's slot in
+                    // place would print the first and never the second's
+                    // refusal, which the program's own check asserts with its
+                    // exit.
+                    ("protofire: a handle moved to process ", false),
+                    ("protofire: a handle received from process ", false),
                     ("protofire: clock service answered ", false),
                     // The memory calls, answered by the kernel because a
                     // program cannot print a value.  `67` is `Mmap` and `92` is
@@ -2467,6 +2485,14 @@ impl Machine {
                 ("protofire: services installed = ", false),
                 ("protofire: service handle opened for \"clock\"", true),
                 ("protofire: service submit answered the counter", true),
+                // The transfer, and the pair that proves it moved.  The send
+                // names the process it moved the handle to and the receive
+                // names the process it came from, so the two lines pair in
+                // one log; a copy that left the donor's slot in place would
+                // print the first and never the second's refusal, which the
+                // program's own check asserts with its exit.
+                ("protofire: a handle moved to process ", false),
+                ("protofire: a handle received from process ", false),
                 ("protofire: clock service answered ", false),
                 // The memory calls, answered by the kernel because a program
                 // cannot print a value.  `67` is `Mmap` and `92` is `Brk`; the
@@ -3143,12 +3169,13 @@ impl Machine {
                 ("protofire: program ended on cpu 1", true),
                 ("protofire: parallel, programs ended on ", false),
                 // Every finished program's address space went back, as on the
-                // other two machines, the supervisor's own two runs included.
+                // other two machines, the supervisor's own two runs and the
+                // transfer's receiver included.
                 (
-                    "protofire: address spaces reaped 24, 16384 frame(s) free",
+                    "protofire: address spaces reaped 25, 16384 frame(s) free",
                     true,
                 ),
-                ("protofire: address spaces reaped at switch = 24", true),
+                ("protofire: address spaces reaped at switch = 25", true),
                 // No invalidation, and that is this machine's fact rather than
                 // a gap.  Its ECAM window is at `0x3000_0000`, inside the four
                 // gigabyte identity map, so the boot finds it already mapped

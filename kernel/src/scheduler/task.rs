@@ -325,6 +325,23 @@ pub struct Task {
     /// How many of `arguments`' bytes are the arguments.
     #[cfg(target_os = "none")]
     pub(crate) arguments_len: usize,
+    /// The handles other processes have moved here, oldest first, waiting for
+    /// this process to receive them.
+    ///
+    /// A move and not a copy: the donor's slot is gone when the send answers,
+    /// so the mailbox is the handle's only home until `ReceiveHandle` installs
+    /// it.  Four slots, and a full one is an error the sender is told rather
+    /// than a drop nobody sees, which is the same reading `MAX_SERVICES`
+    /// states for the service table.
+    #[cfg(target_os = "none")]
+    pub(crate) handle_mailbox: [Option<crate::syscall::table::Descriptor>; HANDLE_MAILBOX_SLOTS],
+    /// Who sent each handle, beside it: the receive's log names the donor,
+    /// which is what makes a transfer's two lines pair in one log.
+    #[cfg(target_os = "none")]
+    pub(crate) handle_senders: [u32; HANDLE_MAILBOX_SLOTS],
+    /// How many of the mailbox's slots hold a handle.
+    #[cfg(target_os = "none")]
+    pub(crate) handle_mailbox_len: usize,
     /// The directory a relative path is resolved against, as bytes.
     ///
     /// `AT_FDCWD` used to mean "the root" everywhere, which made
@@ -451,6 +468,58 @@ pub(crate) struct PendingSignal {
 /// directory a program can enter is one it can also name back.
 pub const CURRENT_DIR_MAX: usize = 255;
 
+/// How many handles one process's mailbox holds.
+///
+/// Four, and a full one is an error the sender is told: a mailbox with no
+/// bound is a memory leak with a polite name, the same reading the service
+/// queue's capacity takes, and four is more than the exercise and the
+/// supervisor together need.
+pub const HANDLE_MAILBOX_SLOTS: usize = 4;
+
+impl Task {
+    /// Move a handle into the mailbox, or answer `WouldBlock` when it is
+    /// full.
+    ///
+    /// The slot's sender is recorded beside the handle, because the receive's
+    /// log names the donor and a transfer whose two lines do not pair is a
+    /// transfer a reader cannot follow.
+    #[cfg(target_os = "none")]
+    pub(crate) fn push_handle(
+        &mut self,
+        descriptor: crate::syscall::table::Descriptor,
+        donor: u32,
+    ) -> Result<(), (abi::Error, crate::syscall::table::Descriptor)> {
+        let Some(index) = self.handle_mailbox.iter().position(|slot| slot.is_none()) else {
+            // The mailbox is the handle's only home now: a full one answers
+            // the handle back, which is what makes a full mailbox an error
+            // the sender can recover from rather than a drop nobody sees.
+            return Err((abi::Error::WouldBlock, descriptor));
+        };
+        self.handle_mailbox[index] = Some(descriptor);
+        self.handle_senders[index] = donor;
+        self.handle_mailbox_len += 1;
+        Ok(())
+    }
+
+    /// Take the oldest moved handle with the process that sent it, or `None`
+    /// when the mailbox is empty.
+    #[cfg(target_os = "none")]
+    pub(crate) fn take_handle(&mut self) -> Option<(crate::syscall::table::Descriptor, u32)> {
+        let index = self.handle_mailbox.iter().position(|slot| slot.is_some())?;
+        let taken = self.handle_mailbox[index].take();
+        let donor = self.handle_senders[index];
+        let last = self.handle_mailbox_len - 1;
+        // The donors shift down with the handles, so the pairs stay paired.
+        self.handle_senders.copy_within(index + 1..last + 1, index);
+        for slot in self.handle_mailbox[last..].iter_mut() {
+            *slot = None;
+        }
+        self.handle_senders[last] = 0;
+        self.handle_mailbox_len -= 1;
+        taken.map(|descriptor| (descriptor, donor))
+    }
+}
+
 /// The most bytes a `PR_SET_NAME` name may hold.
 ///
 /// The common ABI's bound, and the size of the task's own buffer: a name is
@@ -547,6 +616,12 @@ impl Task {
             arguments: [0; CURRENT_DIR_MAX],
             #[cfg(target_os = "none")]
             arguments_len: 0,
+            #[cfg(target_os = "none")]
+            handle_mailbox: [const { None }; HANDLE_MAILBOX_SLOTS],
+            #[cfg(target_os = "none")]
+            handle_senders: [0; HANDLE_MAILBOX_SLOTS],
+            #[cfg(target_os = "none")]
+            handle_mailbox_len: 0,
             current_dir: {
                 let mut dir = [0u8; CURRENT_DIR_MAX];
                 dir[0] = b'/';
@@ -594,6 +669,12 @@ impl Task {
             arguments: [0; CURRENT_DIR_MAX],
             #[cfg(target_os = "none")]
             arguments_len: 0,
+            #[cfg(target_os = "none")]
+            handle_mailbox: [const { None }; HANDLE_MAILBOX_SLOTS],
+            #[cfg(target_os = "none")]
+            handle_senders: [0; HANDLE_MAILBOX_SLOTS],
+            #[cfg(target_os = "none")]
+            handle_mailbox_len: 0,
             current_dir: {
                 let mut dir = [0u8; CURRENT_DIR_MAX];
                 dir[0] = b'/';

@@ -376,13 +376,25 @@ pub enum SyscallNumber {
     /// answer is the completion's value.  A service that leaves the request
     /// pending is the device-backed case RFC 0005 names as open.
     ServiceSubmit = 199,
+    /// send_handle, move a handle to another process (#200).
+    ///
+    /// A move and not a copy, because `Dup` is the copy; the donor's slot
+    /// goes, and the peer's mailbox gains what it held.  RFC 0005 is the
+    /// decision, and the transfer is the part of it that crosses a process.
+    SendHandle = 200,
+    /// receive_handle, take the oldest handle the mailbox holds (#201).
+    ///
+    /// Parks on the mailbox until one arrives, the same rewinding park a
+    /// signal's wait makes; the descriptor that comes back is the caller's
+    /// own, at a number the caller's table chose.
+    ReceiveHandle = 201,
 }
 
 /// How many syscall numbers this build serves.
 ///
 /// The dispatch table is sized by it and a program's `SYSCALL_COUNT` must not
 /// exceed it, so it is public: it is the number both sides agree on.
-pub const PUBLIC_SYSCALL_COUNT: u32 = SyscallNumber::ServiceSubmit as u32 + 1;
+pub const PUBLIC_SYSCALL_COUNT: u32 = SyscallNumber::ReceiveHandle as u32 + 1;
 
 #[cfg(test)]
 mod tests {
@@ -399,7 +411,7 @@ mod tests {
     fn the_public_range_ends_at_the_last_number() {
         assert_eq!(
             PUBLIC_SYSCALL_COUNT,
-            SyscallNumber::ServiceSubmit as u32 + 1
+            SyscallNumber::ReceiveHandle as u32 + 1
         );
         // The last number this build serves, pinned so that appending one is a
         // deliberate edit here rather than a count that moved on its own.  The
@@ -409,6 +421,8 @@ mod tests {
         assert_eq!(SyscallNumber::Ipv6Status as u32, 197);
         assert_eq!(SyscallNumber::ServiceOpen as u32, 198);
         assert_eq!(SyscallNumber::ServiceSubmit as u32, 199);
+        assert_eq!(SyscallNumber::SendHandle as u32, 200);
+        assert_eq!(SyscallNumber::ReceiveHandle as u32, 201);
     }
 
     /// A number, once assigned, never moves.

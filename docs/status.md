@@ -3265,8 +3265,22 @@ service_manager: the policy owes it another run, 2 of 2
 service_manager: the service exited with status 23, 2 run(s) done
 ```
 
-The boot's reaped count rises from 21 to 24 -- the manager and its two runs --
-and the frame total beside it is unchanged.
+The boot's reaped count rises from 21 to 25 -- the manager, its two runs, and
+the receiver the transfer forks -- and the frame total beside it is unchanged.
+
+**A handle moves between processes, and the move is the RFC's own.**  `init`
+opens the clock by name, submits, forks a child that parks in `ReceiveHandle`,
+and sends: the donor's slot goes, the child's mailbox gains the handle, and
+the child's own two readings must not go backwards against the donor's.  The
+parent's next submit is refused, which the program asserts with its exit,
+because a move that left the donor's slot in place would be `Dup` under
+another name.
+
+```
+protofire: a handle moved to process 22
+protofire: a handle received from process 1
+protofire: a handle gave its service away
+```
 
 Its syntax lives in `apps/shell/src/line.rs`, beside the layout table and for the
 same reason: what turns typed bytes into words is a program's decision, and a

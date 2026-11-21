@@ -323,6 +323,67 @@ impl Scheduler {
         answer
     }
 
+    /// Move `descriptor` into `pid`'s handle mailbox, and wake the blocked
+    /// set.
+    ///
+    ///
+    /// The same shape a signal's send takes, and for the same reason: the
+    /// peer may be parked in `ReceiveHandle`, the push is the state change
+    /// that ends it, and a parked CPU does not see a state change without the
+    /// inter-CPU line.  The error carries the descriptor **back**: a peer
+    /// that does not exist is `NotFound`, a full mailbox is `WouldBlock`, and
+    /// a move that failed must not lose the handle it was moving, which is
+    /// the failure the sender's path puts back.
+    ///
+    /// A machine's method, and gated as one: the mailbox is task state a host
+    /// build has no caller for, and a host that compiled it would be
+    /// compiling a field no host process ever fills.
+    #[cfg(target_os = "none")]
+    pub(crate) fn send_handle_to(
+        &mut self,
+        donor_pid: u32,
+        pid: u32,
+        descriptor: crate::syscall::table::Descriptor,
+    ) -> Result<(), (abi::Error, crate::syscall::table::Descriptor)> {
+        let Some(target) = self.tasks.iter_mut().find(|task| task.pid == pid) else {
+            return Err((abi::Error::NotFound, descriptor));
+        };
+        target.push_handle(descriptor, donor_pid)?;
+        self.wake_blocked();
+        #[cfg(target_os = "none")]
+        // SAFETY: the boot's own inter-CPU line, installed before any program
+        // ran.  The same send the signal path makes, for the same reason.
+        unsafe {
+            arch::send_ipi_to_others()
+        };
+        Ok(())
+    }
+
+    /// Take this task's oldest moved handle, or park it until one arrives.
+    ///
+    /// The park is `block`'s, so the wake that ends it is a send's broadcast,
+    /// and the retry is the call itself: a handle moved between the check and
+    /// the park wakes the blocked set, which is why the send wakes.  A
+    /// machine's method, for the reason `send_handle_to` states.
+    #[cfg(target_os = "none")]
+    pub(crate) fn receive_handle_current(
+        &mut self,
+        cpu: usize,
+        frame: &Context,
+    ) -> Option<(crate::syscall::table::Descriptor, u32)> {
+        let answer = self
+            .running
+            .get(cpu)
+            .copied()
+            .flatten()
+            .and_then(|index| self.tasks.get_mut(index))
+            .and_then(|task| task.take_handle());
+        if answer.is_none() {
+            self.block(cpu, frame);
+        }
+        answer
+    }
+
     /// Take this task's oldest pending signal the mask names, or park it
     /// until one arrives.
     ///

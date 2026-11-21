@@ -615,11 +615,14 @@ body Level 9 landed is the user-space half that was already possible without
 the decision, and it is the reason the remaining shape is narrower than this
 page once claimed.
 
-**The transfer itself is the part not started, and it waits on nothing now:
-the four questions above are answered and accepted.**  [RFC 0005](rfcs/0005-let-a-program-give-a-handle-to-another-process.md)
-is the decision the implementation follows; its first slice, the open and the
-submit, is served, and the transfer is the next slice.  It is listed last
-because it is the only one whose first step is a decision rather than a file.
+**The transfer is served, and it is the part the four questions decided.**
+[RFC 0005](rfcs/0005-let-a-program-give-a-handle-to-another-process.md) is the
+decision the implementation follows, and its status is **Implemented**: a
+handle opens by name, submits, and moves between processes, which is the
+mechanism the four questions were asked to shape.  What the level does not
+have is the thing the RFC names as the larger half, a **device** behind the
+service trait, whose request carries bytes safely; it is listed last
+because the decisions above it are the part that made the mechanism small.
 
 ### In parallel, the drivers
 

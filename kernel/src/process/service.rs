@@ -42,6 +42,7 @@ const SUBMIT_POLLS: usize = 8;
 /// Serve the service family, or answer `None` for another number.
 pub(crate) fn serve_service(
     call: arch::CallFrame,
+    frame: &mut arch::Context,
     number: usize,
     caller: Option<u32>,
 ) -> Option<CallOutcome> {
@@ -50,6 +51,12 @@ pub(crate) fn serve_service(
     }
     if number == SyscallNumber::ServiceSubmit as usize {
         return Some(service_submit(call, caller));
+    }
+    if number == SyscallNumber::SendHandle as usize {
+        return Some(send_handle(call, caller));
+    }
+    if number == SyscallNumber::ReceiveHandle as usize {
+        return receive_handle(frame, caller);
     }
     if number == SyscallNumber::ServiceDeclare as usize
         || number == SyscallNumber::ServiceStartAll as usize
@@ -91,6 +98,76 @@ fn service_open(call: arch::CallFrame, caller: Option<u32>) -> CallOutcome {
     arch::serial::write_str(&name);
     arch::serial::write_str("\"\n");
     CallOutcome::Return(descriptor)
+}
+
+/// Serve `SendHandle(descriptor, peer)`: the handle moves.
+///
+/// The donor's slot is taken first, owner-checked, and the peer's mailbox is
+/// where it lands.  Every failure hands the handle back, and the reinstall
+/// may answer a different descriptor number than the one the donor named: a
+/// successful send empties the slot the number held, so the donor's own
+/// record of that number is stale after any send, success or failure.  A
+/// send to the caller's own pid is refused: a move whose source and
+/// destination are one slot is a `Dup` spelled strangely.
+fn send_handle(call: arch::CallFrame, caller: Option<u32>) -> CallOutcome {
+    let descriptor = call.arguments[0];
+    let peer = call.arguments[1] as u32;
+    let donor = caller.unwrap_or(crate::programs::BOOT_PROCESS);
+    // A move whose source and destination are one process is a `Dup` spelled
+    // strangely, and the refusal names it before anything is taken.
+    if caller.is_some_and(|holder| holder == peer) {
+        return CallOutcome::Return(abi::syscall::encode_error(Error::InvalidArgument));
+    }
+    // The take and the move are two steps, and a failure in either hands the
+    // handle back: the take's failure never moved anything, and the move's
+    // carries it in the error.
+    let taken = match crate::syscall::table::take_handle_from(descriptor, caller) {
+        Ok(taken) => taken,
+        Err(error) => return CallOutcome::Return(abi::syscall::encode_error(error)),
+    };
+    let (error, taken) = match crate::scheduler::send_handle(donor, peer, taken) {
+        Ok(()) => {
+            arch::serial::write_str("protofire: a handle moved to process ");
+            arch::serial::write_u32(peer);
+            arch::serial::write_str("\n");
+            return CallOutcome::Return(0);
+        }
+        Err((error, taken)) => (error, taken),
+    };
+    let returned = crate::syscall::table::insert_unowned(taken, donor);
+    arch::serial::write_str("protofire: a send refused, the handle is descriptor ");
+    match returned {
+        Some(number) => arch::serial::write_u32(number as u32),
+        None => arch::serial::write_str("nowhere"),
+    }
+    arch::serial::write_str("\n");
+    CallOutcome::Return(abi::syscall::encode_error(error))
+}
+
+/// Serve `ReceiveHandle()`: the oldest handle in the mailbox, installed.
+///
+/// The install re-owns the handle to this caller, which is the half the
+/// transfer's move leaves to the receiver: between the send and the receive
+/// the descriptor is nobody's, and the mailbox is where it waits.  An empty
+/// mailbox parks the caller, the same rewinding park a signal's wait makes,
+/// and the send's wake ends it.
+fn receive_handle(frame: &mut arch::Context, caller: Option<u32>) -> Option<CallOutcome> {
+    let Some((taken, donor)) = crate::scheduler::receive_handle(frame) else {
+        // Parked.  The frame was saved and the call restarts on the wake;
+        // answering with this task's own frame would describe a call that
+        // never finished.
+        return Some(crate::scheduler::switch_without_saving(frame));
+    };
+    let holder = caller.unwrap_or(crate::programs::BOOT_PROCESS);
+    let Some(descriptor) = crate::syscall::table::insert_unowned(taken, holder) else {
+        return Some(CallOutcome::Return(abi::syscall::encode_error(
+            Error::OutOfMemory,
+        )));
+    };
+    arch::serial::write_str("protofire: a handle received from process ");
+    arch::serial::write_u32(donor);
+    arch::serial::write_str("\n");
+    Some(CallOutcome::Return(descriptor))
 }
 
 /// Serve `ServiceSubmit(descriptor, argument, length)`: one request through a

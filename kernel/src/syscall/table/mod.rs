@@ -1473,6 +1473,32 @@ impl SyscallTable {
         copied
     }
 
+    /// Take a descriptor **out** of the table, owner-checked, answering it.
+    ///
+    /// A transfer's half: the donor's slot goes when the send answers, which
+    /// is what makes the send a move, and the descriptor that comes back is
+    /// still the donor's until the receiver's install re-owns it.  A number
+    /// the caller does not own is `InvalidArgument`, the same reading the
+    /// owner check everywhere else keeps: the slot is not a descriptor to
+    /// this caller at all, and saying so names nothing about which numbers
+    /// are in use.
+    #[cfg(target_os = "none")]
+    #[cfg(target_os = "none")]
+    pub(crate) fn take_owned(
+        &mut self,
+        descriptor: usize,
+        caller: Option<u32>,
+    ) -> Result<Descriptor> {
+        if self.check_owner(descriptor, caller).is_err() {
+            return Err(Error::InvalidArgument);
+        }
+        self.descriptors
+            .get_mut(descriptor)
+            .ok_or(Error::InvalidArgument)?
+            .take()
+            .ok_or(Error::InvalidArgument)
+    }
+
     /// Release everything `owner` still holds, answering how many were closed.
     ///
     /// The exit path's release.  A process that exits without closing what it
@@ -2060,6 +2086,33 @@ pub fn service_at(
         }
         _ => None,
     }
+}
+
+/// Install a descriptor with `owner` as its holder, answering the number.
+///
+/// `ReceiveHandle`'s half: the moved descriptor arrives still owned by its
+/// donor, and the receiver's table re-owns it through the same per-variant
+/// clone `for_owner` makes.  `None` when no registry is installed or the
+/// table is full, which is the same answer every attach gives.
+#[cfg(target_os = "none")]
+pub(crate) fn insert_unowned(mut descriptor: Descriptor, owner: u32) -> Option<usize> {
+    descriptor = descriptor.for_owner(owner);
+    REGISTRY.lock().as_mut()?.insert(descriptor).ok()
+}
+
+/// Take a descriptor out of the installed registry, owner-checked, answering
+/// it.
+///
+/// `SendHandle`'s facade, and the same shape [`event_at`] keeps: the table's
+/// lock is taken for the take and not held past it, and the descriptor that
+/// comes back is the donor's until the receiver's install re-owns it.
+#[cfg(target_os = "none")]
+pub(crate) fn take_handle_from(descriptor: usize, caller: Option<u32>) -> Result<Descriptor> {
+    REGISTRY
+        .lock()
+        .as_mut()
+        .ok_or(Error::InternalError)?
+        .take_owned(descriptor, caller)
 }
 
 /// Register a handle to a boot-installed service, answering its descriptor.

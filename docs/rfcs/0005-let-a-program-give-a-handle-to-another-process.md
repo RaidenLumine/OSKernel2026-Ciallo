@@ -1,6 +1,6 @@
 # RFC 0005: Let a program give a handle to another process
 
-- **Status:** Accepted
+- **Status:** Implemented
 - **Author(s):** Raiden Lumine <2557597107@qq.com>
 - **Date:** 2026-11-21
 - **Supersedes:** none

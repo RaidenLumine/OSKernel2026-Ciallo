@@ -1578,6 +1578,43 @@ pub fn send_signal(
     Err(abi::Error::NotImplemented)
 }
 
+/// Move a handle into another process's mailbox, and wake what waits there.
+///
+/// The descriptor comes in already taken from the donor's table: a move that
+/// failed hands it back to the caller, whose own path puts it back, because a
+/// move that lost the handle on a failed send would be a close the sender
+/// never asked for.
+#[cfg(target_os = "none")]
+pub(crate) fn send_handle(
+    donor_pid: u32,
+    pid: u32,
+    descriptor: crate::syscall::table::Descriptor,
+) -> Result<(), (abi::Error, crate::syscall::table::Descriptor)> {
+    // Every failure of this move answers the handle back beside its error,
+    // and the caller's path is what puts it back: a move that lost the handle
+    // on a failed send would be a close the sender never asked for.  The
+    // registry's absence is the same kind of failure, and it cannot happen on
+    // a machine that is running a program, which is the only caller.
+    with_scheduler(|scheduler| match scheduler.as_mut() {
+        Some(scheduler) => scheduler.send_handle_to(donor_pid, pid, descriptor),
+        None => Err((abi::Error::NotImplemented, descriptor)),
+    })
+}
+
+/// Take the running process's oldest moved handle, or park it until one
+/// arrives.
+///
+/// `None` is a parked task, whose wake resumes the call for a retry; a
+/// descriptor is the mailbox's oldest, still the donor's until the caller's
+/// table re-owns it.
+#[cfg(target_os = "none")]
+pub(crate) fn receive_handle(
+    frame: &arch::Context,
+) -> Option<(crate::syscall::table::Descriptor, u32)> {
+    let cpu = this_cpu();
+    with_scheduler(|scheduler| scheduler.as_mut()?.receive_handle_current(cpu, frame))
+}
+
 /// Take the running process's oldest pending signal, or park it until one
 /// arrives.
 ///
