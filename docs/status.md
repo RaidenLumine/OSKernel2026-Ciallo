@@ -2980,7 +2980,7 @@ than the list.
 |---|---|---|
 | the memory layer | **done**, `Mmap`, `Munmap`, `Brk`, `ReclaimPages` served | the `program memory call` lines below |
 | a process a program can start | **done**, `SpawnProcess` plus the six signal calls | `process 1 spawned /bin/shell as pid 5` |
-| a way to reach the table from ring 3 | **done**, 203 numbers have a branch, 176 serve, the registry holding 99 of them | `syscall table installed, 99 number(s) served` |
+| a way to reach the table from ring 3 | **done**, every declared number has a branch; the census command in `docs/roadmap.md` answers how many serve | `syscall table installed, <n> number(s) served` |
 | **a handle that can be given away** | **done**, `SendHandle` and `ReceiveHandle` over a per-process mailbox, narrowed by a rights mask at the move | `protofire: a handle moved to process N with rights 1` |
 
 The last one was the one that mattered, and it is the one RFC 0005 served: a
@@ -3205,8 +3205,8 @@ side's build rather than drifting until a host test notices.
 
 Verified by the lines above on every machine, by the gate's required lines
 for the spawn, the two waits and the suspend, and by `protofire: syscall
-table installed, 99 number(s) served` with **176 of the 201** reachable from
-ring 3 and 25 refused by name.
+table installed, N number(s) served` -- the registry's half, with the rest
+being the numbers `process/` serves itself.
 
 **A shell that runs commands, and the console read behind it.**  `/bin/shell`
 buffers the bytes the keyboard sends, submits a line on `ret`, and serves six
@@ -3280,7 +3280,7 @@ The exec block grew to 512 bytes for it: a worst-case legal spawn needs 300
 bytes from the block's header, and the 256 the first version reserved a
 worst-case spawn would have written past the block's top and into the
 hand-over push the size exists to protect.  `EnvValue` serving moves the
-census: **176 of the 201** numbers serve and 25 are refused by name.
+census, which `docs/roadmap.md`'s command answers.
 
 **A supervisor holds what `init` declares.**  `/bin/service_manager` is the
 image's third program, started last on purpose -- everything the gate types
@@ -3499,8 +3499,8 @@ Two defects the first ring-3 boot of this found:
   and failed only for a target.
 
 Verified by the six lines above on every machine, by the gate's required lines
-for all four calls, and by `protofire: syscall table installed, 81 number(s)
-served` with **176 of the 201** served and 25 refused by name.
+for all four calls, and by `protofire: syscall table installed, N number(s)
+served`.
 
 **The second CPU.**  A task is not pinned, so one that is preempted or woken
 is placed again, and the boot counts and names the placement.  Placement

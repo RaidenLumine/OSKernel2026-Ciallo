@@ -57,15 +57,15 @@ echo "missing  $(comm -13 /tmp/served.txt /tmp/declared.txt | wc -l)"
 grep -E '^[0-9]+ ' scripts/layering.txt
 ```
 
-Four machines boot, and **203 of the 203 numbers have a branch**.  That is the
-number the census command above answers, and it is the one to re-take rather
-than trust: it was 109 before shared memory landed and 102 before that, and the
-drift is the reason this paragraph names its command rather than stating the
-number twice.
+Four machines boot, and **every number the ABI declares has a branch**.  That
+is what the census command above answers, and it is the answer to take from the
+command rather than from this page: the numbers were 109 before shared memory
+landed and 102 before that, and the drift is why this paragraph names its
+command and states no count.  A count written here has been wrong three times.
 
-**A branch is not a service, and this paragraph says which is which.**
-Twenty-five numbers have a branch that answers `NotImplemented` by name,
-because this build has no meaning for them: `Ptrace`, `Seccomp`,
+**A branch is not a service, and this paragraph says which is which.**  Some
+numbers have a branch that answers `NotImplemented` by name, because this build
+has no meaning for them: `Ptrace`, `Seccomp`,
 `IoUringSetup`, `IoUringEnter`, `AppId`, `AppVersion`, `ManifestPath`,
 `CompactMemory`, `Mlock`, `Munlock`, `Madvise`, `RestartSyscall`,
 `RepairVolume`, `FuseMount`, the seven 3D `Gpu*` calls, `CpufreqSet`,
@@ -73,8 +73,9 @@ because this build has no meaning for them: `Ptrace`, `Seccomp`,
 was on this list until RFC 0007 gave it a ring to read.  The list is written
 here rather than derived, because a script that guessed which branches refuse
 was measured doing it wrong: a first attempt reported `GetPid`, `Sleep` and
-`AcceptTcp` as refusals, all three of which serve.  **176 numbers serve and 25
-refuse** of the 201 declared, and the two lists are the claim.
+`AcceptTcp` as refusals, all three of which serve.  **The list above is the
+claim, and it is not tallied**: how many serve and how many refuse is the
+census command's answer, taken on the day it is asked.
 
 A refusal is a decision, and what makes it one is the comment beside it: the
 family comment says which mechanism is missing, and a later commit that turned
@@ -83,9 +84,10 @@ about work nothing did.  Each refusal is also asserted by a boot -- the
 exercises that call one and require an error -- so the list has evidence
 behind it rather than only prose.  What it does **not** have is a mechanical
 count: a script that guessed which branches refuse was measured doing it
-wrong, and the number is checked against this list by reading it.
+wrong, and a hand count written here is a number that has been wrong every
+time it was edited.
 
-The boot's own line, `syscall table installed, 100 number(s) served`, counts
+The boot's own line, `syscall table installed, <n> number(s) served`, counts
 only the registry's half, the numbers whose handler functions live in
 `boot.rs`'s table.  The rest are the ones `process/` serves itself: the
 scheduler's, the pipe's, and the ones that need a ring-3 address turned into a
@@ -120,7 +122,7 @@ the three machine crates twice, inside `arch/` and on their own.
 | `unicode` | character conversion and normalisation |
 | `rights` | two constants and **no consumer**, reserved for Level 10's decision |
 | `audit` | an audit record and its ring |
-| `abi` | error codes, the 198 syscall numbers, the wire records, boot information |
+| `abi` | error codes, the syscall numbers, the wire records, boot information |
 
 ### Tools a host can test
 
@@ -190,14 +192,15 @@ The rows below are the ones left.  The levels that landed took every row whose
 | capability | in the kernel | reachable from a program |
 |---|---|---|
 | **threads** | no, one task per process | no |
-| **pass a handle to another process** | no, `Descriptor` has eighteen variants but none of them is one a program may give away | no |
+
 | a write path for `btrfs` | the readers are whole; RFC 0009 landed `erofs`, 0010 `squashfs`, 0011 `xfs`, 0012 `btrfs` | **done**, with the checksum tree named as the remaining project |
-| io_uring, GPU 3D, seccomp, ptrace | no | no, twenty-five numbers refused by name |
+| io_uring, GPU 3D, seccomp, ptrace | no | no, refused by name (the list above) |
 
 ### The syscall census, by family
 
-Of 201 numbers, **176 serve**.  Each of the other 25 has a branch that answers
-`NotImplemented`, and they are refused for a reason rather than left unserved:
+The numbers that serve and the numbers that refuse are the census command's,
+not this page's.  Each refusal has a branch that answers `NotImplemented`, and
+they are refused for a reason rather than left unserved:
 no architecture here sets a CPU's frequency, none reads a temperature, no
 package manager and no shared submission ring, no debugger interface, no
 syscall filter, no pager and no compactor, and the display driver speaks 2D.
