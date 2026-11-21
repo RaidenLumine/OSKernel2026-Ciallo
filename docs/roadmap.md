@@ -183,77 +183,65 @@ the three machine crates twice, inside `arch/` and on their own.
 
 ## What is missing
 
-### The distinction that matters most
+One rule decides what belongs here: **a gap is work, a refusal is a decision,
+and an absence is neither**.  The three are kept apart because they are acted
+on differently: work is scheduled, a decision is revisited only by a new RFC
+that argues against the old one, and an absence is a fact a reader should know
+before assuming the tree is complete.
 
-Many gaps are **not** missing capabilities.  They are capabilities the kernel has
-and user space cannot reach.  That difference decides how hard the work is: a
-missing capability is design and code, a missing syscall is wiring.
+### Work owed
 
-The rows below are the ones left.  The levels that landed took every row whose
-"reachable" column used to say no, which is why this table is now short.
+Three items, and each names where it is written down rather than restating it.
 
-| capability | in the kernel | reachable from a program |
-|---|---|---|
-| **threads** | no, one task per process | no |
-| io_uring, GPU 3D, seccomp, ptrace | no | no, refused by name (the list above) |
+- **Btrfs's checksum tree.**  Btrfs checksums every data block in a
+  `KEY_EXTENT_CSUM` item in a tree the driver never parses, so
+  `BtrfsVNode::write_unverified` leaves the checksum stale.  Building the tree
+  is a copy-on-write update: locate the tree by its root, find the leaf that
+  holds the address's checksums, rewrite the leaf with a new generation, fix
+  every parent to the root, and update the superblock's tree roots.  RFC 0012
+  names it as the project that would make `write` servable.  It is a COW
+  update, so it is a document and then a change, not a patch.
+- **Threads.**  One task is one process.  Nothing needs a second thread today,
+  which is why the row is a capability and not a syscall: a thread is a shape
+  the scheduler, the address space and the signal record would each have to
+  learn, and a program that wanted one would be the first to say what it needs
+  from the others.
+- **A syscall that reaches `write_unverified`.**  The call exists and no
+  number reaches it; the VFS's `write` refuses on Btrfs.  A program that should
+  reach it needs an ABI call whose name carries the cost, and that is an ABI
+  decision for 1.0 rather than a filesystem's.
 
-### The syscall census, by family
+### Decisions not to
 
-The numbers that serve and the numbers that refuse are the census command's,
-not this page's.  Each refusal has a branch that answers `NotImplemented`, and
-they are refused for a reason rather than left unserved:
-no architecture here sets a CPU's frequency, none reads a temperature, no
-package manager and no shared submission ring, no debugger interface, no
-syscall filter, no pager and no compactor, and the display driver speaks 2D.
-The refused list is in the measurement section, and each number is asserted in
-a boot.
+Each is a refusal with a reason, and revisiting one is a new RFC that argues
+against the record -- not a commit that serves the number.
 
-Every family whose numbers are all served has no row here: the filesystem
-interface, the descriptors, shared memory, the extended attributes, the
-network, the timers and notifications, multiplexing, the queues, identity and
-the app's own calls.  What is left is one family with a partial row and one
-refused pair:
+- **`Ptrace`**: this kernel has no debugger interface, and one that answered
+  "attached" without reading a register or writing a word would tell a
+  debugger it could work when it could not.
+- **`Seccomp`**: one privilege level for programs and no filter.  A `Seccomp`
+  that accepted a filter and installed nothing would be a program believing it
+  had been confined.
+- **io_uring**: a second way to do what every call above already does, and
+  nothing needs it.
+- **The two frequency setters and `CpufreqGetTemp`**: no architecture in this
+  tree has an interface that sets a CPU's frequency, and none reads a
+  temperature.
+- **`InstallPackage`**: it names a package format this tree does not have.
+- **The seven 3D `Gpu*` calls**: the display driver speaks 2D commands.  A
+  `GpuCtxCreate` that answered a context id would be a caller holding a number
+  for a context nothing created.
+- **`ServiceDeclare` and `ServiceStartAll`**: the table's freeze is a decision
+  and a supervisor's runbook is user space's; RFC 0005 records both.
 
-| family | numbers | in the kernel today |
-|---|---|---|
-| introspection and scheduling (`ListProcesses`, `ListThreads`, `ListProcessFaults`, `KernelLog`, `Prctl`, `Ptrace`, `Seccomp`, `SchedSetAffinity`, `SchedGetAffinity`) | 9 | seven serve and two refuse: the three listings, `Prctl`'s two name options, the two affinity calls and `KernelLog` work; `Ptrace` has no debugger and `Seccomp` no filter (RFC 0007 served the log) |
-| io_uring (`IoUringSetup`, `IoUringEnter`) | 2 | none, and it is a second way to do what the calls above already do |
+### Not in this tree
 
-The two rows sum to five, and the other twenty-one refusals are spread across
-the families the measurement section names: seven 3D `Gpu*` calls, three CPU
-frequency calls, one package call, three application-identity calls, four
-memory calls, `RestartSyscall`, and the filesystem's own `RepairVolume` and
-`FuseMount`.  Each number is assigned to one row by name, and
-the census's one judgement call is that assignment.  The counts come from the
-enum's names, which is how they can be re-taken: `comm -13` of the census
-command's two lists is the unserved set, and sorting it by hand into these rows
-is the only step that is not a command.
+The old tree carried subsystems this one has no module for.  None is a level
+on this page and none is blocked on anything above; they are listed because a
+reader who assumes the tree is complete has no other way to find out.
 
-This table has been wrong three ways, and each is worth keeping because each is
-a different failure.  It **miscounted** a row: the network row said 34 while the
-enum has **43** network names.  A row's undercount is invisible in a total
-another row's overcount fills, which is why the rows are asserted to sum and not
-only the total.  It then went **stale**: it kept saying 51 served while the
-network level served all 43 of its numbers and the rest stood still.  And it
-went stale **at scale**: it still listed eighty-seven numbers as unserved after
-the commits that served every one of them had landed.  The answer is not a
-better table, it is a narrower table: five families came off it entirely when
-they finished, which is why the two rows above are the whole of what is left.
-The day a row goes from "none" to "done" it comes off this file and
-`docs/status.md` gains the boot line that says so.
-
-### What the tree this replaced had, and this one does not
-
-`docs/migration.md` says it is not an inventory of the old tree, and it is
-right that a list of what the old tree had goes stale.  What it does not say is
-that **some of the old tree's subsystems are not here at all**, and a reader
-who assumes the tree is complete has no way to find out.  So this is the one
-place the absence is written down, with the command that produces it rather
-than a count.
-
-The groupings below are by what the code does.  Each is a subsystem the old
-tree carried and this one has no module for; none of them is a level on this
-page, and none is blocked on anything above.
+The groupings below are by what the code does, and the command that finds
+candidates is at the end of them.
 
 **Storage-adjacent machinery**, in `fs/` of the old tree and absent here:
 partition-table parsing, an installer, LUKS2 and the crypto device it opens,
@@ -309,440 +297,170 @@ and `xfs` are here under `fs/src/`, `tls` and `sctp`-era names moved into
 were read by hand rather than taken from the command's output: the command
 finds the candidates, and the reading is what says which are gone.
 
----
+### The syscall census, by family
+
+The numbers that serve and the numbers that refuse are the census command's,
+not this page's.  Each refusal has a branch that answers `NotImplemented`, and
+they are refused for a reason rather than left unserved:
+no architecture here sets a CPU's frequency, none reads a temperature, no
+package manager and no shared submission ring, no debugger interface, no
+syscall filter, no pager and no compactor, and the display driver speaks 2D.
+The refused list is under "Decisions not to" above, and each number is
+asserted in a boot.
+
+Every family whose numbers are all served has no row here: the filesystem
+interface, the descriptors, shared memory, the extended attributes, the
+network, the timers and notifications, multiplexing, the queues, identity and
+the app's own calls.  What is left is one family with a partial row and one
+refused pair:
+
+| family | numbers | in the kernel today |
+|---|---|---|
+| introspection and scheduling (`ListProcesses`, `ListThreads`, `ListProcessFaults`, `KernelLog`, `Prctl`, `Ptrace`, `Seccomp`, `SchedSetAffinity`, `SchedGetAffinity`) | 9 | seven serve and two refuse: the three listings, `Prctl`'s two name options, the two affinity calls and `KernelLog` work; `Ptrace` has no debugger and `Seccomp` no filter (RFC 0007 served the log) |
+| io_uring (`IoUringSetup`, `IoUringEnter`) | 2 | none, and it is a second way to do what the calls above already do |
+
+The two rows sum to five, and the other twenty-one refusals are spread across
+the families the measurement section names: seven 3D `Gpu*` calls, three CPU
+frequency calls, one package call, three application-identity calls, four
+memory calls, `RestartSyscall`, and the filesystem's own `RepairVolume` and
+`FuseMount`.  Each number is assigned to one row by name, and
+the census's one judgement call is that assignment.  The counts come from the
+enum's names, which is how they can be re-taken: `comm -13` of the census
+command's two lists is the unserved set, and sorting it by hand into these rows
+is the only step that is not a command.
+
+This table has been wrong three ways, and each is worth keeping because each is
+a different failure.  It **miscounted** a row: the network row said 34 while the
+enum has **43** network names.  A row's undercount is invisible in a total
+another row's overcount fills, which is why the rows are asserted to sum and not
+only the total.  It then went **stale**: it kept saying 51 served while the
+network level served all 43 of its numbers and the rest stood still.  And it
+went stale **at scale**: it still listed eighty-seven numbers as unserved after
+the commits that served every one of them had landed.  The answer is not a
+better table, it is a narrower table: five families came off it entirely when
+they finished, which is why the two rows above are the whole of what is left.
+The day a row goes from "none" to "done" it comes off this file and
+`docs/status.md` gains the boot line that says so.
 
 ## The order
 
-Most levels depend on the one above them, and where that is true the dependency
-is the reason for the position.  Where it is not true, the position is a
-choice, and this file says so rather than pretending otherwise.
+Ten levels, each one a body of work the level above it needed.  This section
+keeps what the level **decided** and where its evidence lives; the mechanism
+is `docs/kernel/`'s and the census is `docs/status.md`'s, and a level record
+that repeated either would be the duplicate this page keeps deleting.
 
-**Levels 5 and 6 do not depend on each other.**  `net`'s manifest names no
-crate and nothing in `fs/src/` mentions it; a filesystem needs `block`, and a
-network stack needs `virtio_net`.  The network was first because it was smaller
-and because the four layers it starts with are proved on the host without a
-syscall, not because a filesystem would have been wrong to come first.
+### Levels 1 to 5, the foundation
 
-### Level 1, memory, **done**
+Memory, the filesystem interface, the process model, time and randomness, and
+the network.  Five decision records survive:
 
-`Mmap`, `Munmap`, `Brk` and `ReclaimPages` are served, and a program maps a page,
-writes into it and reads its own break back.  Two decisions worth keeping:
-reservations count down from the window's top (the image and its stack own the
-bottom), and raising the ownership bound needed two stack arrays resized with
-it, which is what the first attempt to raise it discovered.  What the level did
-not promise: shared memory, which is Level 8's item 2, and wall time, which is
-Level 4's.
+- **Reservations count down from the window's top** and the image with its
+  stack owns the bottom, so a program's `Mmap` cannot grow into its own code.
+- **A descriptor is a number the table issues**, not an index into the
+  process, which is why a fork copies its descriptors into free slots rather
+  than handing the child the parent's numbers.
+- **A clock id the machine does not have is `NotFound`**, and one the machine
+  has but that is unknown is the other error: `GetTimeOfDay` separates the
+  two because a caller acts differently on each.
+- **The stack's signal record is the ABI's**, three words the handler reads,
+  because a handler that had to parse a frame would be a handler that could
+  read it wrong.
+- **A lease from DHCP has three states, not two**, and the third is a
+  broadcast renewal, which is why the interface holds a state machine rather
+  than an address.
 
-### Level 2, the filesystem interface, **done**
+The evidence for each is the boot lines quoted in `docs/status.md` under the
+family it belongs to.
 
-Eleven numbers, every one reachable from ring 3: the write and stat and list,
-the namespace changes, the five `*At` forms, and later the descriptor forms,
-`Seek`, `Fsync`/`Fdatasync`, `Fallocate` and the two flag calls, `SetLength`
-and the two access queries.  The decisions the level turned on, each because
-the alternative is a failure that looks like success:
+### Level 6, the filesystems
 
-- **The descriptor's resolved path is the anchor the `*At` and descriptor forms
-  share**, and `SyscallTable::path_of` is the one fact they all read.  `init`
-  compares each descriptor answer against the path form's for the same
-  directory, so a call that resolved a different anchor fails its own exit
-  status.
-- **`Seek`'s offset is signed, a position past the end is legal and stays, and
-  `SEEK_DATA`/`SEEK_HOLE` are absolute positions and not distances.**  The
-  first version had a negative check that no test could remove, because the
-  conversion below it already refused both ends; the check is gone and the
-  comment says so.
-- **`Fsync` and `Fdatasync` are asserted on a counting node**, because their
-  success leaves no trace on the file: `Fsync` calls `sync` once and not
-  `sync_data`, `Fdatasync` the other way round.
-- **A truncate does not move the descriptor's position**, so a caller that
-  writes, truncates and writes again appends.
+Ten formats, and the level's decision is the one the four write paths share:
+**a format writes what its driver reads, and no more**.  RFC 0009 through
+RFC 0012 are that decision four times, each stating the scope its format's
+own structure forces:
 
-The level's first boot turned up the Level 7 flush gap: the driver never
-negotiated `VIRTIO_BLK_F_FLUSH`, so an `Fsync` hung to the gate's timeout.
-That record lives in Level 7's item 7.1.
+- `erofs`: a flat, uncompressed volume, four direct blocks per file
+  ([RFC 0009](rfcs/0009-let-erofs-write-on-the-volumes-it-can-read.md)).
+- `squashfs`: one uncompressed block, written in place
+  ([RFC 0010](rfcs/0010-let-squashfs-write-in-place-on-one-block-files.md)).
+- `xfs`: the extents a file already has, with no allocation, no extent
+  update and no journal commit
+  ([RFC 0011](rfcs/0011-let-xfs-write-into-the-extents-a-file-already-has.md)).
+- `btrfs`: an uncompressed extent, through a call named for the data
+  checksum it leaves stale
+  ([RFC 0012](rfcs/0012-let-btrfs-write-into-an-uncompressed-extent.md)).
 
-### Level 3, the process model, **done**
+The other six answer creates, removals and renames as the old tree's did.
+**Btrfs's checksum tree is the one piece of work this level names as
+outstanding**: a COW tree update is the project RFC 0012 declines to call a
+paragraph, and building it makes `write` servable.
 
-`SpawnProcess` starts a program from a file as a child the caller can wait for
-by pid, and all six signal numbers serve, with a handled signal delivered to
-the program's own handler and `SigReturn` putting the interrupted context
-back.  The supervisor path reaps: a named wait consumes the exit status once,
-and the next spawn reuses the slot in place.  What the level did not promise:
-threads (one task per process, and a thread is a decision and not wiring), and
-a wait that names a timeout.
+### Level 7, the drivers, and Level 7.5, the defects
 
-### Level 4, time and randomness, **done**
+Every driver this tree boots with has a device behind it and a boot line that
+proves it; `e1000` and `sound` are placeholders with no device to drive,
+reserved rather than blocked, and VIRGL has no machine to prove it.
 
-`GetTimeOfDay`, `GetRandom`, `SystemInfo` and `AbiInfo` are served and
-reachable from ring 3; the sources are the machine's counter divided by the
-rate it reports, and a ChaCha20 stream over that.  The ABI grew a `TimeRecord`,
-an eight-counter `SystemInfo` under one selector, and the three-constant
-`AbiInfo` a program can make before it trusts any other call.  Stated limits,
-each a property of this machine and not a gap: `CLOCK_REALTIME` answers
-`Unsupported` because there is no real-time clock driver, and the generator's
-seed is timing because there is no hardware entropy source, so the bytes are
-fit for a nonce or a salt rather than for a key an attacker is motivated to
-recover.  The aarch64 stop that used to shadow this level was a software
-interrupt at the GIC's reset priority, and it is fixed.
+The 7.5 record is a rule rather than a list, and it is the one this tree keeps
+re-learning: **the boot's programs are this tree's, so nothing here ever
+handed the kernel a pointer, an ELF or a fault it did not mean**, and a defect
+in that class survives a green gate.  The five defects and their fixes are in
+`docs/status.md`'s Known defects.
 
-### Level 5, the network, **done**
+### Level 8, the mechanisms the numbers name
 
-A stack, not a driver: IPv4, ARP, ICMP, UDP, TCP, then IPv6 with NDP, then
-DHCP, DNS and SLAAC, then the six protocols below it.  All **43** of the
-level's numbers are served, and `virtio_net` moves frames and stops there on
-purpose.  The census has no network row because of it.  The decisions and
-limits worth keeping:
+The level is done except for three rows, and **each of the three is a
+decision not to**, not missing work:
 
-- **The stack landed `net`-first.**  IPv4, the ARP cache, ICMP, UDP and the
-  TCP state machine were host-tested over hand-built bytes before any syscall
-  existed, which put the largest and least certain part of the level on the
-  host and nothing in the kernel depending on it.
-- **IPv6 is a second family, not a longer address.**  The checksum moved into
-  a pseudo-header, ARP is replaced by NDP, and the transports are keyed on an
-  address type that carries its family.  `Ipv6Status` (197) is a new number
-  above the frozen boundary, because the addresses do not fit `NetworkStatus`'s
-  four-byte field and the frozen range's record layouts are contracts.
-- **A zero UDP checksum is refused over IPv6**, because IPv4's zero means "not
-  computed" and IPv6 has no such value.
-- **Fragments are reassembled** under a bounded cache, with RFC 5722's rule
-  that an overlapping piece takes the whole datagram with it, and a datagram
-  for an unbound port answers `Delivery::Unbound` so the port-unreachable
-  report a sender is owed can be written.
-- **The machine configures itself**: DHCP for the IPv4 address, DNS against
-  the lease's server, SLAAC for the global IPv6 address.  Before that the
-  addresses were constants named after QEMU's user-mode network, and a machine
-  that was not QEMU's could not join a network at all.
-- **The machine limits, measured and stated**: QEMU's user-mode network is
-  refused `ipv6=on` because it stops answering IPv4 ARP, so the boot's four
-  IPv4 exchanges would pay for an NDP peer that does not answer either; and
-  the receive wait has never executed on that network, because the reply is
-  already in the ring when the doorbell returns.  Both records live beside the
-  code they constrain, and a later change that "fixes" one of them is undoing a
-  measurement.
-- **Still open, and its own step**: DHCP rebinding, DHCPv6, and a TCP timeout
-  that measures a round trip instead of using a constant.  Off the list:
-  congestion control, out-of-order receive, path-MTU discovery and the
-  IPv6 default route, each of which landed.
+- `Ptrace` and `Seccomp` need a debugger interface and a syscall filter.
+  Neither exists, and a call that answered success would tell a program it had
+  been given something it had not.
+- io_uring is a second way to do what every call above already does.
+- Power, audit and the policy's row refuses the two frequency setters and
+  `CpufreqGetTemp` because no architecture here sets a frequency and none
+  reads a temperature, and `InstallPackage` because it names a package format
+  this tree does not have.
 
-### Level 6, the filesystems, **done**
+`RFC 0007` served the last mechanism that was missing rather than refused: the
+kernel's log in a ring, read by `KernelLog`.  The seven 3D `Gpu*` calls are
+refused because the display driver speaks 2D commands, and they are named one
+by one because "and its seven siblings" is what let them fall off a list once.
 
-Ten filesystems the old tree has and this one did not: `ext4`, `fat32`,
-`exfat`, `ntfs`, `btrfs`, `xfs`, `f2fs`, `erofs`, `squashfs`, and the old
-`fuse` client.  **All ten are here.**  This level was about moving them, not
-about completing them, and what each one can do is the old tree's answer
-carried over and, where a write path was missing, built:
+### Level 9, the programs
 
-| format | here | what it does |
-|---|---|---|
-| `ext4` | `fs/src/ext4/` | reads and writes; extent tree, an indirect fallback, and the JBD2 journal replayed and written |
-| `f2fs` | `fs/src/f2fs/` | reads and writes; log-structured appends, NAT/SIT caches, two checkpoint copies |
-| `xfs` | `fs/src/xfs/` | B+tree extent and directory readers, journal replay, an in-place write into extents a file already has per RFC 0011, and the eight metadata mutations refused |
-| `fat32` | `fs/src/fat32/` | reads and writes; FAT12 12-bit packing, FSInfo, LFN sets |
-| `exfat` | `fs/src/exfat/` | reads and writes; the checksummed boot region, 32-bit FAT plus allocation bitmap, NoFatChain streams |
-| `iso9660` | `fs/src/iso9660/` | reads and writes; whole write path, with path tables rebuilt from the tree |
-| `ntfs` | `fs/src/ntfs/` | reads and writes; MFT and attribute lists, index trees split and merged, the cluster bitmap, LZNT1 streams, and a harness judging it against a volume `mkntfs` made |
-| `squashfs` | `fs/src/squashfs/` | LZ4 and ZSTD metadata and data blocks, fragments; an in-place write into a single uncompressed block per RFC 0010 |
-| `erofs` | `fs/src/erofs/` | reads and writes; compact inodes, flat block mapping, 16-byte fast symlinks, in-place overwrite and append-to-grow per RFC 0009 |
-| `btrfs` | `fs/src/btrfs/` | superblock, chunk map, checksummed trees; a named `write_unverified` into an uncompressed extent per RFC 0012, whose data checksum is left stale by design |
-| `fuse` client | `fs/src/fuse/` | reads and writes through the protocol; each VFS operation is a request, so what it can do is what the program on the other side does |
+A command loop with quoting, both redirections, a pipe, history, an
+environment and a prompt; a supervisor that starts the service `init`
+declares and restarts it once under a bounded policy.  The decisions worth
+keeping: **splitting a command line is a program's job and not the kernel's**,
+**quoting is additive rather than a second language**, and **the environment
+is one record the kernel writes** because there is nothing to inherit.
 
-**The goal was that all ten can write, and it is met in four different
-scopes.**  The four that were readers each got a write path of its own, and
-the four RFCs are what say how far each one goes:
+### Level 10, the device model
 
-- [RFC 0009](rfcs/0009-let-erofs-write-on-the-volumes-it-can-read.md), `erofs`:
-  overwrite in place and append to grow, on a flat uncompressed volume whose
-  files are at most four blocks.
-- [RFC 0010](rfcs/0010-let-squashfs-write-in-place-on-one-block-files.md),
-  `squashfs`: one write into a single uncompressed block, changing no length,
-  because SquashFS stores each block's length in a header every later block's
-  position is computed from.
-- [RFC 0011](rfcs/0011-let-xfs-write-into-the-extents-a-file-already-has.md),
-  `xfs`: bytes inside the extents a file already has, with no allocation, no
-  extent update and no journal commit -- and XFS does not journal data, so a
-  write of data bytes was never one the log would see.
-- [RFC 0012](rfcs/0012-let-btrfs-write-into-an-uncompressed-extent.md),
-  `btrfs`: an uncompressed extent, through a call **named** for its cost,
-  because Btrfs checksums every data block in a tree this driver never parses.
+Deliberately last, and the one level whose first step was a decision rather
+than a file: making it before the filesystems, the drivers and the mechanisms
+had landed would have decided what a descriptor *is* against an incomplete set
+of things a descriptor has to name.  Three RFCs are the decision:
 
-The order was by what each format needs rather than by size, and the last one
-is the narrowest for a reason no other format has.  What remains on this level
-is not a fifth format: it is the checksum tree `btrfs`'s write leaves stale,
-named in RFC 0012 as the project that would make its `write` servable.
-
-`ReadOnlyFileSystem` in `fs/src/filesystem.rs` is the blanket impl a read-only
-format gets for free: it supplies every mutation as `PermissionDenied`.  It is
-the right shape for a view over kernel state; it is the wrong final shape for a
-storage format, which is why `fat32`, `exfat`, `iso9660` and `ntfs` implement
-`FileSystem` directly, and why the four that stayed readers say so in their own
-documentation rather than hiding behind the blanket.
-
-This was one level and not ten, because they share one thing worth deciding
-once: **a filesystem in this tree is a module inside `fs` that implements
-`VNode` and `FileSystem`** and brings its own on-disk parser, with `fs/src/pyrofs/`
-as the shape the ten ports follow.
-
-### Level 7, the drivers, **done but for two placeholders**
-
-Six bodies of work plus what the old tree did not have, each landed with the
-boot line that proves it.  The order was by what each one unblocked, and 7.1
-through 7.2b came first because a console changes what a demonstration *is*.
-
-- **7.1, the flush.**  `VIRTIO_BLK_F_FLUSH` is negotiated, and a flush goes out
-  as the two descriptors the specification names.  Found by a Level 2 `Fsync`
-  that was served and unusable; the second defect behind it was a flush built
-  as three descriptors, which twenty-three host tests could not see because the
-  fake device read the chain with the same assumption the driver wrote with.
-  The fake device walks the chain now, and the shape is assertable.
-- **7.2a, the display.**  `drivers/display/vga` drives the bochs-display's
-  registers, reads back the mode the **device** reports, and sets 1024x768 at
-  32 bits.  One correction it made on the way: a gate line that asserted an
-  exact shootdown count now says what the count is, because mapping the two
-  display BARs made it four.
-- **7.2b, the console.**  A character grid over the framebuffer, the font and
-  the scroll in `drivers/display/text` with eighteen host tests, and the kernel
-  half as a second sink beside `arch::serial`, which 767 call sites name.  It
-  brought `WriteDebug` (1) and `ReadConsole` (4) with it; the keyboards and
-  Level 9's shell made the second real.
-- **7.3, `nvme`.**  The wire format as `drivers/storage/nvme` with twenty host
-  tests, which caught the old tree's `IdentifyController` reading the serial
-  number as a namespace count because nothing checked an offset.  The
-  controller completes a read and the namespace is a block device.  Three
-  specification errors were found and fixed on the way, each recorded so the
-  next attempt does not rediscover them: a queue's base address must be page
-  aligned (the first version handed the controller a `Vec`'s addresses and the
-  controller answered `CFS`, "I am fatal"); `Create I/O Submission Queue` has no
-  enable bit, and setting `DW11` bit 1 made the queue urgent rather than
-  enabled, which QEMU never noticed because it validates only `PC`; and the
-  completion queue's doorbell must be written after the queue is created.  The
-  fourth error, the one that had looked like a controller defect, was this
-  driver's own doorbell layout: queue 1's submission tail sat where queue 0's
-  completion head is, so the driver rang a completion nobody awaited and the
-  command sat in a ring nothing read.
-- **7.4, `ahci`.**  Worth stating precisely, because an earlier version of this
-  page implied it was not landed: it is, and the boot's AHCI controller
-  exercises it.
-- **7.5, `xhci` and USB.**  The wire format as `drivers/usb/xhci`, the
-  controller, the HID keyboard and the mass-storage device, with the bus scan
-  finding them and the interrupt wiring delivering their reports.
-- **7.6, `virtio_gpu` and `virtio_input`.**  Both devices on the virtio
-  transport: the display paints a band and the screendump is checked from
-  outside the guest, which is the half a serial log cannot carry; the keyboard
-  delivers its events through the queue Level 9's shell reads.
-- **7.7, `pcspkr`.**  PIT channel 2 in mode 3, played and silenced, with the
-  write as the evidence a serial line can carry.
-
-The two placeholders are `e1000` and `sound`: reserved crates with no device
-this tree boots with, and no gate that could drive one.  VIRGL is stated as
-absent rather than open: the machine this host can configure does not offer it.
-
-### Level 7.5, the defects a contributor found, **done**
-
-A contributor read the tree and reported five kernel defects and three
-engineering ones.  All were real, and every one was a case the gates could not
-see: the boot's programs are this tree's own, and nothing in it ever passed the
-kernel a pointer, an ELF or a fault it did not mean.  The full record with each
-code site and severity is `docs/status.md`'s "Known defects"; what this page
-keeps is the list and the rule.
-
-- A user pointer's **value** was checked and its **mapping** was not, so a
-  number inside the window and outside the mappings faulted in the kernel.
-  Fixed by `address_space::user_range`, which walks the running task's own root
-  one page at a time, sharing the leaf walk with the fault handler so the
-  validator and the handler cannot disagree.
-- The other four kernel defects and the three engineering findings, each with
-  its own test that fails without the fix; the retired-space bound that
-  followed them is fixed too.
-- The one item that is open is the class and not an instance: nothing here runs
-  a hostile program, so the next defect of this kind will also survive a green
-  gate.  `docs/status.md` records it under Open.
-
-The rule the level leaves behind: a test that fails without the fix is the only
-thing that makes a green gate mean the defect is gone.
-
-### Level 8, the mechanisms the numbers name, **done but for three rows**
-
-The syscall gap restated as work: roughly twenty mechanisms, ordered by what
-each unblocks rather than by size.  Seven are done whole, and their decisions
-live in `docs/status.md` and the RFCs; what this page keeps is the state of
-each row and the decision behind it.
-
-1. **Descriptors and the file interface.  Done.**  `Dup`, `Dup2`, `Fcntl`,
-   `Poll`, `SetFdFlags`, the four extended-attribute calls, the six access and
-   permission calls and the two file-flag calls.  The decisions inside it: a
-   duplicate is a second **handle** on one thing, not a second file; `FD_CLOEXEC`
-   lives in `SetFdFlags` because this tree's `exec` keeps every descriptor and
-   closes what it marks, so accepting the bit in `F_SETFD` would record a
-   promise nothing keeps; and an access query is computed from a token the
-   task's MAC label builds, because a kernel token bypasses the discretionary
-   check and would answer "allowed" for every file in the tree.
-2. **Shared memory.  Done.**  `ShmGet`, `ShmAt`, `ShmDt` and `ShmCtl`, on the
-   decision in [`docs/rfcs/0001`](rfcs/0001-name-a-memory-region-two-processes-both-map.md):
-   a table from a key to a run of frames, owned by no address space, where an
-   attach maps writable and marks nothing copy-on-write.  The evidence is the
-   fork whose child's write the parent reads back.
-3. **Synchronisation, `Futex`.  Done.**  One number over the scheduler's own
-   park, with the comparison under the same lock the wake takes; RFC 0002 is
-   the argument.
-4. **Timers and notifications.  Done.**  Seven numbers over one mechanism, the
-   object's `WaitKey` from RFC 0003.
-5. **Multiplexing.  Done.**  Three numbers over the registration table RFC
-   0004 decides.
-6. **Message queues.  Done.**  Six numbers over a named queue whose send and
-   receive park on one key.
-7. **Identity.  Done.**  Six numbers, with the password stored as a per-write
-   salt and a `pbkdf2` hash.  No call in this ABI verifies a password, which
-   `docs/status.md` records.
-8. **Introspection.  Seven of nine.**  The three listings, `Prctl`'s two
-   name options, the two affinity calls and `KernelLog` work.
-   [RFC 0007](rfcs/0007-give-the-kernel-a-log-ring-and-a-call-that-reads-it.md)
-   is the decision that served the log: a ring of the lines the kernel
-   already prints, filled by a sink in each machine's console writer, and a
-   call that reads it at an offset or probes its size.  `Ptrace` and
-   `Seccomp` stay refused, and they are the row's honest remainder: one
-   needs a debugger interface and one a filter, and this tree has decided
-   against both.
-9. **The app's own calls.  Thirteen of twenty-three.**  `ImagePath`,
-   `ArgCount`, `ArgValue`, `EnvCount`, `EnvValue`, `CurrentDir`,
-   `SetCurrentDir`, `Yield`, the three mount calls, `ListBlockDevices` and
-   `Sync`.  Refused: `AppId`, `AppVersion`, `ManifestPath`, `RestartSyscall`,
-   `CompactMemory`, `Mlock`, `Munlock`, `Madvise`, `RepairVolume` and
-   `FuseMount`.
-10. **io_uring.  Refused.**  A second way to do what every call above already
-    does, and nothing needs it.
-11. **Power, audit and the policy's path rule.  Five of nine.**
-    `CpufreqGet`, `CpufreqGetRange`, `AuditSetEnable`, `AuditReadLog` and
-    `MacSetPathType` work.  Refused: the two frequency setters and
-    `CpufreqGetTemp`, because there is no interface and no sensor; and
-    `InstallPackage`, because it names a package format this tree does not
-    have.  `ServiceDeclare` and `ServiceStartAll` were on this row and came
-    off it: the service family serves a handle and a submit instead, on the
-    decision RFC 0005 records, and the runbook stays user space's.
-
-The GPU calls are two served and seven refused: `GpuDeviceInfo` and
-`GpuSetScanout` are real because Level 7's `virtio_gpu` is; the other seven
-describe a VIRGL context, and this kernel's display driver speaks 2D commands
-only.  They are named one by one because "and its seven siblings" is what let
-them fall off a list the first time.
-
-### Level 9, the programs, **done**
-
-The old tree's shell was 2,639 lines and its command set 528 more.  This
-tree's version grew into the same shape by increments, each one a commit with
-its own gate line, and the full record with every evidence line is
-`docs/status.md`'s Level 9 section.  What the level landed:
-
-- **A command loop**, over `ReadConsole` parking with a deadline, and six
-  commands: `help`, `echo`, `pwd`, `ls`, `cat` and `exit`.
-- **Arguments**: the kernel does not split what a spawner passes, and the
-  exec block carries it to `ArgCount` and `ArgValue`.
-- **Shift, punctuation and a layout table** the program owns, because the
-  kernel hands over scancodes and a layout is a program's decision.
-- **A redirection both ways** and **a pipe**: `<`, `>`, `>>` and `|` over one
-  output sink and one input sink, the pipe through the kernel's own `Pipe`
-  with the write end closed before the read.  The line is walked as segments
-  between unquoted operators, and the parser is `apps/shell/src/line.rs`,
-  host-tested.
-- **Quoting**, additive rather than a second language: a quoted run keeps
-  every byte inside it, an unterminated one is refused, and the defect it
-  fixed was a redirection that read `>` inside quotes as its own.
-- **A prompt**, on a line of its own, because the console's output is the
-  kernel's log.
-- **History and the kill**: the last eight lines, `up` and `down` walking
-  them, Ctrl-U forgetting the line being typed; the walk is
-  `apps/shell/src/history.rs`, host-tested.  There is no cursor and no
-  insert, because the console is an append-only log.
-- **An environment**: one record, `PATH=/bin`, written into every exec block,
-  because there is nothing to inherit and no call to set one.  A
-  spawner-passed environment is a third word on the spawn calls, an ABI
-  decision for 1.0.
-- **A supervisor**: `apps/service_manager` starts the service `init` declares,
-  answers its announcement, restarts it once under a bounded policy, and gives
-  up on the record.  It uses only the process calls Level 3 served; it does
-  not touch Level 10's questions.
-
-Two kernel defects the level's boots found on the way, both fixed and both
-recorded where they live: the pipe branch of `Read` took the caller's buffer
-from the offset slot, and the HID report processor injected a make code on
-every report that carried its key, so a held key was one keystroke read as
-two.
-
-### Level 10, the device model, and what "everything is a service" would mean, **not started**
-
-**Deliberately last.**  A handle a program can give away is a design decision
-about what a descriptor *is*, and making it before the filesystems, the drivers
-and the mechanisms have landed would decide it against an incomplete set of
-things a descriptor has to name.  It is also the one level whose *size* is small
-and whose *consequence* is large: `abi` would grow a wire record and a
-numbering, `kernel` the transfer itself and nothing about what is transferred,
-and everything above it, what a service is and how it is found, is user space.
-
-Every other level on this page is code.  This one is a decision.  Today a
-`Descriptor` is a `File` or a `Pipe`, both of which are things the kernel
-implements; a service handle is a third thing the kernel only has to *route*.
-
-What the level would have to decide, in the order the decisions depend:
-
-1. **What a handle names.**  A service, a capability, or a right over an object
-   the kernel already has.  `rights` is a crate with two constants and no
-   consumer; it was put at layer 0 for exactly this, and this is the change
-   that would give it one.
-2. **How a handle crosses a process boundary.**  The same call that makes
-   `Fork` copy descriptors is the one that would have to *transfer* one, and
-   the difference between copying and transferring is what
-   `Descriptor::for_owner` is written by hand to get right today.
-3. **What the kernel guarantees about a handle it did not create.**  This is
-   the part that decides whether the tree stays a monolithic kernel or grows a
-   distributed one.  `docs/async_io.md` argues the position: the kernel
-   supplies mechanism, a name-to-service table and a submit/complete queue,
-   and the *policy* of what services exist stays in user space, where a
-   service that crashes can be restarted.  A kernel that grew "discovery",
-   "migration" and "shared state" of its own would be the bloat the same
-   document warns about, because every device type adds kernel code and the
-   set of device types has no bound.
-4. **Whether a distributed layer ever exists on top of the mechanism.**  The
-   test of whether it can is whether `abi`'s records are stable enough that
-   two implementations of them can talk, which is the same test the syscall
-   numbering already passes.
-
-So the intended shape of Level 10 is **not** a distributed bus in the kernel.
-It is: `abi` grows wire records and a numbering for capability transfer;
-`kernel` grows the transfer itself and nothing about what is transferred; and
-the kernel's service table gains its first real consumer.  The supervisor
-body Level 9 landed is the user-space half that was already possible without
-the decision, and it is the reason the remaining shape is narrower than this
-page once claimed.
-
-**The transfer is served, and it is the part the four questions decided.**
-[RFC 0005](rfcs/0005-let-a-program-give-a-handle-to-another-process.md) is the
-decision the implementation follows, and its status is **Implemented**: a
-handle opens by name, submits, and moves between processes, which is the
-mechanism the four questions were asked to shape.  What the level does not
-have is the thing the RFC names as the larger half, a **device** behind the
-service trait, whose request carries bytes safely; that decision is now
-written as [RFC 0006](rfcs/0006-put-a-device-behind-the-service-trait.md),
-status **Implemented** -- the boot's block device under the name `block`, a
-byte submit that copies into kernel memory and parks, and the tick as the
-poller that wakes it.  The level's own open question is the narrowing both
-RFCs name, and it is written as
-[RFC 0008](rfcs/0008-narrow-a-handle-before-it-is-given-away.md), status
-**Implemented**: a handle carries a rights mask, the donor narrows it at the
-move, and every path that multiplies a handle copies rather than grants.
-A write-capable block handle is now expressible; whether it should reach the
-volume is the volume's policy, not the absence of a mask.
+- **RFC 0005**: a handle names a service in the boot-frozen table, submits,
+  and moves between processes by an explicit send and receive where the
+  donor's slot goes.  The kernel routes and checks; what services exist stays
+  user space's.
+- **RFC 0006**: the boot's block device behind the service trait, with a byte
+  submit whose buffer is a kernel bounce, so a user pointer never enters a
+  request.
+- **RFC 0008**: a rights mask the donor narrows at the move, which is what
+  made "what a handle may do" a property of the handle rather than of the
+  build.
 
 ### In parallel, the drivers
 
-`e1000` and `sound` are placeholders: a doc comment and `#![no_std]`, with no
-device to drive and no gate that could drive one.  `virt` is not: it is a
-header that states the guest/host question and which half comes first, and it
-has no code because nothing has needed one.  None of the three blocks a level
-above; each is an independent piece of work with its own gate line.  No counts
-are given here for the reason this file's inventory section gives: a size
-maintained by hand is wrong within a month.
+`e1000` and `sound` are placeholders; `virt` is a header stating the
+guest/host question with no code because nothing has needed one.  None blocks
+a level, each is independent work with its own gate line, and no counts are
+given for them for the reason the inventory section gives.
 
 ---
-
 ## What this file is not
 
 Not a schedule.  Not a claim that the levels are the only order, a driver could

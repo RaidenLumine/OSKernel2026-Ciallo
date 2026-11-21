@@ -7,6 +7,13 @@ with every commit, and a number maintained by hand is a number that will
 eventually be wrong.  The tree is the authority for how much code there is;
 this document is the authority for what that code does.
 
+Its shape follows from that: **`## What every machine does` is one section per
+subsystem**, each stating what the code does and which boot line proves it, and
+**the three `## x86_64`, `## AArch64` and `## RISC-V 64` sections carry only
+what differs** between them.  Read the first for what exists and the last three
+for where it is different; a gap that neither states is a gap this document
+does not know about.
+
 Two words are used strictly below:
 
 - **implemented** means the code path exists and is reachable.
@@ -135,9 +142,9 @@ ring-3 programs: one that sleeps and maps memory, one blocked on a pipe, and one
 writing to it.  The sleeping one is `/bin/init`, which then does the rest of the
 boot's demonstration itself, it forks, spawns `/bin/shell` twice, exchanges
 signals with each child, and reads the clock and two ABI records, so the boot's
-`every program exited` counts **twenty-one** exits from the three tasks it
-started: each fork adds a child, and the last one is the affinity
-exercise's.
+`every program exited` counts **twenty-six** exits from the three tasks it
+started: each fork adds a child, and the later ones are the affinity
+exercise's, the transfer's receiver, and the narrowing's.
 The four parts below are the same on all three machines, so they are stated
 once.  A machine's own section carries only what differs.
 
@@ -173,6 +180,8 @@ later spawn or fork replaces that slot in place, so task indices held by the
 scheduler stay stable.  The anonymous `WaitProcess` retains its older
 non-consuming diagnostic contract.  Exit history is recorded separately from
 the reusable slot, retaining the boot report after the zombie itself is gone.
+
+### The descriptor and file interface
 
 **Descriptor duplication** is served, `Dup` and `Dup2`, and the pair is what a
 program uses to give one handle to a child and keep reading through another.
@@ -361,6 +370,8 @@ printed only the non-zero case made the gate depend on an interleaving.
 Measured: 120 aarch64 boots with the wake line required, and 60 more with the
 wait line required as well, all clean.
 
+### Synchronisation, and what a descriptor number means
+
 **A futex wait is the third kind of stop.**  `Blocked` means "any wake will do
 and I will re-check what I care about after", which works for a pipe because
 the pipe's condition is in the kernel.  A futex word is in **user** memory, so
@@ -465,6 +476,8 @@ the program asserts before printing: a wake of one on the first key, then a wake
 of one on the second, and the boot fails if the first had already reached the
 second.  Measured: with `wake_key` replaced by a broadcast, the boot exits 242
 and never prints the line.
+
+### Objects a task waits on
 
 **Timers.**  `TimerFd` and the four POSIX timer calls are one object,
 `kernel/src/timer.rs`: a one-shot timer whose deadline is the counter `Sleep`
@@ -571,6 +584,8 @@ all four machines:
 protofire: mq carried one message to its reader
 protofire: mq told its owner by signal
 ```
+
+### Identity, introspection and the app's own calls
 
 **Identity.**  `GetUid` and `GetGid` answer the running process's user and
 group, and the two are **inherited**: nothing in this ABI changes a running
@@ -807,6 +822,8 @@ is decided by: four records, not the twenty the machine has, because a
 buffer large enough to hold everything overflowed the stack, measured as an
 init that faulted at a stack address with a garbage resume address.
 
+### Faults and devices
+
 **Faults.**  A fault reaches the kernel with its direction and with the
 faulting CPU's own table asked what the address is mapped as.  A write to a
 page a fork demoted is the copy-on-write event the resolver answers.  A fault
@@ -908,6 +925,8 @@ interrupt-IN transfer completed with a report the device built.  Its formal
 half is `drivers/usb/xhci` at layer 0, relocated out of the previous tree's
 drivers, with twenty-four host tests on the TRB layout, the descriptor walk,
 the report parser and the SCSI command blocks.
+
+### Input devices and the display
 
 **Virtio input** is up beside the USB device, and the tree now has two
 keyboards whose reports are both in the log.  `drivers/virtio/input` at layer 7
@@ -1203,6 +1222,8 @@ the one machine where a duration cannot be expressed at all.  Measured after:
 the same eight-core load.  Three host tests pin the arithmetic, and two of them
 were confirmed to fail when the sum was replaced by the budget alone and when
 `>=` became `>`.
+
+### The network, by protocol
 
 **The network's first call is served.**  `NetworkStatus` (37) answers from the
 interface the boot's exercise installed, the card up, the hardware address

@@ -81,14 +81,17 @@ is and what a filesystem answers.  The namespace is `fs/src/mount.rs` and
 normalization.  What is not here is the *handle table*, which belongs to the
 process layer because a handle belongs to a process.
 
-ISO 9660 is the pattern for how the rest arrive: it is a **reader**, with field
-offsets named and tested rather than a packed struct cast from a sector.  A
-writer is a requirement of a kernel that wants a writable disc, not of the
-format.
+ISO 9660 was the pattern the rest followed: it is a **reader**, with field
+offsets named and tested rather than a packed struct cast from a sector, and
+every format that arrived after it kept that shape.
 
-The order the rest come in is by what they prove rather than by size: the FAT
-family next (one structure, three formats), then the read-only formats, then
-NTFS and ext4, which are where a mistake costs data.
+All ten are here now, and the four that were readers became writers in the
+scopes their formats allow, which is RFC 0009 through RFC 0012's decision
+rather than a port finishing: `erofs` writes a flat volume, `squashfs` one
+block in place, `xfs` the extents a file already has, and `btrfs` an
+uncompressed extent through a call named for the checksum it leaves stale.
+What none of them does is a length change, because each format stores a
+length somewhere that every later byte's position is computed from.
 
 ## What the second CPU is allowed to do
 
