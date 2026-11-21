@@ -23,7 +23,7 @@ extracted yet.
 
 ```
     10   xtask, bootloader, init, shell,
-         service_manager                                not shipped, or linked alone
+         service_manager                                not linked into the kernel
      9   kernel                                        the core
   5-8   syscall, pci, e1000, sound, virt, fs, net,
          security, allocator, virtio_core, virtio_block,

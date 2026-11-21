@@ -25,8 +25,9 @@ by a contributor, and all five kernel ones were confirmed against the code.  Eac
 needed a change of its own and a test that fails without it, and the reason they
 survived every green gate is itself worth stating: the boot's programs are this
 tree's, and nothing in it ever handed the kernel a pointer, an ELF or a fault it
-did not mean.  `docs/roadmap.md`'s Level 7.5 states each one with its code site,
-its severity, and what closed it.
+did not mean.  Each one is stated below with its code site, its severity, and
+what closed it; `docs/roadmap.md`'s Level 7.5 keeps the list and the rule the
+level left behind.
 
 All five are fixed, the retired-space bound that followed them is fixed, and so
 are the three engineering findings.  One item is open and it is the class rather
@@ -62,8 +63,12 @@ kind will also survive a green gate.  It is listed under Open with the reason.
   that mapped into the kernel's own root with both bits, is deleted.  The
   evidence is `protofire: the parent has 0 writable-executable page(s)`, counted
   out of the page tables on every fork and required by the gate; the same line
-  read `1` with the old stack mapping put back.  See `docs/roadmap.md`'s Level
-  7.5 for why the first version of that line counted the wrong side.
+  read `1` with the old stack mapping put back.  The first version of the line
+  counted the **child's** pages after the fork, which reads zero by
+  construction because the fork has just demoted them all read-only, and a
+  probe that put the execute bit back still read zero, which is what a probe
+  reading zero information looks like.  The parent's count before the fork is
+  the one that means something.
 
 - **A fault handler is never withdrawn.**  `hand_the_fault_to_the_program` now
   takes the handler instead of reading it, so the second fault falls through to
@@ -106,8 +111,13 @@ kind will also survive a green gate.  It is listed under Open with the reason.
 - **The gates' `--offline` could not work on a fresh clone.**  Fixed: `vendor/`
   carries the 25 registry crates and `.cargo/config.toml` points `crates.io` at
   it, verified by cloning the tree, pointing `CARGO_HOME` at an empty directory
-  and building offline.  `vendor/README.md` says how to regenerate it, and
-  `docs/roadmap.md`'s Level 7.5 records why `.gitignore` had to learn about it.
+  and building offline.  `vendor/README.md` says how to regenerate it.  The `.gitignore` found this
+  one, and that is worth recording: `.*` hides every dotfile, `cargo vendor`
+  writes `.cargo-checksum.json` beside every crate, and the vendor directory
+  was untracked, so `git add -A` would have committed 953 files that did not
+  include any checksum, and `cargo` would then have refused the sources it
+  could not verify.  `check-ignored-files.sh` names exactly this case in its
+  own header.
 - **Two documents had drifted.**  Both were corrected, and the finding's real
   content stands: `check-docs.sh` resolves paths and not prose, so a green docs
   gate is not evidence that a number in a document is true.  The censuses in
@@ -691,17 +701,17 @@ protofire: listed, mounted and unmounted
 started from, and the kernel keeps it on the task rather than reading it back
 out of the `exec` block: that block's pointer is reached through the
 **program's** stack pointer, which a syscall does not have in hand, and the
-first version measured the failure as a pointer of zero.  `ArgCount` and
-`EnvCount` answer zero, which is the truth: this kernel hands a program a
-path and nothing else.  `CurrentDir` and `SetCurrentDir` read and write the
-task's directory, and `AT_FDCWD` now resolves against it: it answered the
-root before, which made `SetCurrentDir` a call that answered success while
-nothing moved.  `Yield` gives the CPU up through the scheduler's own switch.
-`AppId`, `AppVersion`, `ManifestPath`, `ArgValue`, `EnvValue`,
+first version measured the failure as a pointer of zero.  `ArgCount` answers
+one when the spawner passed a string and zero otherwise, and `EnvCount`
+answers the records the kernel wrote into the exec block; `ArgValue` and
+`EnvValue` copy those bytes out.  `CurrentDir` and `SetCurrentDir` read and
+write the task's directory, and `AT_FDCWD` now resolves against it: it
+answered the root before, which made `SetCurrentDir` a call that answered
+success while nothing moved.  `Yield` gives the CPU up through the
+scheduler's own switch.  `AppId`, `AppVersion`, `ManifestPath`,
 `CompactMemory`, `Mlock`, `Munlock`, `Madvise` and `RestartSyscall` are
 refused by name, each because this build has no meaning for it: a package
-identity it does not have, records the zero counts say do not exist, a
-compactor, a pager, or a saved call to resume.  The boot answers its path,
+identity it does not have, a compactor, a pager, or a saved call to resume.  The boot answers its path,
 moves to `/tmp`, creates a relative path and finds it at the absolute path
 that proves where it landed, then moves back.  Required on all four
 machines:
@@ -2932,7 +2942,7 @@ than the list.
 |---|---|---|
 | the memory layer | **done**, `Mmap`, `Munmap`, `Brk`, `ReclaimPages` served | the `program memory call` lines below |
 | a process a program can start | **done**, `SpawnProcess` plus the six signal calls | `process 1 spawned /bin/shell as pid 5` |
-| a way to reach the table from ring 3 | **done**, 196 numbers have a branch, 167 serve, the registry holding 100 of them | `syscall table installed, 100 number(s) served` |
+| a way to reach the table from ring 3 | **done**, 196 numbers have a branch, 168 serve, the registry holding 100 of them | `syscall table installed, 100 number(s) served` |
 | **a handle that can be given away** | **not started** | `Descriptor` has eighteen variants, and not one of them is something a program may hand to another process |
 
 The last one is the one that matters now, and the fourth line of the old list
@@ -3162,8 +3172,8 @@ side's build rather than drifting until a host test notices.
 
 Verified by the lines above on every machine, by the gate's required lines
 for the spawn, the two waits and the suspend, and by `protofire: syscall
-table installed, 100 number(s) served` with **167 of the 196** reachable from
-ring 3 and 29 refused by name.
+table installed, 100 number(s) served` with **168 of the 196** reachable from
+ring 3 and 28 refused by name.
 
 **A shell that runs commands, and the console read behind it.**  `/bin/shell`
 buffers the bytes the keyboard sends, submits a line on `ret`, and serves six
@@ -3237,7 +3247,7 @@ The exec block grew to 512 bytes for it: a worst-case legal spawn needs 300
 bytes from the block's header, and the 256 the first version reserved a
 worst-case spawn would have written past the block's top and into the
 hand-over push the size exists to protect.  `EnvValue` serving moves the
-census: **167 of the 196** numbers serve and 29 are refused by name.
+census: **168 of the 196** numbers serve and 28 are refused by name.
 
 **A supervisor holds what `init` declares.**  `/bin/service_manager` is the
 image's third program, started last on purpose -- everything the gate types
@@ -3381,7 +3391,7 @@ Two defects the first ring-3 boot of this found:
 
 Verified by the six lines above on every machine, by the gate's required lines
 for all four calls, and by `protofire: syscall table installed, 81 number(s)
-served` with **167 of the 196** served and 29 refused by name.
+served` with **168 of the 196** served and 28 refused by name.
 
 **The second CPU.**  A task is not pinned, so one that is preempted or woken
 is placed again, and the boot counts and names the placement.  Placement

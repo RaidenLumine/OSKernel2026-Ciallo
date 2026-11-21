@@ -60,10 +60,12 @@ says so and says what it would take.
   twice and exchanges signals with each, and reads the clock, the generator and
   both information records.  Its exit status is the greeting's first byte, the
   boot's `exit statuses 1 -> 116`, which is a value no call it makes earlier
-  can produce.  `shell` is the second program: it reads the greeting, arms a
-  handler for `SIGUSR1`, announces itself to its parent and exits with the
-  file's length.  `service_manager` is a shape with a body still to be built
-  against it.
+  can produce.  `shell` is the second program: a command loop over the
+  console, with quoting, both redirections, a pipe, history, an environment
+  and a prompt, its syntax and history in modules of their own so a host can
+  test them.  `service_manager` is the supervisor: it starts the service
+  `init` declares, answers its announcement, waits for the exit, restarts it
+  once under a bounded policy, and gives up on the record.
 
 ## Filesystems
 

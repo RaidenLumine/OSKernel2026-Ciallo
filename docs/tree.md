@@ -160,11 +160,12 @@ than only during a boot.
 
 Three programs compiled by the same workspace and shipped inside the
 image, reaching the kernel through `user_abi` and nothing else.  `init` is
-the first: exec'd from the kernel's own filesystem, it spawns the shell
-and supervises it.  `shell` is the first program something other than the
-boot can start.  `service_manager` is a shell headed for service
-supervision, the mechanism it waited on has landed, and what is missing
-is the policy.
+the first: exec'd from the kernel's own filesystem, it runs the tree's whole
+ring-3 exercise and ends by declaring a service.  `shell` is the command
+loop, the first program something other than the boot can start and the one
+a reader types at.  `service_manager` is the supervisor: it starts the
+service the declaration names, answers its announcement, restarts it under a
+bounded policy, and gives up on the record.
 
 ### The tree's own operations, docs, scripts, tools, certs, LICENSES
 
