@@ -32,9 +32,10 @@ build, and the three rows Level 8 still shows are each a decision not to**:
 `Ptrace` needs a debugger interface, `Seccomp` a filter, and io_uring a second
 way to do what every call above already does; power, audit and the policy's
 row refuses a hardware interface and a package format this tree does not have.
-Btrfs's checksum tree is the one piece of work the levels name as outstanding,
-and RFC 0012 is where it is named.  Everything else on this page is history
-that says why the state above is the state.
+Every piece of work the levels named as outstanding is built: Btrfs's checksum
+tree landed through RFC 0012, RFC 0013, RFC 0014 and RFC 0015, and mounting it
+at boot is the step after them rather than a gap in these levels.  Everything
+else on this page is history that says why the state above is the state.
 
 ## The measurement, and when it was taken
 
@@ -191,34 +192,24 @@ before assuming the tree is complete.
 
 ### Work owed
 
-Three items, and each names where it is written down rather than restating it.
+Two items, and each names where it is written down rather than restating it.
 
-- **Btrfs's checksum tree.**  Btrfs checksums every data block in a
-  `KEY_EXTENT_CSUM` item in a tree the driver never parses, so
-  `BtrfsVNode::write_unverified` leaves the checksum stale.  Building the tree
-  is a copy-on-write update: locate the tree by its root, find the leaf that
-  holds the address's checksums, rewrite the leaf with a new generation, fix
-  every parent to the root, and update the superblock's tree roots.  RFC 0012
-  names it as the project that would make `write` servable.  It is a COW
-  update, so it is a document and then a change, not a patch.
-  **Two documents now stand in front of it, and each was measured.**  RFC 0013
-  shows the checksum leaf cannot be rewritten without a bytenr no tree names,
-  and RFC 0014 is the allocator that names one: the volume carries a free
-  space tree, so the allocator reads one rather than rebuilding it, and a
-  change there is three tree updates rather than one.  Before either, the
-  reader could not open a real volume at all -- it parsed the superblock and
-  node headers one field short and its fixtures wrote the same short layout --
-  which `scripts/check-btrfs-image.sh` now judges against a volume
-  `mkfs.btrfs` made.
+- **Btrfs's checksum tree.**  *Done.*  Btrfs checksums every data block in a
+  `KEY_EXTENT_CSUM` item, and the driver once left that tree unparsed, so
+  `write_unverified` wrote bytes whose checksum the volume still had wrong.
+  The copy-on-write update is built: RFC 0013's checksum update, RFC 0014's
+  allocator (the volume carries a free space tree, so the allocator reads one
+  rather than rebuilding it, and a change is three tree updates rather than
+  one), and the four-leaf transaction that joins them.  RFC 0015 made `write`
+  serve it, so the VFS's `write` keeps a Btrfs file's checksums current and
+  `btrfs check --check-data-csum` accepts the volume it leaves.  What is
+  **not** done is mounting Btrfs at boot, so this is a library's write and no
+  program reaches it yet.
 - **Threads.**  One task is one process.  Nothing needs a second thread today,
   which is why the row is a capability and not a syscall: a thread is a shape
   the scheduler, the address space and the signal record would each have to
   learn, and a program that wanted one would be the first to say what it needs
   from the others.
-- **A syscall that reaches `write_unverified`.**  The call exists and no
-  number reaches it; the VFS's `write` refuses on Btrfs.  A program that should
-  reach it needs an ABI call whose name carries the cost, and that is an ABI
-  decision for 1.0 rather than a filesystem's.
 
 ### Decisions not to
 
@@ -395,14 +386,16 @@ own structure forces:
 - `xfs`: the extents a file already has, with no allocation, no extent
   update and no journal commit
   ([RFC 0011](rfcs/0011-let-xfs-write-into-the-extents-a-file-already-has.md)).
-- `btrfs`: an uncompressed extent, through a call named for the data
-  checksum it leaves stale
-  ([RFC 0012](rfcs/0012-let-btrfs-write-into-an-uncompressed-extent.md)).
+- `btrfs`: an uncompressed extent, with its data checksums kept current
+  ([RFC 0012](rfcs/0012-let-btrfs-write-into-an-uncompressed-extent.md),
+  [RFC 0015](rfcs/0015-let-a-btrfs-write-answer-through-write.md)).
 
 The other six answer creates, removals and renames as the old tree's did.
-**Btrfs's checksum tree is the one piece of work this level names as
-outstanding**: a COW tree update is the project RFC 0012 declines to call a
-paragraph, and building it makes `write` servable.
+**Btrfs's checksum tree is built**, which is the COW tree update RFC 0012
+declined to call a paragraph: RFC 0013's checksum update, RFC 0014's allocator
+and the four-leaf transaction that joins them.  What it does not yet have is a
+boot that mounts Btrfs, so `write` serves a program's call and only a
+library's, because no mount hands it one.
 
 ### Level 7, the drivers, and Level 7.5, the defects
 

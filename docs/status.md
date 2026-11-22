@@ -3638,18 +3638,18 @@ a whole flat volume per
 [RFC 0010](rfcs/0010-let-squashfs-write-in-place-on-one-block-files.md);
 `xfs` writes into existing extents per
 [RFC 0011](rfcs/0011-let-xfs-write-into-the-extents-a-file-already-has.md);
-`btrfs` writes one uncompressed extent through a call named for its cost per
-[RFC 0012](rfcs/0012-let-btrfs-write-into-an-uncompressed-extent.md); `fuse`
-sends each mutation to the program on the other side.
+`btrfs` writes one uncompressed extent and keeps its data checksums current
+per [RFC 0012](rfcs/0012-let-btrfs-write-into-an-uncompressed-extent.md) and
+[RFC 0015](rfcs/0015-let-a-btrfs-write-answer-through-write.md); `fuse` sends
+each mutation to the program on the other side.
 
-The four are not equal and the documents say so.  `btrfs` is the narrowest for
+The four are not equal and the documents say so.  `btrfs` was the narrowest for
 a reason no other format has: it checksums every data block in a
-`KEY_EXTENT_CSUM` item in a tree this driver never parses -- it verifies
-B-tree **nodes** and never verifies file data -- so a write through
-`write_unverified` reads back here and fails a scrub there.  `write` itself
-still answers `PermissionDenied` on a Btrfs volume, which is the other half of
-the same decision: the served call and the refusal are one choice, and the
-checksum tree is named as the remaining project.
+`KEY_EXTENT_CSUM` item in a tree this driver used not to parse -- it verified
+B-tree **nodes** and never file data -- so a write through `write_unverified`
+read back here and failed a scrub there.  That tree is built now, and `write`
+serves the write; `write_unverified` remains as the narrow call that leaves the
+checksum stale, named for that cost.
 
 **Btrfs is the one format whose reader had never met a volume the format
 made, and it could not open one.**  Every other test in this tree mounts a
@@ -3835,14 +3835,29 @@ the fault.  A single write to the second sector of an extent passes
 `btrfs check --check-data-csum`, and always did.  The value that looked wrong
 on every run was read through the stale view, not computed wrongly.
 
-What is still not served is `write` itself: it answers `PermissionDenied` on a
-Btrfs volume, and `write_file_verified` is reachable from the host suite and
-from nothing else.  RFC 0012's debt is a library's now, not a format's.
+**`write` serves a write now.**  RFC 0012 refused it for one reason -- the
+checksum tree was not built -- and that reason is gone, so
+[RFC 0015](rfcs/0015-let-a-btrfs-write-answer-through-write.md) retired the
+refusal.  `BtrfsVNode::write` delegates to the volume's verified path and
+answers the byte count; the refusals it keeps are the format's, not a blanket
+one: a compressed extent, an inline extent, a write past the file's bytes
+(`PermissionDenied`, because growth is an allocation this driver does not do),
+and a write whose bounds are not whole sectors (`InvalidArgument`, because the
+caller can fix that and a checksum covers a whole sector).
 
-That refusal is RFC 0012's decision and its premise is gone, which is why
-[RFC 0015](rfcs/0015-let-a-btrfs-write-answer-through-write.md) is a Draft
-rather than a commit: serving `write` means a node holding its volume, and a
-change to a recorded decision is proposed before it is made.
+Two things had to move for it.  `BtrfsVolume::open` answers an `Arc`, and the
+volume holds a `Weak` handle to itself installed by `Arc::new_cyclic`, so a
+node can hold the volume it came from without a second copy of the
+generation that the first commit would make stale.  `write_unverified` keeps
+its name and its cost as the narrow call it always was; `write` is the wider
+one now, and it is one body with `write_file_verified` behind two names.
+
+Proven by `a_write_through_the_vnode_trait_passes_btrfs_check`, which writes
+two sectors through the trait and hands the volume to
+`btrfs check --check-data-csum`.  The mutation this decision exists to prevent
+was run: `write` calling `write_unverified` fails that test's first assertion,
+and the volume it leaves is rejected on its own with
+`mirror 1 bytenr 13631488 csum 0x82926142 expected csum 0x9e5059c1`.
 
 `xfs` writes into the extents a file already has, and nothing else.  Its own
 module header names what a **full** write path needs -- "allocation,

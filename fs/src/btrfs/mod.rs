@@ -26,13 +26,13 @@
 //!
 //! ## Why the write has its own name
 //!
-//! Btrfs checksums every data block in a `KEY_EXTENT_CSUM` item in a tree
-//! this driver never parses -- it verifies B-tree **nodes** and never
-//! verifies file data.  So a write here reads back here and fails a scrub
-//! there, and the call says so: `write` answers `PermissionDenied` and
-//! `BtrfsVNode::write_unverified` serves it.  RFC 0012 is the decision, and
-//! the checksum tree is the project it names as the one that would make
-//! `write` servable.
+//! Btrfs checksums every data block in a `KEY_EXTENT_CSUM` item, and for a
+//! while this driver parsed no such tree: it verified B-tree **nodes** and
+//! never file data, so a write here read back here and failed a scrub there.
+//! That is why RFC 0012 gave the write its own name, `write_unverified`, and
+//! kept `write` refused.  The tree is built now, and RFC 0015 made `write`
+//! serve the write and keep the checksums current; `write_unverified` stays
+//! as the narrower call it always was, still named for the cost it carries.
 
 pub(crate) mod fs;
 #[cfg(test)]

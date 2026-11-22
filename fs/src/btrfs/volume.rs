@@ -27,12 +27,15 @@
 //!   advanced by the commit, so a second write plans against the trees the
 //!   first one committed.
 //!
+//! - `write` serves that write through the VFS, and a node holds its volume so
+//!   it can: `open` answers an `Arc`, the volume keeps a weak handle to itself,
+//!   and every commit advances the fields the next one plans against.
+//!
 //! ## Limitations
 //!
-//! - `write` answers [`Error::PermissionDenied`]; `write_unverified` serves an
-//!   uncompressed extent and leaves its data checksum stale.  The path that
-//!   writes both is `write_file_verified`, and nothing on the VFS path reaches
-//!   it yet -- RFC 0015 is the proposal that would.
+//! - `write` serves one shape: an existing uncompressed extent, in whole
+//!   sectors, inside the file's own bytes.  `write_unverified` remains as the
+//!   narrow call that leaves the data checksum stale.
 //! - Compressed inline extents are `Unsupported`: the leaf's bytes would need
 //!   the decompressor, and nothing this tree reads has that shape.
 //! - Block groups whose free space is kept as bitmaps are `Unsupported`, and so
@@ -45,6 +48,7 @@
 
 use alloc::string::String;
 use alloc::sync::Arc;
+use alloc::sync::Weak;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -119,6 +123,16 @@ pub struct BtrfsVolume {
     /// Discovered subvolumes: (tree_objectid, RootItem).
     subvolumes: Vec<(u64, RootItem)>,
     profiler: Arc<FsProfiler>,
+    /// A handle to this volume, so a node can hold the volume it came from.
+    ///
+    /// `VNode`'s methods take `&self`, so a node cannot be handed an `Arc` to
+    /// the volume at `lookup` time unless the volume already has one to give.
+    /// [`open`](Self::open) installs this with `Arc::new_cyclic`, which makes
+    /// it a weak reference: the volume does not keep itself alive, and a node
+    /// that outlives every other handle finds `upgrade()` empty rather than a
+    /// volume that would run forever.  Nothing in this driver's nodes needs
+    /// the volume after that, because a node is only reachable through one.
+    self_ref: sync::Mutex<Weak<BtrfsVolume>>,
 }
 
 impl BtrfsVolume {
@@ -128,7 +142,17 @@ impl BtrfsVolume {
     /// Each device's `devid` comes from that device's own superblock, and a
     /// chunk's stripe names its device by that number rather than by its
     /// position in this list.
-    pub fn open(devices: Vec<Arc<dyn BlockDevice>>) -> Result<Self> {
+    ///
+    /// The answer is an `Arc` because a volume has to outlive the nodes it
+    /// hands out: `VNode`'s methods take `&self`, so a node that wanted the
+    /// volume at `write` time could not be given one after the fact.  The
+    /// volume therefore carries a weak handle to itself -- installed by
+    /// `Arc::new_cyclic`, so building it is one allocation and the cycle is
+    /// broken by construction -- and [`lookup`](VfsFileSystem::lookup) sharpens
+    /// it into a strong one for each node.  A volume's last strong handle going
+    /// away takes the volume with it; a node left behind finds an empty
+    /// `upgrade` rather than keeping a filesystem alive that nothing can reach.
+    pub fn open(devices: Vec<Arc<dyn BlockDevice>>) -> Result<Arc<Self>> {
         if devices.is_empty() {
             return Err(Error::InvalidArgument);
         }
@@ -159,7 +183,7 @@ impl BtrfsVolume {
             root_tree_root: sb.root_tree_root,
             root_level: sb.root_level,
         };
-        Ok(Self {
+        Ok(Arc::new_cyclic(|weak| Self {
             devices,
             sb,
             moving: sync::Mutex::new(moving),
@@ -168,7 +192,24 @@ impl BtrfsVolume {
             chunk_map,
             subvolumes,
             profiler: Arc::new(FsProfiler::default()),
-        })
+            self_ref: sync::Mutex::new(weak.clone()),
+        }))
+    }
+
+    /// A strong handle to this volume, for a node it is about to hand out.
+    ///
+    /// The volume installs its own weak handle in [`open`](Self::open), so this
+    /// succeeds for any volume that is still reachable -- which, at `lookup`
+    /// time, is the volume doing the lookup.  A node built from an `Arc` the
+    /// volume no longer has is impossible: the caller would have to hold that
+    /// `Arc` to call `lookup` on it.
+    fn self_handle(&self) -> Result<Arc<BtrfsVolume>> {
+        let handle = self
+            .self_ref
+            .lock()
+            .upgrade()
+            .ok_or(Error::InvalidArgument)?;
+        Ok(handle)
     }
 
     /// A reader for this volume's trees.
@@ -282,8 +323,7 @@ impl VfsFileSystem for BtrfsVolume {
             kind,
             size: inode.size as usize,
             extents,
-            devices: self.devices.clone(),
-            chunk_map: self.chunk_map.clone(),
+            volume: self.self_handle()?,
             profiler: self.profiler.clone(),
         }))
     }
@@ -393,16 +433,19 @@ impl VfsFileSystem for BtrfsVolume {
 
 /// A node on a Btrfs volume.
 ///
-/// Public because [`BtrfsVolume::lookup_node`] answers it: RFC 0012's write
-/// has no trait behind it, so a caller that wants it names the concrete type
-/// and the call's own name is where the cost is stated.
+/// Public because [`BtrfsVolume::lookup_node`] answers it: RFC 0012's
+/// `write_unverified` has no trait behind it, so a caller that wants it names
+/// the concrete type.  A node holds its volume so that [`VNode::write`] can
+/// reach the transaction -- the fields a write needs are the volume's, and a
+/// copy in each node would be a copy that the first commit made stale.
 pub struct BtrfsVNode {
     name: String,
     kind: NodeKind,
     size: usize,
     extents: Vec<ExtentData>,
-    devices: Vec<Arc<dyn BlockDevice>>,
-    chunk_map: ChunkMap,
+    /// The volume this node belongs to, and through it the devices, the chunk
+    /// map and the trees a write moves.
+    volume: Arc<BtrfsVolume>,
     profiler: Arc<FsProfiler>,
 }
 
@@ -699,6 +742,28 @@ impl BtrfsVolume {
         offset: u64,
         bytes: &[u8],
     ) -> Result<Vec<fs::LeafItem>> {
+        let node = self.lookup_node(path)?;
+        if node.kind() != NodeKind::File {
+            return Err(Error::InvalidArgument);
+        }
+        self.write_extent_and_plan_checksums(&node.extents, node.size() as u64, offset, bytes)
+    }
+
+    /// The same write, given a node's own extents and size.
+    ///
+    /// [`write_file_and_plan_checksums`](Self::write_file_and_plan_checksums)
+    /// takes a path because its caller has one; a node that is already open has
+    /// the extents and the size in hand, and re-resolving the path would be a
+    /// second lookup of the same inode for a write that is about to move the
+    /// trees under it.  One body decides what a write may touch, and both names
+    /// reach it.
+    fn write_extent_and_plan_checksums(
+        &self,
+        extents: &[ExtentData],
+        size: u64,
+        offset: u64,
+        bytes: &[u8],
+    ) -> Result<Vec<fs::LeafItem>> {
         let sector = self.sb.sector_size as u64;
         if sector == 0 || bytes.is_empty() {
             return Err(Error::InvalidArgument);
@@ -710,11 +775,6 @@ impl BtrfsVolume {
             return Err(Error::InvalidArgument);
         }
 
-        let node = self.lookup_node(path)?;
-        if node.kind() != NodeKind::File {
-            return Err(Error::InvalidArgument);
-        }
-        let extents = node.extents();
         let ext = extents
             .iter()
             .find(|e| {
@@ -725,16 +785,23 @@ impl BtrfsVolume {
             })
             .ok_or(Error::PermissionDenied)?;
 
-        fs::write_extent(
-            &self.devices,
-            &self.chunk_map,
-            extents,
-            node.size() as u64,
-            offset,
-            bytes,
-        )?;
+        fs::write_extent(&self.devices, &self.chunk_map, extents, size, offset, bytes)?;
 
         self.plan_write_checksums(ext.disk_bytenr, offset - ext.offset, bytes)
+    }
+
+    /// A write a node asked for, from its bytes to a committed volume.
+    ///
+    /// The whole path [`VNode::write`](crate::vnode::VNode::write) takes: the
+    /// data to the device, the checksums for those sectors, the four-leaf
+    /// transaction, and the superblock last.  A node calls this with its own
+    /// extents because they are the ones it was opened with, and the write
+    /// keeps them: only the metadata moves.
+    fn write_node_verified(&self, node: &BtrfsVNode, offset: u64, bytes: &[u8]) -> Result<()> {
+        let checksum_items =
+            self.write_extent_and_plan_checksums(&node.extents, node.size() as u64, offset, bytes)?;
+        let plan = self.plan_write_transaction(checksum_items)?;
+        self.commit_claim(&plan)
     }
 
     /// Plan a served write's transaction: four leaves move.
@@ -843,10 +910,14 @@ impl BtrfsVolume {
     /// The four are what a served write costs.  A plain claim moves three; the
     /// fourth is the checksum leaf, and without it the data on the device
     /// would disagree with the tree that says whether it is intact.
+    ///
+    /// A node on this volume answers
+    /// [`VNode::write`](crate::vnode::VNode::write) through the same body, so
+    /// there is one transaction and two names: this one for a caller that has a
+    /// path, and the trait's for a program.
     pub fn write_file_verified(&self, path: &str, offset: u64, bytes: &[u8]) -> Result<()> {
-        let checksum_items = self.write_file_and_plan_checksums(path, offset, bytes)?;
-        let plan = self.plan_write_transaction(checksum_items)?;
-        self.commit_claim(&plan)
+        let node = self.lookup_node(path)?;
+        self.write_node_verified(&node, offset, bytes)
     }
 
     /// The checksum items after a write, for the plan to carry.
@@ -991,8 +1062,7 @@ impl BtrfsVolume {
             kind,
             size: inode.size as usize,
             extents,
-            devices: self.devices.clone(),
-            chunk_map: self.chunk_map.clone(),
+            volume: self.self_handle()?,
             profiler: self.profiler.clone(),
         }))
     }
@@ -1007,17 +1077,18 @@ impl BtrfsVNode {
     /// Write into an uncompressed, extent-mapped run, leaving the data
     /// checksum stale.
     ///
-    /// RFC 0012's call, named for its cost.  The VFS's `write` does not reach
-    /// it: `write` refuses on this driver, and a caller that wants the write
-    /// says `write_unverified` and accepts that Btrfs's own tools would
-    /// report a checksum error on the volume afterwards.
+    /// RFC 0012's call, named for its cost.  [`VNode::write`] no longer
+    /// refuses on this driver -- it serves the write and keeps the checksums
+    /// current -- so this is now the *narrower* call: one a caller reaches
+    /// deliberately to write the bytes without the transaction, and which
+    /// leaves Btrfs's own tools reporting a checksum error afterwards.
     pub fn write_unverified(&self, offset: u64, buffer: &[u8]) -> Result<usize> {
         if self.kind != NodeKind::File {
             return Err(Error::InvalidArgument);
         }
         fs::write_extent(
-            &self.devices,
-            &self.chunk_map,
+            &self.volume.devices,
+            &self.volume.chunk_map,
             &self.extents,
             self.size as u64,
             offset,
@@ -1059,8 +1130,8 @@ impl VNode for BtrfsVNode {
             return Err(Error::InvalidArgument);
         }
         fs::read_file(
-            &self.devices,
-            &self.chunk_map,
+            &self.volume.devices,
+            &self.volume.chunk_map,
             &self.extents,
             self.size as u64,
             offset,
@@ -1068,16 +1139,26 @@ impl VNode for BtrfsVNode {
         )
     }
 
-    /// The write RFC 0012 refuses to serve through `write`, and serves here
-    /// with the cost in the name.
+    /// Serve a write through the VFS.
     ///
-    /// Btrfs checksums every data block in a tree this driver never parses,
-    /// so bytes written this way leave the checksum stale: the volume reads
-    /// back through this driver and fails a scrub.  `write` keeps answering
-    /// `PermissionDenied` for exactly that reason, and a caller that reaches
-    /// this one has said it accepts the difference by naming it.
-    fn write(&self, _o: u64, _b: &[u8]) -> Result<usize> {
-        Err(Error::PermissionDenied)
+    /// RFC 0015's whole point: this used to answer `PermissionDenied`, and the
+    /// reason was that the checksum tree was not built.  It is built, so the
+    /// write delegates to the volume's verified path -- data to the device,
+    /// the checksums for exactly its sectors, four leaves in one generation,
+    /// the superblock last -- and answers the byte count.
+    ///
+    /// The refusals are the volume's, inherited rather than restated: a
+    /// compressed extent, an inline extent, a write past the end, and a write
+    /// whose bounds are not whole sectors.  One place decides; this is a name
+    /// for it.
+    fn write(&self, offset: u64, buffer: &[u8]) -> Result<usize> {
+        if self.kind != NodeKind::File {
+            return Err(Error::InvalidArgument);
+        }
+        self.profiler.inc_writes();
+        self.profiler.inc_write_bytes(buffer.len() as u64);
+        self.volume.write_node_verified(self, offset, buffer)?;
+        Ok(buffer.len())
     }
     fn set_len(&self, _l: u64) -> Result<()> {
         Err(Error::PermissionDenied)
@@ -1087,8 +1168,8 @@ impl VNode for BtrfsVNode {
         if self.extents.len() == 1 && self.extents[0].extent_type == 0 {
             let mut buf = vec![0u8; self.size];
             fs::read_file(
-                &self.devices,
-                &self.chunk_map,
+                &self.volume.devices,
+                &self.volume.chunk_map,
                 &self.extents,
                 self.size as u64,
                 0,

@@ -1,6 +1,6 @@
 # RFC 0015: Let a Btrfs write answer through `write`
 
-- **Status:** Draft
+- **Status:** Implemented
 - **Author(s):** Raiden Lumine <2557597107@qq.com>
 - **Date:** 2026-11-22
 - **Supersedes:** none
@@ -202,6 +202,41 @@ times already.
 **What is not proven**: a program writing through a mount.  No boot mounts
 Btrfs, so this is a library-level `write` and the mount path is the change
 after it.
+
+## Where this stands
+
+Implemented in `cdc4602f`'s successor, and the three predictions above were
+checked one at a time.
+
+- **The host test** is
+  `a_write_through_the_vnode_trait_passes_btrfs_check`.  It was the served
+  write's test before this moved, and now it calls `VNode::write` twice -- the
+  same two sectors, because the second write is what catches a stale view.
+  Two further host tests pin the refusals `write` inherits:
+  `write_inherits_the_volumes_refusals` and
+  `btrfs_multi_device_write_inherits_the_refusals`.
+- **The foreign judge** is the same section of `scripts/check-btrfs-image.sh`,
+  and it reads `btrfs check accepted the volume the served write left, data
+  checksums included`.
+- **The mutation** was run twice, and both failed as predicted.  `write`
+  calling `write_unverified` makes the host test fail at its first assertion,
+  and a volume written that way is rejected by
+  `btrfs check --check-data-csum` on its own:
+  `mirror 1 bytenr 13631488 csum 0x82926142 expected csum 0x9e5059c1`.
+
+Two things the implementation changed from what this document predicted:
+
+- **`open` answers `Arc<BtrfsVolume>`.**  The document said "`Arc` in
+  everything but name", and the smaller change was to make `open` return the
+  `Arc` and let the volume hold a `Weak` to itself, installed by
+  `Arc::new_cyclic`.  No inner type was needed, and no method signature
+  changed.
+- **A whole-sector write past the file's bytes is still `PermissionDenied`.**
+  The document listed "a write that would change the length" among the
+  refusals without naming its code.  It is the version `write_extent` already
+  answered, so `write` inherits it: growth is `PermissionDenied` because the
+  format cannot be talked into it, while a ragged length is
+  `InvalidArgument` because the caller can fix that.
 
 ## Unresolved questions
 

@@ -132,7 +132,7 @@ its status says which of the two happened.
 | [0012](0012-let-btrfs-write-into-an-uncompressed-extent.md) | Implemented | Let Btrfs write into a file's existing, uncompressed extent |
 | [0013](0013-let-btrfs-update-the-checksum-tree.md) | Proposed | Let Btrfs update the checksum tree a data write invalidates |
 | [0014](0014-let-btrfs-allocate-a-metadata-block.md) | Proposed | Let Btrfs allocate a metadata block, and give one back |
-| [0015](0015-let-a-btrfs-write-answer-through-write.md) | Draft | Let a Btrfs write answer through `write` |
+| [0015](0015-let-a-btrfs-write-answer-through-write.md) | Implemented | Let a Btrfs write answer through `write` |
 <!-- rfcs-table:end -->
 
 The table is generated from the documents between the two markers above.  Each

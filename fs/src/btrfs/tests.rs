@@ -286,7 +286,7 @@ fn build_compressed_volume_image() -> Vec<u8> {
     dev
 }
 
-fn open_compressed_volume() -> BtrfsVolume {
+fn open_compressed_volume() -> Arc<BtrfsVolume> {
     let image = build_compressed_volume_image();
     let device = MemoryBlockDevice::new("test-btrfs-compressed", image, false);
     BtrfsVolume::open(vec![device as Arc<dyn BlockDevice>]).expect("open compressed Btrfs volume")
@@ -658,7 +658,7 @@ fn build_btrfs_multi_device_images() -> (Vec<u8>, Vec<u8>) {
     (dev0, dev1)
 }
 
-fn open_multi_device_volume() -> BtrfsVolume {
+fn open_multi_device_volume() -> Arc<BtrfsVolume> {
     let (img0, img1) = build_btrfs_multi_device_images();
     let dev0: Arc<dyn BlockDevice> = MemoryBlockDevice::new("test-btrfs-mdev0", img0, false);
     let dev1: Arc<dyn BlockDevice> = MemoryBlockDevice::new("test-btrfs-mdev1", img1, false);
@@ -746,13 +746,27 @@ fn btrfs_multi_device_not_found() {
 }
 
 #[test]
-fn btrfs_multi_device_write_permission_denied() {
+fn btrfs_multi_device_write_inherits_the_refusals() {
     let vol = open_multi_device_volume();
     let vnode = vol.lookup("/dev0.txt").expect("lookup");
-    assert!(matches!(
-        vnode.write(0, b"test"),
-        Err(Error::PermissionDenied)
-    ));
+
+    // RFC 0015: `write` no longer refuses unconditionally.  What it refuses
+    // here is the shapes it cannot serve, and the fixture's file is 20 bytes
+    // in a 4096-byte-sector volume, so a whole-sector write at 0 runs past the
+    // extent's own bytes -- the growth this driver does not do.
+    let mut buf = vec![0u8; 4096];
+    buf[0] = b'Z';
+    assert!(
+        matches!(vnode.write(0, &buf), Err(Error::PermissionDenied)),
+        "a write past the extent's bytes is refused"
+    );
+
+    // And the alignment refusal is `InvalidArgument`, because the caller can
+    // fix it: a checksum covers a whole sector.
+    assert!(
+        matches!(vnode.write(0, b"test"), Err(Error::InvalidArgument)),
+        "a write that is not whole sectors is refused as a bad argument"
+    );
 }
 
 // RFC 0012's write path: an uncompressed extent, and the checksum it leaves
@@ -773,7 +787,7 @@ mod write_tests {
 
     /// The multi-device fixture, opened, with both devices kept so a test can
     /// read back what the writer left.
-    fn writable() -> (BtrfsVolume, Vec<Arc<MemoryBlockDevice>>) {
+    fn writable() -> (Arc<BtrfsVolume>, Vec<Arc<MemoryBlockDevice>>) {
         let (img0, img1) = build_btrfs_multi_device_images();
         let dev0: Arc<MemoryBlockDevice> = MemoryBlockDevice::new("bw0", img0, false);
         let dev1: Arc<MemoryBlockDevice> = MemoryBlockDevice::new("bw1", img1, false);
@@ -799,13 +813,30 @@ mod write_tests {
         bytes
     }
 
-    /// `write` still refuses on this driver, and that is half the decision:
-    /// the served call and the refusal are one choice, not two.
+    /// `write` serves the shapes this driver can serve and refuses the rest
+    /// by the format's own rule, not by a blanket refusal.
+    ///
+    /// RFC 0015's decision.  The fixture has no free space tree, so a write
+    /// that *would* be servable cannot commit here; what is asserted is the
+    /// refusals `write` now inherits, which are the ones a caller can act on.
+    /// The served half is
+    /// `a_write_through_the_vnode_trait_passes_btrfs_check` on a real volume.
     #[test]
-    fn write_still_refuses() {
+    fn write_inherits_the_volumes_refusals() {
         let (volume, _devices) = writable();
         let node = volume.lookup("/dev0.txt").expect("dev0.txt");
-        assert!(matches!(node.write(0, b"x"), Err(Error::PermissionDenied)));
+
+        assert!(
+            matches!(node.write(0, b"x"), Err(Error::InvalidArgument)),
+            "a ragged write is a bad argument, not a permission problem"
+        );
+
+        let mut whole = vec![0u8; 4096];
+        whole[0] = b'Z';
+        assert!(
+            matches!(node.write(0, &whole), Err(Error::PermissionDenied)),
+            "a whole-sector write past the file's bytes is a growth, which is refused"
+        );
     }
 
     /// `write_unverified` serves the write, and a remount reads it back.
@@ -2062,7 +2093,7 @@ fn a_verified_write_lands_and_its_checksum_matches() {
 /// two fail without the fix.
 #[test]
 #[ignore = "needs a volume mkfs.btrfs wrote; scripts/check-btrfs-image.sh drives it"]
-fn a_served_write_passes_btrfs_check() {
+fn a_write_through_the_vnode_trait_passes_btrfs_check() {
     let path = std::env::var("PROTOFIRE_BTRFS_IMAGE")
         .expect("the check runs this test with a volume to mount");
     let out =
@@ -2076,10 +2107,17 @@ fn a_served_write_passes_btrfs_check() {
     let first: Vec<u8> = (0..sector).map(|i| (i % 251) as u8).collect();
     let second: Vec<u8> = (0..sector).map(|i| (i % 241) as u8).collect();
 
+    // Through the trait, not through `write_file_verified`: the path a
+    // program takes is the path judged.  RFC 0015's whole point is that this
+    // call used to answer `PermissionDenied`.
+    let node = volume.lookup("/large.bin").expect("large.bin");
+
     let leaf_before = volume.checksum_tree().expect("the checksum tree").0;
-    volume
-        .write_file_verified("/large.bin", 0, &first)
-        .expect("the first served write");
+    assert_eq!(
+        node.write(0, &first).expect("the first served write"),
+        sector,
+        "write answers the bytes it wrote"
+    );
     let leaf_after_first = volume.checksum_tree().expect("the checksum tree").0;
     assert_ne!(
         leaf_after_first, leaf_before,
@@ -2089,9 +2127,12 @@ fn a_served_write_passes_btrfs_check() {
     // The second write is where a stale view shows: the volume has to plan
     // against the leaf its own first write just committed, not the one it
     // opened with.
-    volume
-        .write_file_verified("/large.bin", sector as u64, &second)
-        .expect("the second served write");
+    assert_eq!(
+        node.write(sector as u64, &second)
+            .expect("the second served write"),
+        sector,
+        "write answers the bytes it wrote"
+    );
     let leaf_after_second = volume.checksum_tree().expect("the checksum tree").0;
     assert_ne!(
         leaf_after_second, leaf_after_first,
