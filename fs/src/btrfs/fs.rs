@@ -18,6 +18,7 @@ use super::types::BLOCK_GROUP_METADATA;
 use super::types::BTRFS_MAGIC;
 use super::types::ChunkItemData;
 use super::types::DirEntry;
+use super::types::EXTENT_FLAG_TREE_BLOCK;
 use super::types::ExtentData;
 use super::types::ITEM_HEADER_SIZE;
 use super::types::InodeItem;
@@ -33,6 +34,7 @@ use super::types::KEY_FREE_SPACE_INFO;
 use super::types::KEY_INODE_ITEM;
 use super::types::KEY_METADATA_ITEM;
 use super::types::KEY_ROOT_ITEM;
+use super::types::KEY_TREE_BLOCK_REF;
 use super::types::Key;
 use super::types::NODE_HEADER_SIZE;
 use super::types::NodeHeader;
@@ -1074,6 +1076,204 @@ pub fn build_leaf(
         buf[header + 21..header + 25].copy_from_slice(&(item.data.len() as u32).to_le_bytes());
     }
     Ok(buf)
+}
+
+/// What claiming one metadata block does to the trees' items, computed
+/// without touching the device.
+///
+/// A claim is three edits, and the format makes them one transaction:
+///
+/// 1. the free range the block came from **shrinks** (or vanishes);
+/// 2. the extent tree gains a `METADATA_ITEM` for the block, with one
+///    `TREE_BLOCK_REF` naming the root that owns it;
+/// 3. the block group's `used` grows by the block's length, and so does the
+///    superblock's `bytes_used`.
+///
+/// The edits are returned as item lists rather than written, so the arithmetic
+/// can be checked on a host and the caller can refuse before any device write.
+pub struct Claim {
+    pub block: u64,
+    pub len: u64,
+    pub generation: u64,
+    /// The root that will own the block, for its `TREE_BLOCK_REF`.
+    pub owner_root: u64,
+}
+
+/// Apply a claim to the free space tree's items for one group.
+///
+/// The range the block came from loses its first `len` bytes, which is what
+/// first fit chose.  A range that is exactly `len` long disappears, because a
+/// zero-length free range is not a range.
+pub fn apply_claim_to_free_space(
+    items: &[LeafItem],
+    group: u64,
+    claim: &Claim,
+) -> Result<Vec<LeafItem>, Error> {
+    let block_end = claim.block + claim.len;
+    let mut out: Vec<LeafItem> = Vec::with_capacity(items.len() + 1);
+    let mut split = false;
+    for item in items {
+        let is_mine = item.key.objectid >= group
+            && item.key.ty == KEY_FREE_SPACE_EXTENT
+            && item.key.objectid <= claim.block
+            && block_end <= item.key.objectid + item.key.offset;
+        if !is_mine {
+            out.push(item.clone());
+            continue;
+        }
+        // The block is at the front of this range only if first fit put it
+        // there; anything else would leave a hole the format cannot express
+        // as one item, so it is a refusal and not a guess.
+        if item.key.objectid != claim.block {
+            return Err(Error::Unsupported);
+        }
+        let left = item.key.offset - claim.len;
+        if left > 0 {
+            out.push(LeafItem {
+                key: Key {
+                    objectid: claim.block + claim.len,
+                    ty: KEY_FREE_SPACE_EXTENT,
+                    offset: left,
+                },
+                data: Vec::new(),
+            });
+        }
+        split = true;
+    }
+    if !split {
+        return Err(Error::InvalidArgument);
+    }
+    out.sort_by(|a, b| a.key.cmp(&b.key));
+    Ok(out)
+}
+
+/// The `METADATA_ITEM` a claim adds, in the shape the format uses.
+///
+/// Measured: 24 bytes of `{refs, generation, flags}` then one inline ref,
+/// `{type = TREE_BLOCK_REF, offset = the owning root}`.  `flags` carries
+/// `EXTENT_FLAG_TREE_BLOCK` and nothing else for a plain tree block.
+pub fn metadata_item_for(claim: &Claim) -> LeafItem {
+    let mut data = Vec::with_capacity(33);
+    data.extend_from_slice(&1u64.to_le_bytes()); // refs
+    data.extend_from_slice(&claim.generation.to_le_bytes());
+    data.extend_from_slice(&EXTENT_FLAG_TREE_BLOCK.to_le_bytes());
+    data.push(KEY_TREE_BLOCK_REF);
+    data.extend_from_slice(&claim.owner_root.to_le_bytes());
+    LeafItem {
+        key: Key {
+            objectid: claim.block,
+            ty: KEY_METADATA_ITEM,
+            // A metadata item's key offset is the block's level, and every
+            // leaf this driver writes is level 0.
+            offset: 0,
+        },
+        data,
+    }
+}
+
+/// Add `claim` to the extent tree's items, keeping key order.
+pub fn apply_claim_to_extent_tree(
+    items: &[LeafItem],
+    claim: &Claim,
+) -> Result<Vec<LeafItem>, Error> {
+    if items.iter().any(|i| i.key.objectid == claim.block) {
+        // The block is already named, which means the free space tree and the
+        // extent tree disagree.  Writing anyway would give one block two
+        // owners.
+        return Err(Error::InvalidArgument);
+    }
+    let mut out: Vec<LeafItem> = items.to_vec();
+    out.push(metadata_item_for(claim));
+    out.sort_by(|a, b| a.key.cmp(&b.key));
+    Ok(out)
+}
+
+/// The block group's `used` after `claim`, in the item the format stores it in.
+pub fn apply_claim_to_block_group(
+    items: &[LeafItem],
+    group: u64,
+    claim: &Claim,
+) -> Result<Vec<LeafItem>, Error> {
+    let mut out: Vec<LeafItem> = Vec::with_capacity(items.len());
+    let mut found = false;
+    for item in items {
+        if item.key.objectid == group && item.key.ty == KEY_BLOCK_GROUP_ITEM {
+            if item.data.len() < 24 {
+                return Err(Error::InvalidArgument);
+            }
+            let used = get_u64(&item.data, 0).saturating_add(claim.len);
+            let mut data = item.data.clone();
+            data[0..8].copy_from_slice(&used.to_le_bytes());
+            out.push(LeafItem {
+                key: item.key.clone(),
+                data,
+            });
+            found = true;
+        } else {
+            out.push(item.clone());
+        }
+    }
+    if !found {
+        return Err(Error::InvalidArgument);
+    }
+    Ok(out)
+}
+
+/// A leaf's items, read back out of the bytes that hold them, and the header
+/// fields a rebuild must inherit.
+///
+/// The inverse of [`build_leaf`]: a claim reads a tree's items, edits them,
+/// and writes a new leaf, so taking a leaf apart is the first half of every
+/// tree update and not only a test's business.
+/// A leaf's items, read back out of the bytes that hold them.
+///
+/// The inverse of [`build_leaf`], and it exists so a leaf `mkfs.btrfs` wrote
+/// can be taken apart and rebuilt: a builder proved against the writer that
+/// produced the input is a builder whose layout is the format's.
+pub fn items_of(node: &[u8], node_size: u32) -> Result<Vec<LeafItem>, Error> {
+    if node.len() != node_size as usize || node.len() < NODE_HEADER_SIZE {
+        return Err(Error::InvalidArgument);
+    }
+    let header = NodeHeader::parse(node).ok_or(Error::InvalidArgument)?;
+    if header.level != 0 {
+        return Err(Error::InvalidArgument);
+    }
+    let mut out = Vec::with_capacity(header.nritems as usize);
+    for i in 0..header.nritems as usize {
+        let at = NODE_HEADER_SIZE + i * ITEM_HEADER_SIZE;
+        let item = Item::parse(node.get(at..).ok_or(Error::InvalidArgument)?)
+            .ok_or(Error::InvalidArgument)?;
+        let start = NODE_HEADER_SIZE
+            .checked_add(item.data_offset as usize)
+            .ok_or(Error::InvalidArgument)?;
+        let end = start
+            .checked_add(item.data_size as usize)
+            .ok_or(Error::InvalidArgument)?;
+        if end > node.len() {
+            return Err(Error::InvalidArgument);
+        }
+        out.push(LeafItem {
+            key: item.key,
+            data: node[start..end].to_vec(),
+        });
+    }
+    Ok(out)
+}
+
+/// What a claim leaves the trees' items as.
+///
+/// The three trees the claim edits, in the shape the next step writes them:
+/// the extent tree with the block's `METADATA_ITEM` and the group's new
+/// `used`, and the free space tree with its range shrunk.  A caller that
+/// rewrites the roots uses these; nothing here has touched the device.
+#[derive(Debug, Clone)]
+pub struct ClaimPlan {
+    /// The extent tree's items: the metadata item added and `used` grown.
+    pub extent_items: Vec<LeafItem>,
+    /// The free space tree's items: the range the block came from, shrunk.
+    pub free_space_items: Vec<LeafItem>,
+    /// The block group the block was taken from.
+    pub group: u64,
 }
 
 /// Build a leaf from `items` and write it to `logical`, at every DUP copy.

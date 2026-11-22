@@ -57,6 +57,9 @@ use block::BlockDevice;
 
 use super::fs;
 use super::fs::ChunkMap;
+use super::fs::Claim;
+use super::fs::ClaimPlan;
+use super::types::BLOCK_GROUP_METADATA;
 use super::types::EXTENT_TREE_OBJECTID;
 use super::types::ExtentData;
 use super::types::FEATURE_COMPAT_RO_FREE_SPACE_TREE;
@@ -397,6 +400,68 @@ impl BtrfsVolume {
     /// This volume's node size, which is what a leaf is measured in.
     pub fn node_size(&self) -> u32 {
         self.sb.node_size
+    }
+
+    /// Claim `block` for `owner_root`: the three tree edits, written.
+    ///
+    /// This is the edits and the device writes, and **not** the root moves:
+    /// moving a tree's leaf means rewriting that tree's `ROOT_ITEM` in the
+    /// root tree, and the root tree's own leaf, which is the transaction's
+    /// last step and a change of its own.  So this answers the edited items
+    /// and leaves the volume's roots where they are -- a caller that has the
+    /// root rewrite can use it, and nothing here pretends a claim is complete
+    /// without one.
+    ///
+    /// It exists so the three edits are exercised on a real volume's data and
+    /// not only on constructed items.
+    pub fn claim_metadata_block(
+        &self,
+        block: u64,
+        generation: u64,
+        owner_root: u64,
+    ) -> Result<ClaimPlan> {
+        let node_size = self.sb.node_size;
+        let claim = Claim {
+            block,
+            len: node_size as u64,
+            generation,
+            owner_root,
+        };
+
+        let groups = self.block_groups()?;
+        let group = groups
+            .iter()
+            .find(|g| block >= g.start && block < g.start + g.length)
+            .ok_or(Error::InvalidArgument)?;
+        if group.flags & BLOCK_GROUP_METADATA == 0 {
+            return Err(Error::PermissionDenied);
+        }
+
+        let reader = self.reader();
+        let extent_root = fs::find_tree_root_item(&reader, &self.sb, EXTENT_TREE_OBJECTID)?
+            .ok_or(Error::Unsupported)?;
+        let fst_root = fs::find_tree_root_item(&reader, &self.sb, FREE_SPACE_TREE_OBJECTID)?
+            .ok_or(Error::Unsupported)?;
+        if extent_root.root_level != 0 || fst_root.root_level != 0 {
+            // A deeper tree needs its parents rewritten, which is the root
+            // move this method does not do.
+            return Err(Error::Unsupported);
+        }
+
+        let extent_leaf = reader.read(extent_root.root_bytenr, node_size)?.2;
+        let fst_leaf = reader.read(fst_root.root_bytenr, node_size)?.2;
+        let extent_items = fs::items_of(&extent_leaf, node_size)?;
+        let fst_items = fs::items_of(&fst_leaf, node_size)?;
+
+        let new_extent = fs::apply_claim_to_extent_tree(&extent_items, &claim)?;
+        let new_fst = fs::apply_claim_to_free_space(&fst_items, group.start, &claim)?;
+        let new_group = fs::apply_claim_to_block_group(&new_extent, group.start, &claim)?;
+
+        Ok(ClaimPlan {
+            extent_items: new_group,
+            free_space_items: new_fst,
+            group: group.start,
+        })
     }
 
     /// Build a leaf from `items` and write it to `logical`, at every copy.

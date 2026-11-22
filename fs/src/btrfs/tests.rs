@@ -11,6 +11,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::btrfs::BtrfsVolume;
+use crate::btrfs::fs::items_of;
 use crate::filesystem::FileSystem as VfsFileSystem;
 use crate::types::NodeKind;
 use abi::Error;
@@ -1418,44 +1419,248 @@ fn a_rebuilt_leaf_is_the_leaf_mkfs_wrote() {
     );
 }
 
-// Helpers the leaf-rebuild proofs need: taking a real leaf apart so a
-// rebuilt one can be compared with it.  They live here and not in the driver
-// because nothing in the write path reads a leaf back; only a test does.
-/// A leaf's items, read back out of the bytes that hold them.
-///
-/// The inverse of [`build_leaf`], and it exists so a leaf `mkfs.btrfs` wrote
-/// can be taken apart and rebuilt: a builder proved against the writer that
-/// produced the input is a builder whose layout is the format's.
-fn items_of(node: &[u8], node_size: u32) -> Result<Vec<super::fs::LeafItem>, Error> {
-    if node.len() != node_size as usize || node.len() < super::types::NODE_HEADER_SIZE {
-        return Err(Error::InvalidArgument);
-    }
-    let header = super::types::NodeHeader::parse(node).ok_or(Error::InvalidArgument)?;
-    if header.level != 0 {
-        return Err(Error::InvalidArgument);
-    }
-    let mut out = Vec::with_capacity(header.nritems as usize);
-    for i in 0..header.nritems as usize {
-        let at = super::types::NODE_HEADER_SIZE + i * super::types::ITEM_HEADER_SIZE;
-        let item = super::types::Item::parse(node.get(at..).ok_or(Error::InvalidArgument)?)
-            .ok_or(Error::InvalidArgument)?;
-        let start = super::types::NODE_HEADER_SIZE
-            .checked_add(item.data_offset as usize)
-            .ok_or(Error::InvalidArgument)?;
-        let end = start
-            .checked_add(item.data_size as usize)
-            .ok_or(Error::InvalidArgument)?;
-        if end > node.len() {
-            return Err(Error::InvalidArgument);
+mod claim_tests {
+    use crate::btrfs::fs;
+    use crate::btrfs::fs::Claim;
+    use crate::btrfs::fs::LeafItem;
+    use crate::btrfs::types::BLOCK_GROUP_METADATA;
+    use crate::btrfs::types::KEY_BLOCK_GROUP_ITEM;
+    use crate::btrfs::types::KEY_FREE_SPACE_EXTENT;
+    use crate::btrfs::types::KEY_METADATA_ITEM;
+    use crate::btrfs::types::KEY_TREE_BLOCK_REF;
+    use crate::btrfs::types::Key;
+    use abi::Error;
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    const NODE: u64 = 16384;
+    const GROUP: u64 = 0x1d0_0000;
+
+    fn free_extent(start: u64, len: u64) -> LeafItem {
+        LeafItem {
+            key: Key {
+                objectid: start,
+                ty: KEY_FREE_SPACE_EXTENT,
+                offset: len,
+            },
+            data: Vec::new(),
         }
-        out.push(super::fs::LeafItem {
-            key: item.key,
-            data: node[start..end].to_vec(),
-        });
     }
-    Ok(out)
+
+    fn group_item(start: u64, len: u64, used: u64) -> LeafItem {
+        let mut data = vec![0u8; 24];
+        data[0..8].copy_from_slice(&used.to_le_bytes());
+        data[8..16].copy_from_slice(&256u64.to_le_bytes());
+        data[16..24].copy_from_slice(&BLOCK_GROUP_METADATA.to_le_bytes());
+        LeafItem {
+            key: Key {
+                objectid: start,
+                ty: KEY_BLOCK_GROUP_ITEM,
+                offset: len,
+            },
+            data,
+        }
+    }
+
+    fn claim(block: u64) -> Claim {
+        Claim {
+            block,
+            len: NODE,
+            generation: 11,
+            owner_root: 5,
+        }
+    }
+
+    /// The free range loses exactly the block, and its start moves forward by
+    /// that much.  This is the edit that makes the block unavailable.
+    #[test]
+    fn the_free_range_shrinks_by_exactly_the_block() {
+        let items = vec![free_extent(GROUP + 0x2000, 0x10_0000)];
+        let out = fs::apply_claim_to_free_space(&items, GROUP, &claim(GROUP + 0x2000)).expect("ok");
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].key.objectid, GROUP + 0x2000 + NODE);
+        assert_eq!(out[0].key.offset, 0x10_0000 - NODE);
+        assert_eq!(
+            out[0].key.objectid + out[0].key.offset,
+            GROUP + 0x2000 + 0x10_0000,
+            "the range's end must not move"
+        );
+    }
+
+    /// A range exactly the block's length disappears: a zero-length free
+    /// range is not a range, and storing one would be a lie a reader acts on.
+    #[test]
+    fn a_range_of_exactly_the_block_disappears() {
+        let items = vec![free_extent(GROUP, NODE)];
+        let out = fs::apply_claim_to_free_space(&items, GROUP, &claim(GROUP)).expect("ok");
+        assert!(out.is_empty(), "the range should be gone, not zero-length");
+    }
+
+    /// The extent tree gains exactly one item, in key order, and it carries
+    /// the shape the format uses: refs 1, the transaction's generation, the
+    /// tree-block flag, and one tree-block ref naming the owning root.
+    #[test]
+    fn the_extent_tree_gains_one_metadata_item() {
+        let before = vec![group_item(GROUP, 0x200_0000, 0x20000)];
+        let out = fs::apply_claim_to_extent_tree(&before, &claim(GROUP + 0x4000)).expect("ok");
+        assert_eq!(out.len(), before.len() + 1);
+
+        let added = out
+            .iter()
+            .find(|i| i.key.ty == KEY_METADATA_ITEM)
+            .expect("a metadata item");
+        assert_eq!(added.key.objectid, GROUP + 0x4000);
+        assert_eq!(
+            added.key.offset, 0,
+            "a metadata item's key offset is its level"
+        );
+        assert_eq!(added.data.len(), 33, "24 bytes and one inline ref");
+        assert_eq!(
+            u64::from_le_bytes(added.data[0..8].try_into().unwrap()),
+            1,
+            "refs"
+        );
+        assert_eq!(
+            u64::from_le_bytes(added.data[8..16].try_into().unwrap()),
+            11,
+            "the transaction's generation"
+        );
+        assert_eq!(
+            u64::from_le_bytes(added.data[16..24].try_into().unwrap()),
+            crate::btrfs::types::EXTENT_FLAG_TREE_BLOCK,
+            "flags must say tree block, and nothing else"
+        );
+        assert_eq!(
+            added.data[24], KEY_TREE_BLOCK_REF,
+            "the inline ref is a tree-block ref"
+        );
+        assert_eq!(
+            u64::from_le_bytes(added.data[25..33].try_into().unwrap()),
+            5,
+            "and it names the owning root"
+        );
+        assert!(
+            out.windows(2).all(|w| w[0].key < w[1].key),
+            "items must stay in key order"
+        );
+    }
+
+    /// A block the extent tree already names is refused: writing it would
+    /// give one block two owners, which is the corruption the free space
+    /// tree exists to prevent.
+    #[test]
+    fn a_block_already_named_is_refused() {
+        let before = vec![fs::metadata_item_for(&claim(GROUP))];
+        assert!(matches!(
+            fs::apply_claim_to_extent_tree(&before, &claim(GROUP)),
+            Err(Error::InvalidArgument)
+        ));
+    }
+
+    /// The block group's `used` grows by exactly the block, and nothing else
+    /// in the item changes.
+    #[test]
+    fn the_block_group_used_grows_by_exactly_the_block() {
+        let before = vec![group_item(GROUP, 0x200_0000, 0x20000)];
+        let out =
+            fs::apply_claim_to_block_group(&before, GROUP, &claim(GROUP + 0x4000)).expect("ok");
+        assert_eq!(out.len(), 1);
+        let used = u64::from_le_bytes(out[0].data[0..8].try_into().unwrap());
+        assert_eq!(used, 0x20000 + NODE);
+        assert_eq!(
+            &out[0].data[8..24],
+            &before[0].data[8..24],
+            "chunk_objectid and flags must not move"
+        );
+    }
+}
+/// A claim's three edits, applied to a **real** volume's items.
+///
+/// The host tests above state the arithmetic on constructed items; this runs
+/// it on the items `mkfs.btrfs` wrote, so the shapes are the format's and not
+/// the test's idea of it.  What it checks is that the three edits agree with
+/// each other: the block leaves the free space tree, it enters the extent
+/// tree, and the group's `used` grows by exactly the same amount.
+#[test]
+#[ignore = "needs a volume mkfs.btrfs wrote; scripts/check-btrfs-image.sh drives it"]
+fn a_claim_on_a_real_volume_moves_exactly_one_block() {
+    let path = std::env::var("PROTOFIRE_BTRFS_IMAGE")
+        .expect("the check runs this test with a volume to mount");
+    let image = std::fs::read(&path).expect("the volume mkfs.btrfs made");
+    let device: Arc<dyn BlockDevice> = MemoryBlockDevice::new("claim", image, true);
+    let volume = BtrfsVolume::open(vec![device]).expect("open");
+
+    let groups = volume.block_groups().expect("groups");
+    let free_before = volume.free_space().expect("free space");
+    let chosen = volume
+        .choose_metadata_block(volume.node_size() as u64)
+        .expect("somewhere to put it");
+    let group = groups
+        .iter()
+        .find(|g| chosen >= g.start && chosen < g.start + g.length)
+        .expect("the chosen block is in a group");
+
+    let plan = volume
+        .claim_metadata_block(chosen, 11, 5)
+        .expect("the three edits");
+    assert_eq!(plan.group, group.start, "the plan names its group");
+
+    // The block left the free space tree: no range covers it any more.
+    let free_after: u64 = plan
+        .free_space_items
+        .iter()
+        .filter(|i| i.key.ty == crate::btrfs::types::KEY_FREE_SPACE_EXTENT)
+        .filter(|i| chosen >= i.key.objectid && chosen < i.key.objectid + i.key.offset)
+        .count() as u64;
+    assert_eq!(free_after, 0, "the claimed block is still free");
+
+    // The range's total length fell by exactly one block.
+    let before_total: u64 = free_before
+        .iter()
+        .filter(|f| f.info.group == group.start)
+        .flat_map(|f| f.extents.iter())
+        .map(|e| e.length)
+        .sum();
+    // The same group only: the plan carries every group's items, so a total
+    // over all of them would compare two different sets.
+    let after_total: u64 = plan
+        .free_space_items
+        .iter()
+        .filter(|i| i.key.ty == crate::btrfs::types::KEY_FREE_SPACE_EXTENT)
+        .filter(|i| i.key.objectid >= group.start && i.key.objectid < group.start + group.length)
+        .map(|i| i.key.offset)
+        .sum();
+    assert_eq!(
+        before_total - after_total,
+        volume.node_size() as u64,
+        "the free space lost exactly one block"
+    );
+
+    // The extent tree names it now, and `used` grew by the same block.
+    let named = plan
+        .extent_items
+        .iter()
+        .find(|i| i.key.objectid == chosen && i.key.ty == crate::btrfs::types::KEY_METADATA_ITEM)
+        .expect("the extent tree names the claimed block");
+    assert_eq!(named.data.len(), 33, "the metadata item's shape");
+
+    let used_before = group.used;
+    let used_item = plan
+        .extent_items
+        .iter()
+        .find(|i| {
+            i.key.objectid == group.start && i.key.ty == crate::btrfs::types::KEY_BLOCK_GROUP_ITEM
+        })
+        .expect("the group item");
+    let used_after = u64::from_le_bytes(used_item.data[0..8].try_into().unwrap());
+    assert_eq!(
+        used_after - used_before,
+        volume.node_size() as u64,
+        "used grew by exactly the block"
+    );
 }
 
+// Reading a leaf's own header back out, for the rebuild proofs.
 /// The `owner` a leaf records, which is the tree's objectid.
 fn owner_of(node: &[u8]) -> u64 {
     if node.len() < super::types::NODE_HEADER_SIZE {

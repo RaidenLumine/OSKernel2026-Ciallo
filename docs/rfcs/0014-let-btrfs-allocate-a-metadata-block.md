@@ -74,10 +74,20 @@ between the item area and the data area is deliberately not compared: a real
 leaf keeps stale item headers there, which is not a rule a builder must
 reproduce.
 
-What is **not** in the tree is claiming a block and giving it back, which is
-the change this document decides, and it waits on RFC 0013's transaction,
-because a release that is not in the same generation as the leaf that
-replaced the block is a leak and not a free.
+**The claim's three edits**: `apply_claim_to_free_space`,
+`apply_claim_to_extent_tree` and `apply_claim_to_block_group` compute what a
+claim does to each tree, and `claim_metadata_block` runs them on a real
+volume's items.  The identities are asserted as equalities: the free range
+loses exactly one block, the extent tree gains exactly one `METADATA_ITEM` in
+key order, and `used` grows by exactly that block.  Three mutations were run
+and each fails.
+
+What is **not** in the tree is what makes those edits a commit: moving a
+tree's leaf means rewriting its `ROOT_ITEM` in the root tree, the root tree is
+its own parent, so the transaction ends with one more leaf rewrite and the
+superblock -- and giving a block back has to be in the same generation as the
+leaf that replaced it, or it is a leak and not a free.  That is the change
+this document decides, and it is the last one on this path.
 
 ## Motivation
 

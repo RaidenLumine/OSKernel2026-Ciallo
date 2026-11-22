@@ -3739,9 +3739,26 @@ item area and the data area.  A real leaf keeps stale item headers there from
 items it used to hold, which `mkfs.btrfs` does not clear; a builder producing
 zeroes there is correct and cannot match byte for byte.
 
-Claiming a block -- updating the free space tree, the extent tree and the
-block group's used count -- and releasing the block a rewrite replaced is not
-in the tree: [RFC
+**A claim's three edits are in the tree, computed and checked.**  Claiming
+one metadata block is three edits the format makes one transaction:
+`apply_claim_to_free_space` shrinks the range the block came from (and drops
+it when it was exactly one block, because a zero-length free range is not a
+range), `apply_claim_to_extent_tree` adds a `METADATA_ITEM` with one
+`TREE_BLOCK_REF` naming its owner, and `apply_claim_to_block_group` grows the
+group's `used`.  `claim_metadata_block` runs all three on a real volume's
+items and answers them as a plan; it touches no device.
+
+The arithmetic is asserted as equalities, not approximately: the free range
+loses exactly one block, the extent tree gains exactly one item in key order
+with flags `EXTENT_FLAG_TREE_BLOCK`, and `used` grows by exactly that block.
+Five host tests state it on constructed items and one more checks it on
+`mkfs.btrfs`'s own; three mutations were run and each fails: not shrinking
+the range, not growing `used`, and writing zero flags.
+
+What is **not** in the tree is the last step, and it is a step of its own:
+moving a tree's leaf means rewriting that tree's `ROOT_ITEM` in the root tree,
+and the root tree is its own parent, so the transaction ends with one more
+leaf rewrite and the superblock.  [RFC
 0014](rfcs/0014-let-btrfs-allocate-a-metadata-block.md) is the decision for
 that half, and it waits on RFC 0013's transaction.
 

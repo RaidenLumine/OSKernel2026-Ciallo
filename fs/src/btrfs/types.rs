@@ -282,6 +282,11 @@ pub const KEY_FREE_SPACE_INFO: u8 = 198;
 pub const KEY_FREE_SPACE_EXTENT: u8 = 199;
 /// A block group's free space kept as bitmaps instead of extents.
 pub const KEY_FREE_SPACE_BITMAP: u8 = 200;
+/// A tree block's only reference: the root that owns it.
+pub const KEY_TREE_BLOCK_REF: u8 = 176;
+
+/// `EXTENT_FLAG_TREE_BLOCK`: the item describes a tree block, not file data.
+pub const EXTENT_FLAG_TREE_BLOCK: u64 = 1 << 1;
 
 // Object IDs
 
