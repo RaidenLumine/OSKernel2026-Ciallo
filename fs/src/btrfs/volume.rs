@@ -606,6 +606,86 @@ impl BtrfsVolume {
         )
     }
 
+    /// Write `bytes` into an existing uncompressed extent and bring the
+    /// checksums of the sectors it touched up to date, **without** moving the
+    /// trees.
+    ///
+    /// This is the write half of [RFC
+    /// 0012](../../../docs/rfcs/
+    /// 0012-let-btrfs-write-into-an-uncompressed-extent.md)'s honest write: the
+    /// data goes to the device through the same chunk-map arithmetic the reader
+    /// uses, and the checksum tree's items are updated for exactly the sectors
+    /// the write covered.
+    ///
+    /// What it does not do is write the new checksum leaf: that is a claim,
+    /// a `ROOT_ITEM` move, a release and the superblock, and it is the step
+    /// after this one.  So the bytes land and the checksums are computed, and
+    /// the volume still names the old checksum leaf until that step lands.
+    /// The function answers the items rather than pretending to have stored
+    /// them.
+    pub fn write_file_and_plan_checksums(
+        &self,
+        path: &str,
+        offset: u64,
+        bytes: &[u8],
+    ) -> Result<Vec<fs::LeafItem>> {
+        let sector = self.sb.sector_size as u64;
+        if sector == 0 || bytes.is_empty() {
+            return Err(Error::InvalidArgument);
+        }
+        // A checksum is over a whole sector, so the write has to cover whole
+        // sectors.  A partial one would need the old bytes merged in, which
+        // the caller can do and this cannot: it has no device read here.
+        if !offset.is_multiple_of(sector) || !(bytes.len() as u64).is_multiple_of(sector) {
+            return Err(Error::InvalidArgument);
+        }
+
+        let node = self.lookup_node(path)?;
+        if node.kind() != NodeKind::File {
+            return Err(Error::InvalidArgument);
+        }
+        let extents = node.extents();
+        let ext = extents
+            .iter()
+            .find(|e| {
+                e.extent_type == 1
+                    && e.compression == 0
+                    && offset >= e.offset
+                    && offset + bytes.len() as u64 <= e.offset + e.num_bytes
+            })
+            .ok_or(Error::PermissionDenied)?;
+
+        fs::write_extent(
+            &self.devices,
+            &self.chunk_map,
+            extents,
+            node.size() as u64,
+            offset,
+            bytes,
+        )?;
+
+        self.plan_write_checksums(ext.disk_bytenr, offset - ext.offset, bytes)
+    }
+
+    /// The checksum items after a write, for the plan to carry.
+    fn plan_write_checksums(
+        &self,
+        data_logical: u64,
+        in_extent: u64,
+        bytes: &[u8],
+    ) -> Result<Vec<fs::LeafItem>> {
+        let (_, items) = self.checksum_tree()?;
+        fs::apply_csum_update(
+            &items,
+            &fs::CsumUpdate {
+                data_logical,
+                offset: in_extent,
+                sectors: bytes.to_vec(),
+            },
+            self.sb.sector_size,
+        )
+    }
+
     /// Build a leaf from `items` and write it to `logical`, at every copy.
     ///
     /// The bytenr comes from [`Self::choose_metadata_block`]; this is what
@@ -722,6 +802,11 @@ impl BtrfsVolume {
 }
 
 impl BtrfsVNode {
+    /// This node's extents and size, for the verified write.
+    pub fn extents(&self) -> &[ExtentData] {
+        &self.extents
+    }
+
     /// Write into an uncompressed, extent-mapped run, leaving the data
     /// checksum stale.
     ///

@@ -1971,3 +1971,73 @@ fn a_csum_update_on_a_real_volume_touches_one_sector() {
         "and it is not the value that was there"
     );
 }
+
+/// The write half of the honest write, on a volume `mkfs.btrfs` made.
+///
+/// Two things have to be true together and neither alone is the contract: the
+/// bytes reached the **device**, and the checksum computed for them is the
+/// CRC32C of those bytes.  A function that updated the checksums and not the
+/// data would pass a checksum test; one that wrote data and left the checksums
+/// would pass a data test and fail a scrub.
+#[test]
+#[ignore = "needs a volume mkfs.btrfs wrote; scripts/check-btrfs-image.sh drives it"]
+fn a_verified_write_lands_and_its_checksum_matches() {
+    use crate::vnode::VNode as _;
+
+    let path = std::env::var("PROTOFIRE_BTRFS_IMAGE")
+        .expect("the check runs this test with a volume to mount");
+    let image = std::fs::read(&path).expect("the volume mkfs.btrfs made");
+    let device: Arc<dyn BlockDevice> = MemoryBlockDevice::new("vwrite", image, false);
+    let volume = BtrfsVolume::open(vec![device.clone()]).expect("open");
+
+    let sector = 4096usize;
+    let bytes: Vec<u8> = (0..sector).map(|i| (i % 251) as u8).collect();
+    let plan = volume
+        .write_file_and_plan_checksums("/large.bin", 0, &bytes)
+        .expect("the write and its checksums");
+
+    // The checksum the plan carries for the first sector.
+    let first = plan
+        .iter()
+        .find(|i| i.key.ty == crate::btrfs::types::KEY_EXTENT_CSUM)
+        .expect("a checksum item");
+    let stored = u32::from_le_bytes(first.data[0..4].try_into().unwrap());
+    assert_eq!(
+        stored,
+        crc32c(&bytes),
+        "the planned checksum is over the bytes written"
+    );
+
+    // And the bytes are on the device, at the file's own extent address.
+    let node = volume.lookup_node("/large.bin").expect("the file");
+    let ext = node
+        .extents()
+        .iter()
+        .find(|e| e.extent_type == 1)
+        .expect("an extent");
+    // Read back through the volume's own reader, which is the check that the
+    // write is visible to the thing that will read it next.
+    let mut back = vec![0u8; sector];
+    assert_eq!(node.read(0, &mut back).expect("read back"), sector);
+    assert_eq!(
+        back, bytes,
+        "the bytes the reader returns are the ones written"
+    );
+
+    // The checksum of the device's own bytes, at the extent's address.
+    let at = volume
+        .physical_copies(ext.disk_bytenr)
+        .first()
+        .copied()
+        .expect("the extent's address")
+        .1;
+    let mut sector_back = vec![0u8; sector];
+    device
+        .read_blocks(at / 512, &mut sector_back)
+        .expect("read the device");
+    assert_eq!(
+        crc32c(&sector_back),
+        stored,
+        "the device's bytes hash to the planned checksum"
+    );
+}

@@ -225,9 +225,13 @@ served.
   implemented, and `btrfs check` accepts the volumes a claim leaves.
 - The checksum update: `apply_csum_update` recomputes exactly the sectors a
   write touched, checked against a real volume's own `EXTENT_CSUM` item.
-- Not yet: a caller that writes the data and then the checksum leaf in one
-  generation.  The edits exist and the transaction exists; joining them into
-  one served path is the change that would let `write` answer truthfully.
+- The write half: `write_file_and_plan_checksums` writes whole sectors into an
+  existing extent and answers the checksum items for them, and a real volume
+  checks that the bytes reached the device and that the device's bytes hash to
+  the planned checksums.
+- Not yet: writing that plan's leaf.  It is a claim, a `ROOT_ITEM` move, a
+  release and the superblock -- every piece exists, and joining them into one
+  served path is the change that would let `write` answer truthfully.
 
 ## Unresolved questions
 

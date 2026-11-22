@@ -3789,6 +3789,18 @@ What this is not yet is a served write: the bits are there and nothing on the
 syscall path reaches them, so `write` still answers `PermissionDenied` on a
 Btrfs volume.
 
+`write_file_and_plan_checksums` is the two halves together: it writes whole
+sectors into an existing uncompressed extent through the chunk map, and answers
+the checksum items for exactly those sectors.  On a real volume the check
+asserts both and neither alone: the reader returns the bytes that were written,
+and the CRC32C of the device's own bytes at the extent's address equals the
+checksum the plan carries.  A write that updated one and not the other would
+pass one of those and fail the other.
+
+The last step is not in the tree: writing that plan's leaf is a claim, a
+`ROOT_ITEM` move, a release and the superblock, and it is the change after
+this one.
+
 `xfs` writes into the extents a file already has, and nothing else.  Its own
 module header names what a **full** write path needs -- "allocation,
 transaction, journal commit, the format's hardest third" -- and an in-place
