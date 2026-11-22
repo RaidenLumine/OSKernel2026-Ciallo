@@ -3670,6 +3670,28 @@ volume with `mkfs.btrfs -r`, stores one file inline and one as an extent, and
 fails unless the driver lists both and reads both files' bytes.  It fails on
 the parser as it was, which is what makes it a gate.
 
+**The trees the allocator will need are read, and that is checked against a
+real volume too.**  `BtrfsVolume::block_groups` parses `BLOCK_GROUP_ITEM` from
+the extent tree and `BtrfsVolume::free_space` parses `FREE_SPACE_INFO` and
+`FREE_SPACE_EXTENT` from the volume's free space tree.  Two facts came out of
+measuring them, and neither is what a reader would guess:
+
+- the volume sets `FREE_SPACE_TREE_VALID`, so the tree can be trusted rather
+  than rebuilt from the extent tree; a volume that does not say so is refused
+  with `Unsupported` rather than allocated from;
+- `FREE_SPACE_INFO` and `FREE_SPACE_EXTENT` use their key's two fields for
+  **different things**: the info item's objectid is the block group's start
+  and its offset is the group's length, while the extent item's objectid is
+  the free range's start and its offset is the range's length.  The same
+  check that reads them asserts, per group, that `group length - sum(free
+  lengths) == used`, with the length and `used` from the extent tree and the
+  free lengths from the free space tree.  Three groups, three agreements, and
+  swapping either item's two key fields fails it.
+
+Allocating and releasing is not in the tree: [RFC
+0014](rfcs/0014-let-btrfs-allocate-a-metadata-block.md) is the decision for
+that half, and it waits on RFC 0013's transaction.
+
 `xfs` writes into the extents a file already has, and nothing else.  Its own
 module header names what a **full** write path needs -- "allocation,
 transaction, journal commit, the format's hardest third" -- and an in-place

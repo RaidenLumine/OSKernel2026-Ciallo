@@ -20,9 +20,13 @@ use super::types::ExtentData;
 use super::types::ITEM_HEADER_SIZE;
 use super::types::InodeItem;
 use super::types::Item;
+use super::types::KEY_BLOCK_GROUP_ITEM;
 use super::types::KEY_CHUNK_ITEM;
 use super::types::KEY_DIR_ITEM;
 use super::types::KEY_EXTENT_DATA;
+use super::types::KEY_FREE_SPACE_BITMAP;
+use super::types::KEY_FREE_SPACE_EXTENT;
+use super::types::KEY_FREE_SPACE_INFO;
 use super::types::KEY_INODE_ITEM;
 use super::types::KEY_ROOT_ITEM;
 use super::types::Key;
@@ -32,6 +36,8 @@ use super::types::RootItem;
 use super::types::SUPERBLOCK_OFFSET;
 use super::types::SUPERBLOCK_SIZE;
 use super::types::Superblock;
+use super::types::get_u32;
+use super::types::get_u64;
 use super::types::parse_dir_entry;
 
 // Superblock
@@ -365,6 +371,233 @@ pub fn read_extents(
     }
 
     Ok(extents)
+}
+
+// Block groups and free space.  RFC 0014's allocator reads these; nothing in
+// this driver read them before it.
+
+/// A block group's used count, from its `BLOCK_GROUP_ITEM` in the extent tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockGroup {
+    /// The group's logical start, which is its key's objectid.
+    pub start: u64,
+    /// The group's length, which is its key's offset.
+    pub length: u64,
+    pub used: u64,
+    /// `BTRFS_FIRST_CHUNK_TREE_OBJECTID` on every group this tree has seen.
+    pub chunk_objectid: u64,
+    pub flags: u64,
+}
+
+impl BlockGroup {
+    /// A `btrfs_block_group_item` is `{ used, chunk_objectid, flags }`.
+    fn parse(start: u64, length: u64, buf: &[u8]) -> Option<Self> {
+        if buf.len() < 24 {
+            return None;
+        }
+        Some(Self {
+            start,
+            length,
+            used: get_u64(buf, 0),
+            chunk_objectid: get_u64(buf, 8),
+            flags: get_u64(buf, 16),
+        })
+    }
+}
+
+/// Every block group the extent tree names.
+///
+/// The extent tree is walked leaf by leaf because unlike the tree searches
+/// above this wants **all** of them; a block group is keyed by its own start,
+/// so there is no single key to search for.
+pub fn read_block_groups(
+    reader: &NodeReader<'_>,
+    extent_tree_root: u64,
+    node_size: u32,
+) -> Result<Vec<BlockGroup>, Error> {
+    let mut groups = Vec::new();
+    for Leaf { items, buf, .. } in walk_leaves(reader, extent_tree_root, node_size)? {
+        for held in &items {
+            if held.item.key.ty == KEY_BLOCK_GROUP_ITEM
+                && let Some(group) = BlockGroup::parse(
+                    held.item.key.objectid,
+                    held.item.key.offset,
+                    &buf[held.data_start..held.data_end],
+                )
+            {
+                groups.push(group);
+            }
+        }
+    }
+    Ok(groups)
+}
+
+/// One free range inside a block group, from the free space tree.
+///
+/// The two key fields mean different things here than they do in
+/// [`FreeSpaceInfo`], and the asymmetry is the thing to get right:
+///
+/// - `FREE_SPACE_INFO`: objectid is the **block group's start**, offset is the
+///   group's length.
+/// - `FREE_SPACE_EXTENT`: objectid is the **free range's start**, offset is the
+///   range's **length**, and the item carries no data at all.
+///
+/// That is measured, on a volume `mkfs.btrfs` made, against all three of its
+/// groups:
+///
+/// ```text
+/// group 0x0d00000 len 0x800000 used 0x2000   free (start 0xd02000, len 0x7fe000)
+/// group 0x1500000 len 0x800000 used 0x4000   free (0x1500000, 0x4000) + (0x1508000, 0x7f8000)
+/// group 0x1d00000 len 0x2000000 used 0x20000 free (0x1d20000, 0x1fe0000)
+/// ```
+///
+/// and `len - sum(free lengths) == used` holds for every one of the three.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FreeSpaceExtent {
+    /// Where the free range starts, which is the key's objectid.
+    pub start: u64,
+    /// How long it is, which is the key's offset.
+    pub length: u64,
+}
+
+impl FreeSpaceExtent {
+    /// Where the range ends.
+    pub fn end(&self) -> u64 {
+        self.start.saturating_add(self.length)
+    }
+}
+
+/// One block group's free space summary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FreeSpaceInfo {
+    pub group: u64,
+    pub group_length: u64,
+    pub extent_count: u32,
+    /// `BTRFS_FREE_SPACE_USING_BITMAPS`: the ranges are bitmaps, which this
+    /// driver refuses rather than guessing at.
+    pub using_bitmaps: bool,
+}
+
+impl FreeSpaceInfo {
+    fn parse(group: u64, group_length: u64, buf: &[u8]) -> Option<Self> {
+        if buf.len() < 8 {
+            return None;
+        }
+        let flags = get_u32(buf, 4);
+        Some(Self {
+            group,
+            group_length,
+            extent_count: get_u32(buf, 0),
+            using_bitmaps: flags & 1 != 0,
+        })
+    }
+}
+
+/// One block group's free space, as the free space tree records it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FreeSpace {
+    pub info: FreeSpaceInfo,
+    pub extents: Vec<FreeSpaceExtent>,
+}
+
+/// Read every block group's free space out of the free space tree.
+///
+/// Answers `Unsupported` for a group whose free space is kept in bitmaps: the
+/// measured volume has none, and a bitmap reader nothing has exercised is a
+/// claim this tree does not let a document make.
+pub fn read_free_space(
+    reader: &NodeReader<'_>,
+    free_space_tree_root: u64,
+    node_size: u32,
+    block_groups: &[BlockGroup],
+) -> Result<Vec<FreeSpace>, Error> {
+    let mut infos: Vec<FreeSpaceInfo> = Vec::new();
+    let mut extents: Vec<FreeSpaceExtent> = Vec::new();
+    for Leaf { items, buf, .. } in walk_leaves(reader, free_space_tree_root, node_size)? {
+        for held in &items {
+            match held.item.key.ty {
+                KEY_FREE_SPACE_INFO => {
+                    if let Some(info) = FreeSpaceInfo::parse(
+                        held.item.key.objectid,
+                        held.item.key.offset,
+                        &buf[held.data_start..held.data_end],
+                    ) {
+                        infos.push(info);
+                    }
+                }
+                KEY_FREE_SPACE_EXTENT => extents.push(FreeSpaceExtent {
+                    start: held.item.key.objectid,
+                    length: held.item.key.offset,
+                }),
+                KEY_FREE_SPACE_BITMAP => {
+                    return Err(Error::Unsupported);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut out = Vec::with_capacity(infos.len());
+    for info in infos {
+        if info.using_bitmaps {
+            return Err(Error::Unsupported);
+        }
+        // A free range belongs to the group whose span contains its start:
+        // its key names the range, not the group.
+        let mine: Vec<FreeSpaceExtent> = extents
+            .iter()
+            .filter(|e| {
+                block_groups.iter().any(|g| {
+                    g.start == info.group && e.start >= g.start && e.start < g.start + g.length
+                })
+            })
+            .cloned()
+            .collect();
+        out.push(FreeSpace {
+            info,
+            extents: mine,
+        });
+    }
+    Ok(out)
+}
+
+/// One leaf a walk reached: its logical address, its items, and its bytes.
+struct Leaf {
+    _at: u64,
+    items: Vec<ItemAt>,
+    buf: Vec<u8>,
+}
+
+/// Every leaf of a tree.
+///
+/// The searches above stop at the first leaf that answers a key; a walk like
+/// the two above wants all of them, and this is the one place that difference
+/// lives.
+fn walk_leaves(reader: &NodeReader<'_>, root: u64, node_size: u32) -> Result<Vec<Leaf>, Error> {
+    let mut out = Vec::new();
+    let mut pending = vec![root];
+    // A tree this driver walks is small; the bound is what keeps a
+    // self-referential node from looping rather than a size limit.
+    let mut budget = 256usize;
+    while let Some(at) = pending.pop() {
+        if budget == 0 {
+            return Err(Error::InvalidArgument);
+        }
+        budget -= 1;
+        let (header, items, buf) = reader.read(at, node_size)?;
+        if header.level == 0 {
+            out.push(Leaf {
+                _at: at,
+                items,
+                buf,
+            });
+        } else {
+            for held in &items {
+                pending.push(read_ptr(&buf, held)?);
+            }
+        }
+    }
+    Ok(out)
 }
 
 pub fn read_file(

@@ -16,6 +16,10 @@
 //! - The chunk map bootstrapped from the superblock's `sys_chunk_array` and
 //!   then completed from the chunk tree, which is the order Btrfs itself uses
 //! - Subvolume traversal (automatic tree switching on subvolume boundaries)
+//! - Block groups (`BLOCK_GROUP_ITEM`) and their free space (`FREE_SPACE_INFO`,
+//!   `FREE_SPACE_EXTENT`), which RFC 0014's allocator reads.  The free space
+//!   tree's two key fields mean different things, and [`fs::FreeSpaceExtent`]
+//!   states the asymmetry with the measurement that settled it.
 //!
 //! ## Limitations
 //!
@@ -24,6 +28,10 @@
 //!   checksum tree is not parsed here.  Every metadata mutation is refused.
 //! - Compressed inline extents are `Unsupported`: the leaf's bytes would need
 //!   the decompressor, and nothing this tree reads has that shape.
+//! - Block groups whose free space is kept as bitmaps are `Unsupported`, and so
+//!   is a volume whose `compat_ro_flags` does not say its free space tree is
+//!   current: a cached tree that may be stale is one this driver will not
+//!   allocate from.
 //! - No RAID striping: a chunk whose stripes this device list does not cover is
 //!   skipped rather than read through the wrong one.
 //! - No journal / log-tree replay.
@@ -49,7 +57,11 @@ use block::BlockDevice;
 
 use super::fs;
 use super::fs::ChunkMap;
+use super::types::EXTENT_TREE_OBJECTID;
 use super::types::ExtentData;
+use super::types::FEATURE_COMPAT_RO_FREE_SPACE_TREE;
+use super::types::FEATURE_COMPAT_RO_FREE_SPACE_TREE_VALID;
+use super::types::FREE_SPACE_TREE_OBJECTID;
 use super::types::FS_TREE_OBJECTID;
 use super::types::InodeItem;
 use super::types::RootItem;
@@ -340,6 +352,36 @@ impl BtrfsVolume {
     /// method with no trait behind it.  A caller that wants RFC 0012's write
     /// asks for this instead, and the name of the call it then makes is where
     /// the cost is stated.
+    /// The volume's block groups, from the extent tree.
+    ///
+    /// RFC 0014's allocator reads these; nothing read them before it, which
+    /// is why the counters below had never been compared against a real
+    /// volume's own arithmetic.
+    pub fn block_groups(&self) -> Result<Vec<fs::BlockGroup>> {
+        let root = fs::find_tree_root_item(&self.reader(), &self.sb, EXTENT_TREE_OBJECTID)?
+            .ok_or(Error::Unsupported)?
+            .root_bytenr;
+        fs::read_block_groups(&self.reader(), root, self.sb.node_size)
+    }
+
+    /// Every block group's free space, from the volume's free space tree.
+    ///
+    /// Refused, not rebuilt, when the volume does not say its free space tree
+    /// is current: a cached tree that may be stale is one this driver cannot
+    /// allocate from honestly.
+    pub fn free_space(&self) -> Result<Vec<fs::FreeSpace>> {
+        if self.sb.compat_ro_flags & FEATURE_COMPAT_RO_FREE_SPACE_TREE == 0
+            || self.sb.compat_ro_flags & FEATURE_COMPAT_RO_FREE_SPACE_TREE_VALID == 0
+        {
+            return Err(Error::Unsupported);
+        }
+        let root = fs::find_tree_root_item(&self.reader(), &self.sb, FREE_SPACE_TREE_OBJECTID)?
+            .ok_or(Error::Unsupported)?
+            .root_bytenr;
+        let groups = self.block_groups()?;
+        fs::read_free_space(&self.reader(), root, self.sb.node_size, &groups)
+    }
+
     pub fn lookup_node(&self, path: &str) -> Result<Arc<BtrfsVNode>> {
         let (tree_root, ino) = self.resolve_path(path)?;
         let reader = self.reader();

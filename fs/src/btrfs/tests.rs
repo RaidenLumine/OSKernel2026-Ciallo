@@ -950,4 +950,49 @@ fn a_volume_mkfs_btrfs_wrote_is_read() {
     let mut bytes = vec![0u8; large.len()];
     assert_eq!(node.read(0, &mut bytes).expect("read large"), large.len());
     assert_eq!(bytes, large, "the large file's bytes");
+
+    // RFC 0014's allocator reads block groups and the free space tree, and
+    // the two have to agree with each other and with the extent tree.  The
+    // identity is `group length - sum of free lengths == used`, and it is
+    // checked per group rather than once, because one group agreeing would be
+    // the shape a wrong parser still passes.
+    let groups = volume.block_groups().expect("block groups");
+    assert!(!groups.is_empty(), "the extent tree names block groups");
+    let free = volume.free_space().expect("free space");
+
+    let mut checked = 0usize;
+    for group in &groups {
+        let Some(entry) = free.iter().find(|f| f.info.group == group.start) else {
+            continue;
+        };
+        assert_eq!(
+            entry.info.group_length, group.length,
+            "group {:#x}: the free space tree and the extent tree disagree on its length",
+            group.start
+        );
+        let free_bytes: u64 = entry.extents.iter().map(|e| e.length).sum();
+        assert_eq!(
+            group.length - free_bytes,
+            group.used,
+            "group {:#x}: length {:#x} minus {free_bytes:#x} free is not used {:#x}",
+            group.start,
+            group.length,
+            group.used
+        );
+        // Every free range lies inside the group it is counted against.
+        for extent in &entry.extents {
+            assert!(
+                extent.start >= group.start && extent.end() <= group.start + group.length,
+                "group {:#x}: free range {:#x}..{:#x} is outside it",
+                group.start,
+                extent.start,
+                extent.end()
+            );
+        }
+        checked += 1;
+    }
+    assert!(
+        checked >= 3,
+        "the measured volume has three block groups; this one reported {checked} with free space"
+    );
 }

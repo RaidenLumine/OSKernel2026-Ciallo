@@ -60,6 +60,10 @@ pub struct Superblock {
     pub stripe_size: u32,
     pub chunk_root_gen: u64,
     pub compat_flags: u64,
+    /// Read-only-compatible features.  Bit 0 says the volume carries a free
+    /// space tree and bit 1 says that tree's cached state is current, which
+    /// together are what let a writer allocate without rebuilding one.
+    pub compat_ro_flags: u64,
     pub incompat_flags: u64,
     /// Checksum type: 0 = CRC32C (the only type currently verified).
     pub csum_type: u16,
@@ -146,6 +150,7 @@ impl Superblock {
             stripe_size: get_u32(buf, 0x9C),
             chunk_root_gen: get_u64(buf, 0xA4),
             compat_flags: get_u64(buf, 0xAC),
+            compat_ro_flags: get_u64(buf, 0xB4),
             incompat_flags: get_u64(buf, 0xBC),
             csum_type: get_u16(buf, 0xC4),
             devid: get_u64(buf, SUPERBLOCK_DEV_ITEM_OFFSET),
@@ -249,10 +254,40 @@ pub const KEY_ROOT_BACKREF: u8 = 144;
 pub const KEY_ROOT_REF: u8 = 156;
 pub const KEY_DEV_ITEM: u8 = 216;
 pub const KEY_CHUNK_ITEM: u8 = 228;
+/// A data extent's record in the extent tree.
+pub const KEY_EXTENT_ITEM: u8 = 168;
+/// A tree block's record in the extent tree.  Its key's `offset` is the
+/// block's level, not its length, and it carries no `tree_block_info`; both
+/// are what the volume's `SKINNY_METADATA` flag means.
+pub const KEY_METADATA_ITEM: u8 = 169;
+/// A block group's used count, in the extent tree.
+pub const KEY_BLOCK_GROUP_ITEM: u8 = 192;
+/// Per block group, how many free ranges it has and whether they are bitmaps.
+pub const KEY_FREE_SPACE_INFO: u8 = 198;
+/// One free range in a block group.  Its **length is the key's `offset`** and
+/// its data size is zero; see [`FreeSpaceInfo`] for how the measured volume
+/// proves it.
+pub const KEY_FREE_SPACE_EXTENT: u8 = 199;
+/// A block group's free space kept as bitmaps instead of extents.
+pub const KEY_FREE_SPACE_BITMAP: u8 = 200;
 
 // Object IDs
 
 pub const FS_TREE_OBJECTID: u64 = 5;
+pub const EXTENT_TREE_OBJECTID: u64 = 2;
+pub const CSUM_TREE_OBJECTID: u64 = 7;
+pub const FREE_SPACE_TREE_OBJECTID: u64 = 10;
+
+// Superblock feature flags
+
+/// The volume carries a free space tree (`compat_ro_flags` bit 0).
+pub const FEATURE_COMPAT_RO_FREE_SPACE_TREE: u64 = 1 << 0;
+/// That tree's cached state is current (`compat_ro_flags` bit 1), which is
+/// what lets a writer trust it instead of rebuilding it from the extent tree.
+pub const FEATURE_COMPAT_RO_FREE_SPACE_TREE_VALID: u64 = 1 << 1;
+/// A tree block's extent item is the skinny shape: no `tree_block_info`, and
+/// the key's offset is the level (`incompat_flags` bit 8).
+pub const FEATURE_INCOMPAT_SKINNY_METADATA: u64 = 1 << 8;
 
 // Items
 
@@ -597,10 +632,10 @@ impl ChunkItemData {
 fn get_u16(buf: &[u8], off: usize) -> u16 {
     u16::from_le_bytes([buf[off], buf[off + 1]])
 }
-fn get_u32(buf: &[u8], off: usize) -> u32 {
+pub(crate) fn get_u32(buf: &[u8], off: usize) -> u32 {
     u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
 }
-fn get_u64(buf: &[u8], off: usize) -> u64 {
+pub(crate) fn get_u64(buf: &[u8], off: usize) -> u64 {
     u64::from_le_bytes([
         buf[off],
         buf[off + 1],
