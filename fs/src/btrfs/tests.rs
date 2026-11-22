@@ -2041,3 +2041,46 @@ fn a_verified_write_lands_and_its_checksum_matches() {
         "the device's bytes hash to the planned checksum"
     );
 }
+
+/// A served write, from bytes to a volume `btrfs check` accepts.
+///
+/// The whole path in one test, because the parts are not the point: data on
+/// the device, four leaves moved in one generation, the superblock last, and
+/// `btrfs check` deciding whether what is left is a volume.  A checksum tree
+/// whose leaf did not move, or a root that still names the old one, is what it
+/// reports.
+#[test]
+#[ignore = "needs a volume mkfs.btrfs wrote; scripts/check-btrfs-image.sh drives it"]
+fn a_served_write_passes_btrfs_check() {
+    let path = std::env::var("PROTOFIRE_BTRFS_IMAGE")
+        .expect("the check runs this test with a volume to mount");
+    let out =
+        std::env::var("PROTOFIRE_BTRFS_OUT_WRITE").expect("where to leave the written volume");
+
+    let image = std::fs::read(&path).expect("the volume mkfs.btrfs made");
+    let device: Arc<dyn BlockDevice> = MemoryBlockDevice::new("served", image, false);
+    let volume = BtrfsVolume::open(vec![device.clone()]).expect("open");
+
+    let sector = 4096usize;
+    let bytes: Vec<u8> = (0..sector).map(|i| (i % 251) as u8).collect();
+    volume
+        .write_file_verified("/large.bin", 0, &bytes)
+        .expect("the served write");
+
+    let mut whole = vec![0u8; device.block_count() as usize * device.block_size() as usize];
+    for lba in 0..device.block_count() {
+        let at = lba as usize * device.block_size() as usize;
+        device
+            .read_blocks(lba, &mut whole[at..at + device.block_size() as usize])
+            .expect("read back");
+    }
+    std::fs::write(&out, &whole).expect("leave the volume for btrfs check");
+
+    // And the reader that matters reopens it and reads the bytes.
+    let reopened: Arc<dyn BlockDevice> = MemoryBlockDevice::new("served-reopen", whole, true);
+    let again = BtrfsVolume::open(vec![reopened]).expect("reopen what was written");
+    let node = again.lookup("/large.bin").expect("the file");
+    let mut back = vec![0u8; sector];
+    assert_eq!(node.read(0, &mut back).expect("read"), sector);
+    assert_eq!(back, bytes, "a fresh mount returns the bytes written");
+}

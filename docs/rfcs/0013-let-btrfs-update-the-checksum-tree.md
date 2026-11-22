@@ -229,9 +229,14 @@ served.
   existing extent and answers the checksum items for them, and a real volume
   checks that the bytes reached the device and that the device's bytes hash to
   the planned checksums.
-- Not yet: writing that plan's leaf.  It is a claim, a `ROOT_ITEM` move, a
-  release and the superblock -- every piece exists, and joining them into one
-  served path is the change that would let `write` answer truthfully.
+- The served write: `write_file_verified` moves four leaves in one generation
+  -- the extent tree's, the free space tree's, the root tree's and the
+  checksum tree's -- releases the replaced blocks, and writes the superblock
+  last.  `btrfs check` accepts the volume it leaves, and a fresh mount returns
+  the bytes written.
+- Not yet: a syscall.  `write` still answers `PermissionDenied` on a Btrfs
+  volume, so this path is reachable from the host suite and from nothing
+  else.
 
 ## Unresolved questions
 

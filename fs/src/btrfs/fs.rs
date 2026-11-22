@@ -1661,26 +1661,58 @@ pub fn release_from_block_group(
 /// superblock is the last write.
 pub struct ClaimCommit {
     pub generation: u64,
-    /// The blocks the three replaced leaves were at, given back here.
-    pub released: [u64; 3],
-    /// Where each of the three new leaves goes, in the order they are written.
-    pub extent_at: u64,
-    pub free_space_at: u64,
-    pub root_at: u64,
-    pub extent_items: Vec<LeafItem>,
-    pub free_space_items: Vec<LeafItem>,
-    pub root_items: Vec<LeafItem>,
+    /// The blocks the replaced leaves were at, given back here.
+    pub released: Vec<u64>,
+    /// The blocks taken, in the order they are written, and the tree each
+    /// belongs to.  A claim that only moves the extent and free space trees
+    /// takes three; one that also writes a checksum leaf takes four.
+    pub taken: Vec<(u64, u64)>,
+    /// One item list per entry in `taken`, in the same order.
+    pub leaves: Vec<Vec<LeafItem>>,
 }
 
-/// The blocks the three leaves being replaced live at now.
+impl ClaimCommit {
+    /// The block the root tree's new leaf goes at, which the superblock names.
+    ///
+    /// Asked for **by tree**, not taken from the end of the list: a write adds
+    /// the checksum tree's leaf after the root tree's, and reading the last
+    /// entry pointed the superblock at a checksum leaf.  `btrfs check` called
+    /// that "could not setup extent tree", and it was right.
+    pub fn root_at(&self) -> u64 {
+        self.at_for(ROOT_TREE_OBJECTID)
+            .or_else(|| self.taken.last().map(|(at, _)| *at))
+            .unwrap_or_default()
+    }
+
+    /// The block one tree's new leaf goes at.
+    pub fn at_for(&self, tree: u64) -> Option<u64> {
+        self.taken
+            .iter()
+            .find(|(_, t)| *t == tree)
+            .map(|(at, _)| *at)
+    }
+}
+
+/// A leaf that moves in this claim: the block it is at now, and the tree it
+/// belongs to.
+///
+/// The tree matters twice: the block it is at is released, and the block it
+/// moves to gets a `TREE_BLOCK_REF` naming that tree.  `btrfs check` is what
+/// taught that; a claim that named one tree for all of them reported a
+/// backpointer mismatch on each.
 #[derive(Debug, Clone, Copy)]
-pub struct ReplacedRoots {
-    pub extent: u64,
-    pub free_space: u64,
-    pub root: u64,
+pub struct MovingLeaf {
+    pub tree: u64,
+    pub at: u64,
 }
 
-/// Compute a whole claim: three blocks taken, three given back, nine edits.
+/// Compute a whole claim, for any number of leaves that move.
+///
+/// Three is the shape a plain claim takes: the extent tree's leaf, the free
+/// space tree's, and the root tree's.  Four is the shape a served write takes:
+/// the checksum tree's leaf moves too.  The arithmetic is the same either way,
+/// and making it one function is what keeps a fourth block from being a
+/// second, subtly different transaction.
 #[allow(clippy::too_many_arguments)]
 pub fn plan_claim(
     groups: &[BlockGroup],
@@ -1690,29 +1722,29 @@ pub fn plan_claim(
     root_items: &[LeafItem],
     group_start: u64,
     group_len: u64,
-    replaced: ReplacedRoots,
+    moving: &[MovingLeaf],
     generation: u64,
     owner_root: u64,
     node_size: u32,
 ) -> Result<ClaimCommit, Error> {
     let len = node_size as u64;
+    if moving.is_empty() {
+        return Err(Error::InvalidArgument);
+    }
 
-    // Three blocks, each chosen from the free space tree with the ones
-    // already taken written out of it.  `choose_metadata_block` is the same
-    // choice a single claim makes, so a claim and a commit start in the same
-    // place, and each step sees the previous one's block as gone because the
-    // set it reads has been shrunk.
+    // One block per moving leaf, each chosen with the ones already taken
+    // written out of the free space it reads.
     let mut fst = free_space_items.to_vec();
     let mut free_now = free.to_vec();
     let mut groups_now = groups.to_vec();
-    let mut taken = Vec::with_capacity(3);
-    for _ in 0..3 {
+    let mut taken: Vec<(u64, u64)> = Vec::with_capacity(moving.len());
+    for leaf in moving {
         let at = choose_metadata_block(&groups_now, &free_now, node_size, len)?;
         let claim = Claim {
             block: at,
             len,
             generation,
-            owner_root,
+            owner_root: leaf.tree,
         };
         fst = apply_claim_to_free_space(&fst, group_start, &claim)?;
         shrink_free_space(&mut free_now, group_start, &claim)?;
@@ -1721,75 +1753,78 @@ pub fn plan_claim(
                 g.used = g.used.saturating_add(len);
             }
         }
-        taken.push(at);
+        taken.push((at, leaf.tree));
     }
 
-    let (extent_at, free_space_at, root_at) = (taken[0], taken[1], taken[2]);
-
-    // The blocks the three replaced leaves were at go back to the free space
-    // tree, and their extent items go with them.  A claim without this is a
-    // volume `btrfs check` reports as a reference mismatch: measured, it names
-    // the old extent leaf, the old root leaf and the old free space leaf.
-    let released = [replaced.extent, replaced.free_space, replaced.root];
-
-    // The extent tree: one metadata item per block, and `used` grows by three.
-    //
-    // Each block's `TREE_BLOCK_REF` names the tree that holds it, and the
-    // three are different trees: the extent leaf is tree 2's, the free space
-    // leaf is tree 10's, the root leaf is tree 1's.  Naming one tree for all
-    // three makes `btrfs check` report a backpointer mismatch on each, which
-    // is how this was found.
+    // The extent tree gains one item per block, each naming its own tree.
     let mut extent = extent_items.to_vec();
-    for (at, tree) in [
-        (extent_at, EXTENT_TREE_OBJECTID),
-        (free_space_at, FREE_SPACE_TREE_OBJECTID),
-        (root_at, ROOT_TREE_OBJECTID),
-    ] {
+    for (at, tree) in &taken {
         extent = apply_claim_to_extent_tree(
             &extent,
             &Claim {
-                block: at,
+                block: *at,
                 len,
                 generation,
-                owner_root: tree,
+                owner_root: *tree,
             },
         )?;
     }
+    let claimed = len * taken.len() as u64;
     extent = apply_claim_to_block_group(
         &extent,
         group_start,
         &Claim {
-            block: extent_at,
-            len: len * 3,
+            block: taken[0].0,
+            len: claimed,
             generation,
             owner_root,
         },
     )?;
 
-    // The releases: each replaced block loses its metadata item and goes back
-    // to its group's free space.  `used` falls by their total in one edit,
-    // because the group's count is one number and three subtractions would be
-    // three chances to get it wrong.
-    for old in released {
-        extent = apply_release_to_extent_tree(&extent, old)?;
-        fst = apply_release_to_free_space(&fst, group_start, group_len, old, len)?;
+    // Every replaced block goes back: its extent item out, its range in.
+    let mut released = Vec::with_capacity(moving.len());
+    for leaf in moving {
+        extent = apply_release_to_extent_tree(&extent, leaf.at)?;
+        fst = apply_release_to_free_space(&fst, group_start, group_len, leaf.at, len)?;
+        released.push(leaf.at);
     }
-    extent = release_from_block_group(&extent, group_start, len * 3)?;
+    extent = release_from_block_group(&extent, group_start, claimed)?;
 
-    // The root tree: two trees moved.  The root tree's own move is the
-    // superblock's.
-    let mut root = apply_root_move(root_items, EXTENT_TREE_OBJECTID, extent_at, generation)?;
-    root = apply_root_move(&root, FREE_SPACE_TREE_OBJECTID, free_space_at, generation)?;
+    // The root tree: every tree but the root tree has its `ROOT_ITEM` moved
+    // here; the root tree's own is the superblock's.
+    let mut root = root_items.to_vec();
+    for (at, tree) in &taken {
+        if *tree != ROOT_TREE_OBJECTID {
+            root = apply_root_move(&root, *tree, *at, generation)?;
+        }
+    }
 
+    // The leaves, in the order `taken` lists them.  A tree this function
+    // does not compute -- the checksum tree, when a write moves its leaf --
+    // is refused rather than filled with another tree's items: writing the
+    // wrong list into a tree is a corrupt volume, and the caller that has the
+    // list is the one that must say so.
+    let mut leaves: Vec<Vec<LeafItem>> = Vec::with_capacity(taken.len());
+    for (_, tree) in &taken {
+        // A tree this function does not compute -- the checksum tree, when a
+        // write moves its leaf -- gets an empty list here, and the caller
+        // pushes the real one.  `taken` and `leaves` are kept the same length
+        // so the caller's push lands in the right place; writing an empty
+        // leaf is not possible because the caller fills it before
+        // `commit_claim` runs, and `write_leaf` refuses a leaf with no items.
+        let items = match *tree {
+            EXTENT_TREE_OBJECTID => extent.clone(),
+            FREE_SPACE_TREE_OBJECTID => fst.clone(),
+            ROOT_TREE_OBJECTID => root.clone(),
+            _ => Vec::new(),
+        };
+        leaves.push(items);
+    }
     Ok(ClaimCommit {
         generation,
         released,
-        extent_at,
-        free_space_at,
-        root_at,
-        extent_items: extent,
-        free_space_items: fst,
-        root_items: root,
+        taken,
+        leaves,
     })
 }
 

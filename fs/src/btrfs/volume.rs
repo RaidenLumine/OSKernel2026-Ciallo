@@ -513,11 +513,20 @@ impl BtrfsVolume {
             &root_items,
             group.start,
             group.length,
-            fs::ReplacedRoots {
-                extent: extent_root.root_bytenr,
-                free_space: fst_root.root_bytenr,
-                root: self.sb.root_tree_root,
-            },
+            &[
+                fs::MovingLeaf {
+                    tree: EXTENT_TREE_OBJECTID,
+                    at: extent_root.root_bytenr,
+                },
+                fs::MovingLeaf {
+                    tree: FREE_SPACE_TREE_OBJECTID,
+                    at: fst_root.root_bytenr,
+                },
+                fs::MovingLeaf {
+                    tree: ROOT_TREE_OBJECTID,
+                    at: self.sb.root_tree_root,
+                },
+            ],
             generation,
             owner_root,
             node_size,
@@ -530,38 +539,31 @@ impl BtrfsVolume {
     /// superblock names the root tree's new leaf, so a crash before that last
     /// write leaves the volume reading as it did.
     pub fn commit_claim(&self, plan: &fs::ClaimCommit) -> Result<()> {
-        let reader = self.reader();
-        let node_size = self.sb.node_size;
-        let extent_root = fs::find_tree_root_item(&reader, &self.sb, EXTENT_TREE_OBJECTID)?
-            .ok_or(Error::Unsupported)?;
-        let fields = fs::fields_of(&reader.read(extent_root.root_bytenr, node_size)?.2)
-            .ok_or(Error::InvalidArgument)?;
+        // `plan.taken` says where each leaf goes and which tree it belongs to;
+        // `plan.leaves` says what is in it.  Writing them in the order the
+        // plan lists is the order the format needs: every block is on the
+        // device before the superblock names the root tree's new leaf.
+        let fields = {
+            let reader = self.reader();
+            let extent_root = fs::find_tree_root_item(&reader, &self.sb, EXTENT_TREE_OBJECTID)?
+                .ok_or(Error::Unsupported)?;
+            fs::fields_of(&reader.read(extent_root.root_bytenr, self.sb.node_size)?.2)
+                .ok_or(Error::InvalidArgument)?
+        };
 
-        self.write_leaf(&fs::LeafWrite {
-            logical: plan.extent_at,
-            generation: plan.generation,
-            fields: fields.clone(),
-            owner: EXTENT_TREE_OBJECTID,
-            items: plan.extent_items.clone(),
-        })?;
-        self.write_leaf(&fs::LeafWrite {
-            logical: plan.free_space_at,
-            generation: plan.generation,
-            fields: fields.clone(),
-            owner: FREE_SPACE_TREE_OBJECTID,
-            items: plan.free_space_items.clone(),
-        })?;
-        self.write_leaf(&fs::LeafWrite {
-            logical: plan.root_at,
-            generation: plan.generation,
-            fields,
-            owner: ROOT_TREE_OBJECTID,
-            items: plan.root_items.clone(),
-        })?;
+        for ((at, tree), items) in plan.taken.iter().zip(&plan.leaves) {
+            self.write_leaf(&fs::LeafWrite {
+                logical: *at,
+                generation: plan.generation,
+                fields: fields.clone(),
+                owner: *tree,
+                items: items.clone(),
+            })?;
+        }
 
         let mut sb = [0u8; fs::SUPERBLOCK_SIZE];
         fs::read_superblock_bytes(&self.devices[0], &mut sb)?;
-        self.write_superblock(plan.generation, plan.root_at, 0, &mut sb)
+        self.write_superblock(plan.generation, plan.root_at(), 0, &mut sb)
     }
 
     /// The checksum tree's items, and where its leaf is.
@@ -665,6 +667,117 @@ impl BtrfsVolume {
         )?;
 
         self.plan_write_checksums(ext.disk_bytenr, offset - ext.offset, bytes)
+    }
+
+    /// Plan a served write's transaction: four leaves move.
+    ///
+    /// The three a plain claim moves, plus the checksum tree's -- and the
+    /// checksum leaf's items are the ones a write computed, so this is where
+    /// the data write becomes a volume update.
+    pub fn plan_write_transaction(
+        &self,
+        checksum_items: Vec<fs::LeafItem>,
+    ) -> Result<fs::ClaimCommit> {
+        let generation = self.sb.generation + 1;
+        let reader = self.reader();
+        let node_size = self.sb.node_size;
+
+        let extent_root = fs::find_tree_root_item(&reader, &self.sb, EXTENT_TREE_OBJECTID)?
+            .ok_or(Error::Unsupported)?;
+        let fst_root = fs::find_tree_root_item(&reader, &self.sb, FREE_SPACE_TREE_OBJECTID)?
+            .ok_or(Error::Unsupported)?;
+        let csum_root = fs::find_tree_root_item(&reader, &self.sb, CSUM_TREE_OBJECTID)?
+            .ok_or(Error::Unsupported)?;
+        if self.sb.root_level != 0
+            || extent_root.root_level != 0
+            || fst_root.root_level != 0
+            || csum_root.root_level != 0
+        {
+            return Err(Error::Unsupported);
+        }
+
+        let extent_items = fs::items_of(
+            &reader.read(extent_root.root_bytenr, node_size)?.2,
+            node_size,
+        )?;
+        let fst_items = fs::items_of(&reader.read(fst_root.root_bytenr, node_size)?.2, node_size)?;
+        let root_items = fs::items_of(
+            &reader.read(self.sb.root_tree_root, node_size)?.2,
+            node_size,
+        )?;
+
+        let groups = self.block_groups()?;
+        let free = self.free_space()?;
+        let group = groups
+            .iter()
+            .find(|g| g.flags & BLOCK_GROUP_METADATA != 0)
+            .ok_or(Error::Unsupported)?
+            .clone();
+
+        let moving = [
+            fs::MovingLeaf {
+                tree: EXTENT_TREE_OBJECTID,
+                at: extent_root.root_bytenr,
+            },
+            fs::MovingLeaf {
+                tree: FREE_SPACE_TREE_OBJECTID,
+                at: fst_root.root_bytenr,
+            },
+            fs::MovingLeaf {
+                tree: ROOT_TREE_OBJECTID,
+                at: self.sb.root_tree_root,
+            },
+            fs::MovingLeaf {
+                tree: CSUM_TREE_OBJECTID,
+                at: csum_root.root_bytenr,
+            },
+        ];
+
+        let mut plan = fs::plan_claim(
+            &groups,
+            &free,
+            &extent_items,
+            &fst_items,
+            &root_items,
+            group.start,
+            group.length,
+            &moving,
+            generation,
+            CSUM_TREE_OBJECTID,
+            node_size,
+        )?;
+        // The fourth block is already in `taken`, with an empty leaf; the
+        // caller's items fill it.
+        let index = plan
+            .taken
+            .iter()
+            .position(|(_, tree)| *tree == CSUM_TREE_OBJECTID)
+            .ok_or(Error::InvalidArgument)?;
+        if plan.leaves.len() != plan.taken.len() {
+            return Err(Error::InvalidArgument);
+        }
+        plan.leaves[index] = checksum_items;
+        Ok(plan)
+    }
+
+    /// Write into an existing uncompressed extent, and make the checksums a
+    /// commit.
+    ///
+    /// This is [RFC
+    /// 0012](../../../docs/rfcs/
+    /// 0012-let-btrfs-write-into-an-uncompressed-extent.md)'s write served
+    /// honestly end to end: the data reaches the device, the checksums for
+    /// exactly the sectors it touched are computed, and then **four** leaves
+    /// move in one generation -- the extent tree's, the free space tree's, the
+    /// root tree's and the checksum tree's -- with the superblock written last.
+    ///
+    /// The four are what a served write costs.  A plain claim moves three; the
+    /// fourth is the checksum leaf, and without it the data on the device
+    /// would disagree with the tree that says whether it is intact.
+    pub fn write_file_verified(&self, path: &str, offset: u64, bytes: &[u8]) -> Result<()> {
+        let checksum_items = self.write_file_and_plan_checksums(path, offset, bytes)?;
+        let plan = self.plan_write_transaction(checksum_items)?;
+        self.commit_claim(&plan)
     }
 
     /// The checksum items after a write, for the plan to carry.

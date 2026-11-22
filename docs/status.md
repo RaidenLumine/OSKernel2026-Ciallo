@@ -3797,9 +3797,24 @@ and the CRC32C of the device's own bytes at the extent's address equals the
 checksum the plan carries.  A write that updated one and not the other would
 pass one of those and fail the other.
 
-The last step is not in the tree: writing that plan's leaf is a claim, a
-`ROOT_ITEM` move, a release and the superblock, and it is the change after
-this one.
+**A served write moves four leaves and `btrfs check` accepts the result.**
+`write_file_verified` is the whole path: the data goes to the device, the
+checksums for exactly its sectors are computed, and then four leaves move in
+one generation -- the extent tree's, the free space tree's, the root tree's
+and the checksum tree's -- with the replaced blocks released and the
+superblock written last.  `scripts/check-btrfs-image.sh` hands the volume it
+left to `btrfs-progs` and reads `btrfs check accepted the volume the served
+write left`, and a fresh mount of the same bytes returns the bytes written.
+
+Generalising the plan to N leaves is what this cost, and it found a defect
+that a three-leaf claim could not: the superblock named the **last** block the
+plan took, which for a write is the checksum leaf.  `btrfs check` said "could
+not setup extent tree", and it was right -- the superblock pointed at a
+checksum leaf.  The root's block is now asked for by tree and not by position.
+
+What is still not served is a syscall: `write` answers `PermissionDenied` on a
+Btrfs volume, and `write_file_verified` is reachable from the host suite and
+from nothing else.  RFC 0012's debt is a library's now, not a format's.
 
 `xfs` writes into the extents a file already has, and nothing else.  Its own
 module header names what a **full** write path needs -- "allocation,
