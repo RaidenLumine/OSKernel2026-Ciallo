@@ -216,6 +216,19 @@ so a crash point leaves a volume whose root names a block it never wrote.
 superblock-last ordering is the format's convention and a crash injected
 between two writes is a test this tree can build; a power cycle is not.
 
+## Where this stands
+
+The pieces are in the tree and each is proven, and the write itself is not
+served.
+
+- The allocator: [RFC 0014](0014-let-btrfs-allocate-a-metadata-block.md) is
+  implemented, and `btrfs check` accepts the volumes a claim leaves.
+- The checksum update: `apply_csum_update` recomputes exactly the sectors a
+  write touched, checked against a real volume's own `EXTENT_CSUM` item.
+- Not yet: a caller that writes the data and then the checksum leaf in one
+  generation.  The edits exist and the transaction exists; joining them into
+  one served path is the change that would let `write` answer truthfully.
+
 ## Unresolved questions
 
 - **The allocator's own document.**  Extent items and block groups are a

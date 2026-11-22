@@ -28,6 +28,7 @@ use super::types::Item;
 use super::types::KEY_BLOCK_GROUP_ITEM;
 use super::types::KEY_CHUNK_ITEM;
 use super::types::KEY_DIR_ITEM;
+use super::types::KEY_EXTENT_CSUM;
 use super::types::KEY_EXTENT_DATA;
 use super::types::KEY_EXTENT_ITEM;
 use super::types::KEY_FREE_SPACE_BITMAP;
@@ -1512,6 +1513,97 @@ pub fn apply_release_to_free_space(
         }
     }
     out.sort_by(|a, b| a.key.cmp(&b.key));
+    Ok(out)
+}
+
+/// Recompute the checksums of the sectors a write touched, and put them in
+/// the `EXTENT_CSUM` item that holds them.
+///
+/// This is what makes [RFC
+/// 0012](../../../docs/rfcs/0012-let-btrfs-write-into-an-uncompressed-extent.
+/// md)'s write honest: the bytes land, and the checksum tree says so
+/// afterwards. Measured on a volume `mkfs.btrfs` made, the item is keyed by the
+/// data's logical address at objectid `EXTENT_CSUM_OBJECTID` and type 128, its
+/// payload is one 4-byte CRC32C per sector, and a CRC32C over the sector's
+/// bytes equals the stored value.
+///
+/// The item covers a whole extent's worth of sectors, so the write has to
+/// find the sectors it touches **within** that item and not rewrite the ones
+/// it did not.
+pub struct CsumUpdate {
+    /// The logical address of the data the write went into.
+    pub data_logical: u64,
+    /// Where in that data the write started, in bytes.
+    pub offset: u64,
+    /// **The whole sectors** the write touched, already assembled.
+    ///
+    /// `offset` and `len` are sector-aligned, and `sectors` holds every byte
+    /// of every sector they cover: the write's own bytes and, for a partially
+    /// covered sector, what was there before.  This is a caller's job because
+    /// this function has no device to read, and a checksum computed over a
+    /// sector with zeroes where the old bytes were is a checksum `btrfs
+    /// check` reports.
+    pub sectors: Vec<u8>,
+}
+
+/// Apply a checksum update to the checksum tree's items.
+///
+/// Answers the items as they should be, so the caller writes a leaf rather
+/// than a device.  A write that falls outside every `EXTENT_CSUM` item is
+/// refused: a data block with no checksum entry is one `btrfs check` reports,
+/// and inventing an item here would mean inventing the extent's identity.
+pub fn apply_csum_update(
+    items: &[LeafItem],
+    update: &CsumUpdate,
+    sector_size: u32,
+) -> Result<Vec<LeafItem>, Error> {
+    if sector_size == 0 || update.sectors.is_empty() {
+        return Err(Error::InvalidArgument);
+    }
+    let sector = sector_size as u64;
+    let sectors = update.sectors.len() as u64 / sector;
+    if sectors == 0 || !(update.sectors.len() as u64).is_multiple_of(sector) {
+        return Err(Error::InvalidArgument);
+    }
+
+    let start = update.data_logical + update.offset;
+    let end = start + update.sectors.len() as u64;
+
+    let mut out: Vec<LeafItem> = Vec::with_capacity(items.len());
+    let mut done = false;
+    for item in items {
+        if item.key.ty != KEY_EXTENT_CSUM {
+            out.push(item.clone());
+            continue;
+        }
+        let item_start = item.key.offset;
+        let item_end = item_start + item.data.len() as u64 * sector;
+        if start < item_start || end > item_end {
+            out.push(item.clone());
+            continue;
+        }
+        // The sectors this write touched, and only those.
+        let first = ((start - item_start) / sector) as usize;
+        let mut data = item.data.clone();
+        for i in 0..sectors as usize {
+            let at = (first + i) * 4;
+            if at + 4 > data.len() {
+                return Err(Error::InvalidArgument);
+            }
+            let from = i * sector as usize;
+            data[at..at + 4].copy_from_slice(
+                &crc32c(&update.sectors[from..from + sector as usize]).to_le_bytes(),
+            );
+        }
+        out.push(LeafItem {
+            key: item.key.clone(),
+            data,
+        });
+        done = true;
+    }
+    if !done {
+        return Err(Error::InvalidArgument);
+    }
     Ok(out)
 }
 

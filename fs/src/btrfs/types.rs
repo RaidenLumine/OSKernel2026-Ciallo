@@ -288,6 +288,12 @@ pub const KEY_FREE_SPACE_EXTENT: u8 = 199;
 pub const KEY_FREE_SPACE_BITMAP: u8 = 200;
 /// A tree block's only reference: the root that owns it.
 pub const KEY_TREE_BLOCK_REF: u8 = 176;
+/// A data block's checksums.  The key's objectid is `EXTENT_CSUM_OBJECTID`
+/// (`-10`) and its offset is the data's logical address; the payload is one
+/// CRC32C per sector, in sector order.
+pub const KEY_EXTENT_CSUM: u8 = 128;
+/// The objectid every `EXTENT_CSUM` item carries: `-10`, the largest `u64`.
+pub const EXTENT_CSUM_OBJECTID: u64 = u64::MAX - 9;
 
 /// `EXTENT_FLAG_TREE_BLOCK`: the item describes a tree block, not file data.
 pub const EXTENT_FLAG_TREE_BLOCK: u64 = 1 << 1;

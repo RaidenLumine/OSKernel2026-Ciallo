@@ -3776,6 +3776,19 @@ The root tree is the recursion's top and the superblock is what names it:
 measured, its leaf holds items for trees 2, 4, 5, 7, 9, 10 and the data reloc
 tree, and none for tree 1.
 
+**A data write's checksums can be brought up to date.**  `apply_csum_update`
+takes the checksum tree's items and a write, and answers them with the
+touched sectors' CRC32C recomputed and every other sector's left exactly as it
+was.  Verified against a real volume's own `EXTENT_CSUM` item: the first
+sector's checksum is still the one `mkfs.btrfs` shipped, and the second's is
+the CRC32C of the bytes written.  The rule that makes it a checksum and not an
+approximation: a checksum is over a **whole sector**, so the caller supplies
+whole sectors and a ragged length is refused.
+
+What this is not yet is a served write: the bits are there and nothing on the
+syscall path reaches them, so `write` still answers `PermissionDenied` on a
+Btrfs volume.
+
 `xfs` writes into the extents a file already has, and nothing else.  Its own
 module header names what a **full** write path needs -- "allocation,
 transaction, journal commit, the format's hardest third" -- and an in-place

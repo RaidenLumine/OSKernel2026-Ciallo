@@ -1804,3 +1804,170 @@ fn a_committed_claim_is_a_volume_btrfs_check_accepts() {
         "the reopened volume still has its block groups"
     );
 }
+
+/// The checksum update: only the sectors a write touched change.
+///
+/// The item covers a whole extent, so a write to its second sector must leave
+/// the first one's checksum exactly as it was.  A function that recomputed
+/// every entry would pass a "the write's checksum is right" test and fail a
+/// volume whose untouched data stopped checking out.
+mod csum_tests {
+    use crate::btrfs::fs::CsumUpdate;
+    use crate::btrfs::fs::LeafItem;
+    use crate::btrfs::fs::apply_csum_update;
+    use crate::btrfs::types::EXTENT_CSUM_OBJECTID;
+    use crate::btrfs::types::KEY_EXTENT_CSUM;
+    use crate::btrfs::types::Key;
+    use abi::Error;
+    use alloc::vec;
+    use alloc::vec::Vec;
+    use crypto::crc32c;
+
+    const SECTOR: u32 = 4096;
+
+    fn csum_item(logical: u64, sectors: u32) -> LeafItem {
+        LeafItem {
+            key: Key {
+                objectid: EXTENT_CSUM_OBJECTID,
+                ty: KEY_EXTENT_CSUM,
+                offset: logical,
+            },
+            data: vec![0xAAu8; sectors as usize * 4],
+        }
+    }
+
+    fn stored(item: &LeafItem, index: usize) -> u32 {
+        u32::from_le_bytes(item.data[index * 4..index * 4 + 4].try_into().unwrap())
+    }
+
+    /// A write to the second sector changes that sector's checksum and leaves
+    /// the first one's byte for byte.
+    #[test]
+    fn only_the_written_sectors_change() {
+        let items = vec![csum_item(0x10_0000, 4)];
+        let sector_two: Vec<u8> = (0..SECTOR).map(|i| (i % 251) as u8).collect();
+        let update = CsumUpdate {
+            data_logical: 0x10_0000,
+            offset: SECTOR as u64,
+            sectors: sector_two.clone(),
+        };
+        let out = apply_csum_update(&items, &update, SECTOR).expect("ok");
+        assert_eq!(out.len(), 1);
+        assert_eq!(
+            stored(&out[0], 0),
+            0xAAAA_AAAA,
+            "an untouched sector's checksum must not move"
+        );
+        assert_eq!(
+            stored(&out[0], 1),
+            crc32c(&sector_two),
+            "the written sector's checksum is over its bytes"
+        );
+        assert_eq!(stored(&out[0], 2), 0xAAAA_AAAA, "and so must the third");
+        assert_eq!(stored(&out[0], 3), 0xAAAA_AAAA, "and the fourth");
+    }
+
+    /// A write outside every item is refused: a data block with no checksum
+    /// entry is what `btrfs check` reports, and inventing one here would mean
+    /// inventing the extent's identity.
+    #[test]
+    fn a_write_outside_every_item_is_refused() {
+        let items = vec![csum_item(0x10_0000, 1)];
+        let update = CsumUpdate {
+            data_logical: 0x20_0000,
+            offset: 0,
+            sectors: vec![0u8; SECTOR as usize],
+        };
+        assert!(matches!(
+            apply_csum_update(&items, &update, SECTOR),
+            Err(Error::InvalidArgument)
+        ));
+    }
+
+    /// A write that only partly covers its last item is refused rather than
+    /// writing past the item's checksums.
+    #[test]
+    fn a_write_past_the_item_is_refused() {
+        let items = vec![csum_item(0x10_0000, 1)];
+        let update = CsumUpdate {
+            data_logical: 0x10_0000,
+            offset: 0,
+            sectors: vec![0u8; SECTOR as usize * 2],
+        };
+        assert!(matches!(
+            apply_csum_update(&items, &update, SECTOR),
+            Err(Error::InvalidArgument)
+        ));
+    }
+
+    /// A sector count that is not whole sectors is refused: a checksum is
+    /// over a sector, and half of one has no meaning.
+    #[test]
+    fn a_ragged_length_is_refused() {
+        let items = vec![csum_item(0x10_0000, 4)];
+        let update = CsumUpdate {
+            data_logical: 0x10_0000,
+            offset: 0,
+            sectors: vec![0u8; 4000],
+        };
+        assert!(matches!(
+            apply_csum_update(&items, &update, SECTOR),
+            Err(Error::InvalidArgument)
+        ));
+    }
+}
+
+/// The checksum update, against a volume `mkfs.btrfs` made.
+///
+/// The host tests above state the rule on constructed items.  This takes the
+/// **real** `EXTENT_CSUM` item out of the check's volume, asks for a write to
+/// its second sector, and checks that the first sector's checksum is still the
+/// one the volume shipped -- and that the new one is the CRC32C of the bytes
+/// that were written.  A function that recomputed every entry would pass a
+/// host test and fail this one.
+#[test]
+#[ignore = "needs a volume mkfs.btrfs wrote; scripts/check-btrfs-image.sh drives it"]
+fn a_csum_update_on_a_real_volume_touches_one_sector() {
+    let path = std::env::var("PROTOFIRE_BTRFS_IMAGE")
+        .expect("the check runs this test with a volume to mount");
+    let image = std::fs::read(&path).expect("the volume mkfs.btrfs made");
+    let device: Arc<dyn BlockDevice> = MemoryBlockDevice::new("csum", image, true);
+    let volume = BtrfsVolume::open(vec![device]).expect("open");
+
+    let sector = 4096usize;
+    let (_, items) = volume.checksum_tree().expect("the checksum tree");
+    assert!(!items.is_empty(), "the volume has a checksum item");
+
+    let item = &items[0];
+    assert_eq!(
+        item.key.objectid,
+        crate::btrfs::types::EXTENT_CSUM_OBJECTID,
+        "the item's objectid is -10, as the format says"
+    );
+    let before = item.data.clone();
+    assert!(before.len() >= 8, "the item covers at least two sectors");
+
+    // A write to the item's second sector.
+    let bytes: Vec<u8> = (0..sector).map(|i| (i % 251) as u8).collect();
+    let data_logical = item.key.offset;
+    let out = volume
+        .plan_checksum_update(data_logical, sector as u64, &bytes)
+        .expect("the checksum plan");
+
+    assert_eq!(
+        &out[0].data[0..4],
+        &before[0..4],
+        "the first sector's checksum must not move"
+    );
+    let got = u32::from_le_bytes(out[0].data[4..8].try_into().unwrap());
+    assert_eq!(
+        got,
+        crc32c(&bytes),
+        "the written sector's checksum is over its own bytes"
+    );
+    assert_ne!(
+        &out[0].data[4..8],
+        &before[4..8],
+        "and it is not the value that was there"
+    );
+}

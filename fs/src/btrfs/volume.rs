@@ -60,6 +60,7 @@ use super::fs::ChunkMap;
 use super::fs::Claim;
 use super::fs::ClaimPlan;
 use super::types::BLOCK_GROUP_METADATA;
+use super::types::CSUM_TREE_OBJECTID;
 use super::types::EXTENT_TREE_OBJECTID;
 use super::types::ExtentData;
 use super::types::FEATURE_COMPAT_RO_FREE_SPACE_TREE;
@@ -561,6 +562,48 @@ impl BtrfsVolume {
         let mut sb = [0u8; fs::SUPERBLOCK_SIZE];
         fs::read_superblock_bytes(&self.devices[0], &mut sb)?;
         self.write_superblock(plan.generation, plan.root_at, 0, &mut sb)
+    }
+
+    /// The checksum tree's items, and where its leaf is.
+    ///
+    /// RFC 0013's project starts here: the item that holds a data block's
+    /// checksums is in this tree, keyed by the block's logical address.
+    pub fn checksum_tree(&self) -> Result<(u64, Vec<fs::LeafItem>)> {
+        let reader = self.reader();
+        let root = fs::find_tree_root_item(&reader, &self.sb, CSUM_TREE_OBJECTID)?
+            .ok_or(Error::Unsupported)?;
+        if root.root_level != 0 {
+            return Err(Error::Unsupported);
+        }
+        let items = fs::items_of(
+            &reader.read(root.root_bytenr, self.sb.node_size)?.2,
+            self.sb.node_size,
+        )?;
+        Ok((root.root_bytenr, items))
+    }
+
+    /// The checksum tree's items after a write, without writing anything.
+    ///
+    /// The planning half of RFC 0013's update: the caller says which data
+    /// block at which offset now holds which whole sectors, and this answers
+    /// the checksum items as they should be.  A caller that then writes the
+    /// leaf has a volume whose data checksums are current.
+    pub fn plan_checksum_update(
+        &self,
+        data_logical: u64,
+        offset: u64,
+        sectors: &[u8],
+    ) -> Result<Vec<fs::LeafItem>> {
+        let (_, items) = self.checksum_tree()?;
+        fs::apply_csum_update(
+            &items,
+            &fs::CsumUpdate {
+                data_logical,
+                offset,
+                sectors: sectors.to_vec(),
+            },
+            self.sb.sector_size,
+        )
     }
 
     /// Build a leaf from `items` and write it to `logical`, at every copy.
