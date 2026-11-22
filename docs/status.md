@@ -3700,6 +3700,18 @@ happen to hold aligned ranges: an unaligned range is served from the first
 aligned offset, a range too short after rounding is skipped, a data group is
 never chosen, no room is `NoSpace`, and the choice is the lowest that fits.
 
+**Writing a node is in the tree, and it writes every DUP copy.**
+`write_node` stamps a node's `bytenr`, its `generation` and its checksum, then
+writes it to **every** physical place the chunk map gives for that logical
+address.  The last part is the mechanism: the metadata chunk on a volume
+`mkfs.btrfs` made is DUP with stripes 32 MiB apart, so a write that updated
+one copy would leave the volume's own redundancy disagreeing with itself, and
+a reader taking the other stripe would see the old block.  On a real volume
+the check asserts that both copies carry the new generation, that both carry a
+checksum `crc32c(node[32..])` agrees with, and that the trees already there
+still read back through the same verification.  Writing one copy fails it, and
+so does hashing the wrong byte range.
+
 Claiming and releasing is not in the tree: [RFC
 0014](rfcs/0014-let-btrfs-allocate-a-metadata-block.md) is the decision for
 that half, and it waits on RFC 0013's transaction.

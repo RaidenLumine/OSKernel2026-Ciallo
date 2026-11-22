@@ -914,8 +914,8 @@ fn a_volume_mkfs_btrfs_wrote_is_read() {
     let large = std::fs::read(&large_path).expect("the large file the check made");
 
     let image = std::fs::read(&path).expect("the volume mkfs.btrfs made");
-    let device: Arc<dyn BlockDevice> = MemoryBlockDevice::new("real-btrfs", image, true);
-    let volume = BtrfsVolume::open(vec![device]).expect("open a volume mkfs.btrfs wrote");
+    let device: Arc<dyn BlockDevice> = MemoryBlockDevice::new("real-btrfs", image, false);
+    let volume = BtrfsVolume::open(vec![device.clone()]).expect("open a volume mkfs.btrfs wrote");
 
     // The names the host injected, listed through the driver.
     let mut names = Vec::new();
@@ -1026,6 +1026,63 @@ fn a_volume_mkfs_btrfs_wrote_is_read() {
     assert!(
         !used.contains(&chosen),
         "the chosen block {chosen:#x} is already named by an extent item"
+    );
+
+    // Writing a node, which is the first thing this driver does to Btrfs
+    // metadata.  What it has to get right is the DUP copies: the metadata
+    // chunk keeps two stripes 32 MiB apart holding the same bytes, and a
+    // write that updated one would leave the volume's own redundancy
+    // disagreeing with itself.
+    let copies = volume.copies_of(chosen);
+    assert_eq!(
+        copies, 2,
+        "the metadata chunk is DUP on the measured volume; it reported {copies} copies"
+    );
+    let node_size = 16384usize;
+    let generation = 4_242u64;
+    let mut node = vec![0xA5u8; node_size];
+    volume
+        .write_node(chosen, generation, &mut node)
+        .expect("write the node to every copy");
+
+    // Both physical copies changed, and both hold the stamped header with a
+    // checksum the next reader would accept.
+    for (dev_index, physical) in volume.physical_copies(chosen) {
+        assert_eq!(dev_index, 0, "the measured volume has one device");
+        let mut back = vec![0u8; node_size];
+        for i in 0..(node_size / 512) {
+            device
+                .read_blocks(physical / 512 + i as u64, &mut back[i * 512..(i + 1) * 512])
+                .expect("read the copy back");
+        }
+        assert_eq!(
+            u64::from_le_bytes(back[48..56].try_into().unwrap()),
+            chosen,
+            "the copy at {physical:#x} did not get the new bytenr"
+        );
+        assert_eq!(
+            u64::from_le_bytes(back[80..88].try_into().unwrap()),
+            generation,
+            "the copy at {physical:#x} did not get the transaction's generation"
+        );
+        let stored = u32::from_le_bytes(back[0..4].try_into().unwrap());
+        assert_eq!(
+            stored,
+            crc32c(&back[32..]),
+            "the copy at {physical:#x} carries a checksum the next reader would refuse"
+        );
+    }
+
+    // The reader the write exists to satisfy: read the volume's own nodes back
+    // through `read_node`'s checksum verification.  The block just written is
+    // not in any tree, so this reads the trees that **are**, which is what
+    // says the write did not disturb them and that the checksum rule the
+    // writer applies is the one the reader enforces.
+    let fresh = volume.block_groups().expect("the trees still read back");
+    assert_eq!(
+        fresh.len(),
+        groups.len(),
+        "the write changed the extent tree's block group count"
     );
 }
 

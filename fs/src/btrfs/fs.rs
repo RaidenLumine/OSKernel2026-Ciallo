@@ -958,6 +958,81 @@ impl ChunkMap {
             None
         }
     }
+
+    /// Every physical place one logical address lives.
+    ///
+    /// [`Self::translate`] answers the first, which is what a read needs; a
+    /// **write** needs all of them, because a DUP chunk keeps two stripes
+    /// holding the same bytes and updating one leaves the volume's own
+    /// redundancy disagreeing with itself.  Measured on a volume
+    /// `mkfs.btrfs` made: its metadata chunk is at logical `0x1d00000` with
+    /// stripes at physical `0x2500000` and `0x4500000`, 32 MiB apart, and
+    /// both copies of a leaf there were byte-identical.
+    pub fn translate_all(&self, logical: u64) -> Vec<(usize, u64)> {
+        let mut out = Vec::new();
+        // `entries` is sorted by `logical_start`, and a chunk's stripes are
+        // adjacent in it, so this scans the run that covers `logical`.
+        for entry in &self.entries {
+            if logical >= entry.logical_start && logical < entry.logical_end {
+                out.push((
+                    entry.dev_index,
+                    entry.physical_base + (logical - entry.logical_start),
+                ));
+            }
+        }
+        out
+    }
+
+    /// How many copies of one logical address this volume keeps.
+    pub fn copies_of(&self, logical: u64) -> usize {
+        self.translate_all(logical).len()
+    }
+}
+
+// Writing a node
+
+/// Stamp a node's header and checksum, then write it to **every** copy of
+/// its logical address.
+///
+/// The header is written here rather than by the caller because three of its
+/// fields are the ones a copy-on-write update exists to change: `bytenr` is
+/// the block's new address, `generation` is the transaction's, and the
+/// checksum must be recomputed over the new bytes or the next reader refuses
+/// the block.
+///
+/// A DUP chunk keeps two stripes holding the same bytes, so a write that
+/// updated one would leave the volume's own redundancy disagreeing with
+/// itself -- and a reader picking the other stripe would see the old block.
+pub fn write_node(
+    devices: &[Arc<dyn BlockDevice>],
+    map: &ChunkMap,
+    logical: u64,
+    node_size: u32,
+    generation: u64,
+    node: &mut [u8],
+) -> Result<(), Error> {
+    if node.len() != node_size as usize || node.len() < NODE_HEADER_SIZE {
+        return Err(Error::InvalidArgument);
+    }
+    // Header fields, at the offsets `struct btrfs_header` has: bytenr at 48,
+    // generation at 80.  owner, nritems and level are the caller's, because
+    // they describe the tree the node belongs to and not the write.
+    node[48..56].copy_from_slice(&logical.to_le_bytes());
+    node[80..88].copy_from_slice(&generation.to_le_bytes());
+    // The checksum covers byte 32 on; the 32-byte csum field is excluded.
+    let computed = crc32c(&node[32..]);
+    node[0..4].copy_from_slice(&computed.to_le_bytes());
+    node[4..32].fill(0);
+
+    let copies = map.translate_all(logical);
+    if copies.is_empty() {
+        return Err(Error::InvalidArgument);
+    }
+    for (dev_index, physical) in copies {
+        let device = devices.get(dev_index).ok_or(Error::InvalidArgument)?;
+        write_device_bytes(device, physical, node)?;
+    }
+    Ok(())
 }
 
 // Byte I/O

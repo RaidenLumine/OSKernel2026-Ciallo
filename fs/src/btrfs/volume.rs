@@ -406,6 +406,33 @@ impl BtrfsVolume {
         fs::choose_metadata_block(&groups, &free, self.sb.node_size, len)
     }
 
+    /// Write a node to every copy of `logical`, stamped with `generation`.
+    ///
+    /// The first write this driver does to Btrfs metadata.  It exists to be
+    /// proven before anything calls it: what it has to get right is the DUP
+    /// copies, the header's new address and generation, and the checksum the
+    /// next reader verifies.
+    pub fn write_node(&self, logical: u64, generation: u64, node: &mut [u8]) -> Result<()> {
+        fs::write_node(
+            &self.devices,
+            &self.chunk_map,
+            logical,
+            self.sb.node_size,
+            generation,
+            node,
+        )
+    }
+
+    /// How many copies this volume keeps of one logical address.
+    pub fn copies_of(&self, logical: u64) -> usize {
+        self.chunk_map.copies_of(logical)
+    }
+
+    /// Every `(device index, physical offset)` one logical address lives at.
+    pub fn physical_copies(&self, logical: u64) -> Vec<(usize, u64)> {
+        self.chunk_map.translate_all(logical)
+    }
+
     pub fn lookup_node(&self, path: &str) -> Result<Arc<BtrfsVNode>> {
         let (tree_root, ino) = self.resolve_path(path)?;
         let reader = self.reader();

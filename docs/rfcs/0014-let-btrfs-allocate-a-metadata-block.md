@@ -42,10 +42,22 @@ never chosen for a tree block, no room is `NoSpace`, and the choice is the
 lowest address that fits.  Deleting the alignment, or dropping the metadata
 group filter, fails those tests; both were run.
 
-The **writing** half, claiming a block and giving it back, is not in the
-tree: it is the change this document is the decision for, and it waits on RFC
-0013's transaction, because a release that is not in the same generation as
-the leaf that replaced the block is a leak and not a free.
+The **writing primitive**: `write_node` stamps a node's `bytenr`, its
+`generation` and its checksum, and writes it to **every** copy of its
+logical address.  That last part is the whole reason it is its own change:
+the measured volume's metadata chunk is DUP, with stripes 32 MiB apart, and
+a write that updated one would leave the volume's own redundancy disagreeing
+with itself -- a reader picking the other stripe would see the old block.
+The check proves it three ways on a real volume: both physical copies carry
+the new generation, both carry a checksum `crc32c(node[32..])` agrees with,
+and the trees that were already there still read back through the same
+checksum verification.  Writing one copy, or covering the wrong byte range in
+the checksum, both fail it.
+
+What is **not** in the tree is claiming a block and giving it back, which is
+the change this document decides, and it waits on RFC 0013's transaction,
+because a release that is not in the same generation as the leaf that
+replaced the block is a leak and not a free.
 
 ## Motivation
 
