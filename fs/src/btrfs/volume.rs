@@ -382,6 +382,30 @@ impl BtrfsVolume {
         fs::read_free_space(&self.reader(), root, self.sb.node_size, &groups)
     }
 
+    /// Every bytenr the volume's extent tree names as in use.
+    ///
+    /// The second opinion a chosen block is checked against: the free space
+    /// tree says what is free and this says what is taken, and they are
+    /// written by different paths.
+    pub fn extent_bytenrs(&self) -> Result<Vec<u64>> {
+        let root = fs::find_tree_root_item(&self.reader(), &self.sb, EXTENT_TREE_OBJECTID)?
+            .ok_or(Error::Unsupported)?
+            .root_bytenr;
+        fs::read_extent_bytenrs(&self.reader(), root, self.sb.node_size)
+    }
+
+    /// Where this volume would put a tree block of `len` bytes, without
+    /// writing anything.
+    ///
+    /// RFC 0014's decision half.  It answers a bytenr or `NoSpace`; the write
+    /// that would claim it is RFC 0013's transaction, so this is the half
+    /// that can be checked against a volume `mkfs.btrfs` made.
+    pub fn choose_metadata_block(&self, len: u64) -> Result<u64> {
+        let groups = self.block_groups()?;
+        let free = self.free_space()?;
+        fs::choose_metadata_block(&groups, &free, self.sb.node_size, len)
+    }
+
     pub fn lookup_node(&self, path: &str) -> Result<Arc<BtrfsVNode>> {
         let (tree_root, ino) = self.resolve_path(path)?;
         let reader = self.reader();

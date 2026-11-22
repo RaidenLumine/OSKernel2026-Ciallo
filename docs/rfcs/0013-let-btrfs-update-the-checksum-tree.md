@@ -1,6 +1,6 @@
 # RFC 0013: Let Btrfs update the checksum tree a data write invalidates
 
-- **Status:** Draft
+- **Status:** Proposed
 - **Author(s):** Raiden Lumine <2557597107@qq.com>
 - **Date:** 2026-11-22
 - **Supersedes:** none

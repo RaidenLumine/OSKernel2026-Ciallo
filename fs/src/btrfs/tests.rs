@@ -995,4 +995,166 @@ fn a_volume_mkfs_btrfs_wrote_is_read() {
         checked >= 3,
         "the measured volume has three block groups; this one reported {checked} with free space"
     );
+
+    // RFC 0014's decision half: the block it would choose has to be one the
+    // volume actually has room for.  Three things are asserted, and the third
+    // is the one that matters -- a block chosen inside the free space but also
+    // named by an extent item is a block the volume is still using.
+    let node_size = 16384u64;
+    let chosen = volume
+        .choose_metadata_block(node_size)
+        .expect("a tree block's worth of room");
+    assert_eq!(
+        chosen % node_size,
+        0,
+        "the chosen block {chosen:#x} is not aligned to nodesize {node_size}"
+    );
+    let inside_a_free_range = free.iter().any(|f| {
+        f.extents
+            .iter()
+            .any(|e| chosen >= e.start && chosen + node_size <= e.end())
+    });
+    assert!(
+        inside_a_free_range,
+        "the chosen block {chosen:#x} is not inside any free range"
+    );
+
+    // Every block the extent tree names, so the choice can be checked against
+    // them rather than against the free space alone.
+    let used = volume.extent_bytenrs().expect("extent bytenrs");
+    assert!(!used.is_empty(), "the extent tree names its blocks");
+    assert!(
+        !used.contains(&chosen),
+        "the chosen block {chosen:#x} is already named by an extent item"
+    );
+}
+
+/// The allocator's decision half, on the shapes the host can state exactly.
+///
+/// A real volume's metadata groups happen to hold aligned free ranges, so the
+/// alignment rule is invisible against one; a constructed range is what makes
+/// it testable, and the rule is real: a real volume holds a free range that
+/// starts at `0xd02000` with `nodesize` 16384, which is not aligned.
+mod choose_tests {
+    use crate::btrfs::fs;
+    use crate::btrfs::fs::BlockGroup;
+    use crate::btrfs::fs::FreeSpace;
+    use crate::btrfs::fs::FreeSpaceExtent;
+    use crate::btrfs::fs::FreeSpaceInfo;
+    use abi::Error;
+    use alloc::vec;
+
+    const NODE: u32 = 16384;
+
+    fn meta_group(start: u64, len: u64) -> BlockGroup {
+        BlockGroup {
+            start,
+            length: len,
+            used: 0,
+            chunk_objectid: 256,
+            flags: crate::btrfs::types::BLOCK_GROUP_METADATA,
+        }
+    }
+
+    fn free_for(group: u64, len: u64, ranges: &[(u64, u64)]) -> FreeSpace {
+        FreeSpace {
+            info: FreeSpaceInfo {
+                group,
+                group_length: len,
+                extent_count: ranges.len() as u32,
+                using_bitmaps: false,
+            },
+            extents: ranges
+                .iter()
+                .map(|&(start, length)| FreeSpaceExtent { start, length })
+                .collect(),
+        }
+    }
+
+    /// An unaligned free range is served from the first aligned offset inside
+    /// it, which is the rule that keeps a chosen block looking like every
+    /// block a real volume's trees name.
+    #[test]
+    fn an_unaligned_range_is_served_from_the_first_aligned_offset() {
+        let groups = vec![meta_group(0x1d0_0000, 0x200_0000)];
+        let free = vec![free_for(
+            0x1d0_0000,
+            0x200_0000,
+            &[(0x1d0_2000, 0x100_0000)],
+        )];
+        // 0x1d02000 rounds up to 0x1d04000.
+        assert_eq!(
+            fs::choose_metadata_block(&groups, &free, NODE, NODE as u64).expect("fits"),
+            0x1d0_4000
+        );
+    }
+
+    /// A range too short for the block **after** rounding is skipped, not
+    /// served short: rounding up loses space, and a block that overflowed the
+    /// range is one the next write would run into.
+    #[test]
+    fn a_range_too_short_after_rounding_is_skipped() {
+        let groups = vec![meta_group(0x1d0_0000, 0x200_0000)];
+        let free = vec![free_for(
+            0x1d0_0000,
+            0x200_0000,
+            // Starts 8 KiB in and is 16 KiB long: 8 KiB usable, less than one
+            // node.
+            &[(0x1d0_2000, 0x4000), (0x1d1_0000, 0x4000)],
+        )];
+        assert_eq!(
+            fs::choose_metadata_block(&groups, &free, NODE, NODE as u64).expect("the second fits"),
+            0x1d1_0000
+        );
+    }
+
+    /// A data group is never chosen for a tree block, even when it is the
+    /// only group with room.
+    #[test]
+    fn a_data_group_is_not_chosen() {
+        let groups = vec![BlockGroup {
+            start: 0xd00_0000,
+            length: 0x80_0000,
+            used: 0,
+            chunk_objectid: 256,
+            flags: crate::btrfs::types::BLOCK_GROUP_DATA,
+        }];
+        let free = vec![free_for(0xd00_0000, 0x80_0000, &[(0xd02_0000, 0x7f_e000)])];
+        assert!(matches!(
+            fs::choose_metadata_block(&groups, &free, NODE, NODE as u64),
+            Err(Error::NoSpace)
+        ));
+    }
+
+    /// No room anywhere is `NoSpace`, which is the answer a caller can act on.
+    #[test]
+    fn no_room_is_no_space() {
+        let groups = vec![meta_group(0x1d0_0000, 0x200_0000)];
+        // Two 8 KiB ranges: neither can hold a 16 KiB node.
+        let free = vec![free_for(
+            0x1d0_0000,
+            0x200_0000,
+            &[(0x1d0_4000, 0x2000), (0x1d1_0000, 0x2000)],
+        )];
+        assert!(matches!(
+            fs::choose_metadata_block(&groups, &free, NODE, NODE as u64),
+            Err(Error::NoSpace)
+        ));
+    }
+
+    /// The choice is the lowest aligned address that fits, so two runs over
+    /// the same trees agree.
+    #[test]
+    fn the_choice_is_the_lowest_that_fits() {
+        let groups = vec![meta_group(0x1d0_0000, 0x200_0000)];
+        let free = vec![free_for(
+            0x1d0_0000,
+            0x200_0000,
+            &[(0x1d0_0000, 0x4000), (0x1d1_0000, 0x4000)],
+        )];
+        let first = fs::choose_metadata_block(&groups, &free, NODE, NODE as u64).expect("fits");
+        let again = fs::choose_metadata_block(&groups, &free, NODE, NODE as u64).expect("fits");
+        assert_eq!(first, 0x1d0_0000);
+        assert_eq!(first, again);
+    }
 }

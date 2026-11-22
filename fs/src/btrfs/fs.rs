@@ -14,6 +14,7 @@ use block::BlockDevice;
 use crate::squashfs::zstd::zstd_decompress;
 use crypto::crc32c;
 
+use super::types::BLOCK_GROUP_METADATA;
 use super::types::ChunkItemData;
 use super::types::DirEntry;
 use super::types::ExtentData;
@@ -24,10 +25,12 @@ use super::types::KEY_BLOCK_GROUP_ITEM;
 use super::types::KEY_CHUNK_ITEM;
 use super::types::KEY_DIR_ITEM;
 use super::types::KEY_EXTENT_DATA;
+use super::types::KEY_EXTENT_ITEM;
 use super::types::KEY_FREE_SPACE_BITMAP;
 use super::types::KEY_FREE_SPACE_EXTENT;
 use super::types::KEY_FREE_SPACE_INFO;
 use super::types::KEY_INODE_ITEM;
+use super::types::KEY_METADATA_ITEM;
 use super::types::KEY_ROOT_ITEM;
 use super::types::Key;
 use super::types::NODE_HEADER_SIZE;
@@ -432,6 +435,29 @@ pub fn read_block_groups(
     Ok(groups)
 }
 
+/// Every bytenr the extent tree names, whether as a data extent or a tree
+/// block.
+///
+/// The free space tree says what is *free*; this says what is *in use*, and
+/// the two are written by different code paths.  An allocator that consults
+/// only one of them can hand out a block the other still names, so this is
+/// here to let a test check a chosen bytenr against the second opinion.
+pub fn read_extent_bytenrs(
+    reader: &NodeReader<'_>,
+    root: u64,
+    node_size: u32,
+) -> Result<Vec<u64>, Error> {
+    let mut out = Vec::new();
+    for Leaf { items, .. } in walk_leaves(reader, root, node_size)? {
+        for held in &items {
+            if held.item.key.ty == KEY_EXTENT_ITEM || held.item.key.ty == KEY_METADATA_ITEM {
+                out.push(held.item.key.objectid);
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// One free range inside a block group, from the free space tree.
 ///
 /// The two key fields mean different things here than they do in
@@ -498,6 +524,54 @@ impl FreeSpaceInfo {
 pub struct FreeSpace {
     pub info: FreeSpaceInfo,
     pub extents: Vec<FreeSpaceExtent>,
+}
+
+/// Where a block of `len` bytes can be put, chosen from the free space tree
+/// without touching the device.
+///
+/// This is the allocator's decision half, and it is separate from the writing
+/// on purpose: choosing a block is a computation over what the trees say, so
+/// it can be proven on a host, while writing one updates three trees and is
+/// RFC 0013's transaction.
+///
+/// The rule is first fit within the first block group whose type is metadata,
+/// and the alignment is measured: every `METADATA_ITEM` on a volume
+/// `mkfs.btrfs` made has a `bytenr` that is a multiple of `nodesize`, so a
+/// block chosen at an unaligned offset would be one no real volume's trees
+/// contain.
+pub fn choose_metadata_block(
+    groups: &[BlockGroup],
+    free: &[FreeSpace],
+    node_size: u32,
+    len: u64,
+) -> Result<u64, Error> {
+    if node_size == 0 || len == 0 {
+        return Err(Error::InvalidArgument);
+    }
+    let align = node_size as u64;
+
+    for group in groups {
+        // A tree block goes in a metadata group.  A system group also holds
+        // tree blocks, but the measured volume keeps those where `mkfs.btrfs`
+        // put them and allocates new metadata in the metadata group, so this
+        // asks for the narrower type and says so.
+        if group.flags & BLOCK_GROUP_METADATA == 0 {
+            continue;
+        }
+        let Some(entry) = free.iter().find(|f| f.info.group == group.start) else {
+            continue;
+        };
+        for extent in &entry.extents {
+            // Round the start up to the volume's alignment, then check the
+            // range still fits: an extent whose start is unaligned has less
+            // usable space than its length says.
+            let at = extent.start.div_ceil(align) * align;
+            if at.checked_add(len).is_some_and(|end| end <= extent.end()) {
+                return Ok(at);
+            }
+        }
+    }
+    Err(Error::NoSpace)
 }
 
 /// Read every block group's free space out of the free space tree.

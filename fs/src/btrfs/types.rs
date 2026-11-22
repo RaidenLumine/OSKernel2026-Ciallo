@@ -647,3 +647,15 @@ pub(crate) fn get_u64(buf: &[u8], off: usize) -> u64 {
         buf[off + 7],
     ])
 }
+
+// Block group type bits (`btrfs_block_group_item.flags`, and the same bits in
+// a chunk item's `type`).
+
+/// The group holds file data.
+pub const BLOCK_GROUP_DATA: u64 = 1 << 0;
+/// The group holds the chunks needed to read the chunk tree.
+pub const BLOCK_GROUP_SYSTEM: u64 = 1 << 1;
+/// The group holds tree blocks.
+pub const BLOCK_GROUP_METADATA: u64 = 1 << 2;
+/// The group is stored twice, on two stripes of the same device.
+pub const BLOCK_GROUP_DUP: u64 = 1 << 5;

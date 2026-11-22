@@ -130,7 +130,7 @@ its status says which of the two happened.
 | [0010](0010-let-squashfs-write-in-place-on-one-block-files.md) | Implemented | Let SquashFS write, in place, on the one-block files it reads |
 | [0011](0011-let-xfs-write-into-the-extents-a-file-already-has.md) | Implemented | Let XFS write into the extents a file already has |
 | [0012](0012-let-btrfs-write-into-an-uncompressed-extent.md) | Implemented | Let Btrfs write into a file's existing, uncompressed extent |
-| [0013](0013-let-btrfs-update-the-checksum-tree.md) | Draft | Let Btrfs update the checksum tree a data write invalidates |
+| [0013](0013-let-btrfs-update-the-checksum-tree.md) | Proposed | Let Btrfs update the checksum tree a data write invalidates |
 | [0014](0014-let-btrfs-allocate-a-metadata-block.md) | Proposed | Let Btrfs allocate a metadata block, and give one back |
 <!-- rfcs-table:end -->
 

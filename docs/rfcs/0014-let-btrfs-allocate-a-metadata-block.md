@@ -20,14 +20,30 @@ the allocator does not invent a data structure, it reads one.  What it has to
 get right is that a single allocation is **three** tree updates, and a
 release is three more.
 
-**What is implemented as this document is proposed, and what is not.**  The
-**reading** half is in the tree: `BtrfsVolume::block_groups` and
+**What is implemented as this document is proposed, and what is not.**  Two
+halves are in the tree and the third is not.
+
+The **reading** half: `BtrfsVolume::block_groups` and
 `BtrfsVolume::free_space` parse the three trees, and
 `scripts/check-btrfs-image.sh` checks, on a volume `mkfs.btrfs` made, that
 each group's `length - sum(free lengths) == used` -- three groups, three
 agreements, and the assertion fails when either key field is read the other
-way round.  The **writing** half, allocation and release, is not in the tree:
-it is the change this document is the decision for, and it waits on RFC
+way round.
+
+The **choosing** half: `choose_metadata_block` answers a bytenr without
+touching the device, and it is checked two ways.  Against a real volume, the
+block it picks is inside a free range, aligned to `nodesize`, and **not named
+by any extent item** -- the second opinion, because the free space tree and
+the extent tree are written by different paths.  On constructed ranges, five
+host tests state the rules a real volume cannot show: a range whose start is
+unaligned is served from the first aligned offset inside it, a range too
+short after rounding is skipped rather than served short, a data group is
+never chosen for a tree block, no room is `NoSpace`, and the choice is the
+lowest address that fits.  Deleting the alignment, or dropping the metadata
+group filter, fails those tests; both were run.
+
+The **writing** half, claiming a block and giving it back, is not in the
+tree: it is the change this document is the decision for, and it waits on RFC
 0013's transaction, because a release that is not in the same generation as
 the leaf that replaced the block is a leak and not a free.
 
@@ -221,6 +237,29 @@ a `FREE_SPACE_EXTENT`'s length from the wrong field, so the free total is
 zero and `length - 0 != used`; and swapping `FREE_SPACE_INFO`'s objectid and
 offset, which is the asymmetry this document warns about, so no group matches
 its own free space at all.
+
+**What the choosing half is proven by, now.**  Two ways, because the rules
+split into ones a real volume shows and ones it does not.
+
+Against the volume `mkfs.btrfs` made, the block `choose_metadata_block`
+answers is asserted to be inside a free range, aligned to `nodesize`, and
+**not named by any extent item**.  The third is the one that matters and the
+reason it is asserted separately: the free space tree and the extent tree are
+written by different paths, so a driver that consults one can hand out a
+block the other still holds.  The check reads every extent item to have that
+second opinion.
+
+On constructed ranges, five host tests state what a real volume cannot show,
+because its metadata groups happen to hold aligned free ranges: a range whose
+start is unaligned is served from the first aligned offset inside it; a range
+too short **after** rounding is skipped rather than served short; a data
+group is never chosen; no room is `NoSpace`; and the choice is the lowest
+address that fits, so two runs agree.  The unaligned case is not
+hypothetical: a real volume holds a free range starting at `0xd02000` with
+`nodesize` 16384, which is 8 KiB into a node.
+
+The mutations were run.  Deleting the rounding fails two of the five tests.
+Dropping the metadata group filter fails a third.
 
 **The host tests and the writing half, when it lands.**  A fixture built to
 the measured layout, one whose `compat_ro_flags` names the free space tree,

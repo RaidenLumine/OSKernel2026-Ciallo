@@ -3688,7 +3688,19 @@ measuring them, and neither is what a reader would guess:
   free lengths from the free space tree.  Three groups, three agreements, and
   swapping either item's two key fields fails it.
 
-Allocating and releasing is not in the tree: [RFC
+**Choosing a block is in the tree; claiming one is not.**
+`choose_metadata_block` answers the bytenr a metadata block would go at,
+without writing: it rounds a free range's start up to `nodesize`, takes the
+first that still fits, and only looks in groups flagged metadata.  Against a
+real volume the block it picks is checked to be inside a free range, aligned,
+and **not named by any extent item** -- the free space tree and the extent
+tree are written by different paths, so one of them is not enough.  Five host
+tests state the rules a real volume cannot show, because its metadata groups
+happen to hold aligned ranges: an unaligned range is served from the first
+aligned offset, a range too short after rounding is skipped, a data group is
+never chosen, no room is `NoSpace`, and the choice is the lowest that fits.
+
+Claiming and releasing is not in the tree: [RFC
 0014](rfcs/0014-let-btrfs-allocate-a-metadata-block.md) is the decision for
 that half, and it waits on RFC 0013's transaction.
 
@@ -3742,7 +3754,7 @@ and mount it, so no test depends on an image nobody rebuilt:
 - `cargo test -p fs ntfs`, 106, over a fixture built to the structures the
   write path touches; two more are `#[ignore]`d and driven by the harness
   below.
-- `cargo test -p fs xfs`, `squashfs`, `erofs`, `btrfs`, 16, 46, 26 and 20.
+- `cargo test -p fs xfs`, `squashfs`, `erofs`, `btrfs`, 16, 46, 26 and 24.
 
 **Two foreign judges.**  `sh scripts/check-ntfs-image.sh` makes a volume
 with `mkntfs`, injects a file with `ntfscp`, a name and bytes this tree never
