@@ -209,6 +209,10 @@ a tree this code cannot parse.
 
 - **The checksum tree.**  It is the COW project.  A later RFC that builds it
   makes `write` servable and retires `write_unverified`.
+  [RFC 0013](0013-let-btrfs-update-the-checksum-tree.md) is that later
+  document, and its measurement found that the project starts one level
+  earlier than this paragraph assumed: a COW update needs a bytenr no tree
+  names, so an allocator over the extent tree comes before the checksum tree.
 - **Compression on write.**  It needs a compressor and the checksum tree
   both, so it comes after the checksum tree and not before.
 - **A syscall that names the gap.**  If a program should reach
