@@ -100,11 +100,15 @@ if command -v btrfs >/dev/null 2>&1; then
     btrfs check --readonly "$work/written.btrfs" >"$work/check.log" 2>&1 ||
         { cat "$work/check.log" >&2; fail "btrfs check does not accept the volume the driver wrote"; }
     printf 'btrfs check accepted the volume the driver wrote\n'
-    btrfs check --readonly "$work/written-write.btrfs" >"$work/check-write.log" 2>&1 ||
+    # `--check-data-csum` is the half that reads the data and compares it with
+    # the checksum tree.  The plain check skips that, and skipping it is
+    # exactly what let a stale in-memory root tree pass: the leaves agreed
+    # with the superblock they named and only the bytes underneath disagreed.
+    btrfs check --readonly --check-data-csum "$work/written-write.btrfs" >"$work/check-write.log" 2>&1 ||
         { cat "$work/check-write.log" >&2; fail "btrfs check does not accept the volume the served write left"; }
-    printf 'btrfs check accepted the volume the served write left\n'
+    printf 'btrfs check accepted the volume the served write left, data checksums included\n'
 else
     fail "btrfs is not installed (btrfs-progs); the foreign judge cannot run"
 fi
 
-printf 'btrfs image check passed: opened a volume mkfs.btrfs made, read its inline and extent files, rebuilt a leaf from its own items, committed a claim, and served a write -- both volumes btrfs check accepts\n'
+printf 'btrfs image check passed: opened a volume mkfs.btrfs made, read its inline and extent files, rebuilt a leaf from its own items, committed a claim, and served a write -- both volumes btrfs check accepts, data checksums included\n'

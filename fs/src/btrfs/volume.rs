@@ -20,12 +20,19 @@
 //!   `FREE_SPACE_EXTENT`), which RFC 0014's allocator reads.  The free space
 //!   tree's two key fields mean different things, and [`fs::FreeSpaceExtent`]
 //!   states the asymmetry with the measurement that settled it.
+//! - A write into an existing uncompressed extent: whole sectors to the device,
+//!   their checksums into the checksum tree, and four leaves moved in one
+//!   generation with the superblock last.  `btrfs check` accepts the volume it
+//!   leaves.  The volume's own view of the fields a transaction moves is
+//!   advanced by the commit, so a second write plans against the trees the
+//!   first one committed.
 //!
 //! ## Limitations
 //!
 //! - `write` answers [`Error::PermissionDenied`]; `write_unverified` serves an
-//!   uncompressed extent and leaves its data checksum stale, because the
-//!   checksum tree is not parsed here.  Every metadata mutation is refused.
+//!   uncompressed extent and leaves its data checksum stale.  The path that
+//!   writes both is `write_file_verified`, and nothing on the VFS path reaches
+//!   it yet -- RFC 0015 is the proposal that would.
 //! - Compressed inline extents are `Unsupported`: the leaf's bytes would need
 //!   the decompressor, and nothing this tree reads has that shape.
 //! - Block groups whose free space is kept as bitmaps are `Unsupported`, and so
@@ -74,9 +81,35 @@ use super::types::Superblock;
 
 // BtrfsVolume
 
+/// The superblock fields a transaction moves.
+///
+/// Everything else in the superblock is a property of the volume that a
+/// write cannot change: its fsid, its sizes, its feature flags, its device
+/// list.  These three are what `commit_claim` rewrites, and a volume whose
+/// own copy of them never advanced planned its second transaction against the
+/// first one's trees -- the same generation, the same four bytenrs, and a
+/// checksum leaf already overwritten.  `btrfs check --check-data-csum` rejects
+/// exactly that, so the fields live behind a lock and `write_superblock`,
+/// which is the one function that writes them, is what moves them.
+#[derive(Debug, Clone, Copy)]
+struct MovingFields {
+    generation: u64,
+    root_tree_root: u64,
+    root_level: u8,
+}
+
 pub struct BtrfsVolume {
     devices: Vec<Arc<dyn BlockDevice>>,
     sb: Superblock,
+    /// The fields a commit advances, kept apart from `sb` so that reading
+    /// them is one lock rather than a lock per superblock field.
+    moving: sync::Mutex<MovingFields>,
+    /// The FS tree's root, read once at `open`.
+    ///
+    /// No transaction this driver commits moves the FS tree, so this is
+    /// current; a commit that did move it would have to advance this too, and
+    /// it would fail the same way the root tree did -- a stale view of a tree
+    /// that a previous commit replaced.
     fs_tree_root: u64,
     /// The FS tree's root directory inode, from its `ROOT_ITEM`.  The
     /// superblock's `root_dir_objectid` is the *root tree's* directory (6 on
@@ -114,15 +147,22 @@ impl BtrfsVolume {
         let chunk_map = fs::ChunkMap::bootstrap(&devices, &sb, &devids)?;
 
         let reader = fs::NodeReader::new(&devices, &chunk_map);
-        let fs_root_item = fs::find_tree_root_item(&reader, &sb, FS_TREE_OBJECTID)?
-            .ok_or(Error::InvalidArgument)?;
+        let fs_root_item =
+            fs::find_tree_root_item(&reader, sb.root_tree_root, sb.node_size, FS_TREE_OBJECTID)?
+                .ok_or(Error::InvalidArgument)?;
         let fs_tree_root = fs_root_item.root_bytenr;
         let root_dir_ino = fs_root_item.root_dirid;
         let subvolumes = fs::discover_subvolumes(&reader, &sb).unwrap_or_default();
 
+        let moving = MovingFields {
+            generation: sb.generation,
+            root_tree_root: sb.root_tree_root,
+            root_level: sb.root_level,
+        };
         Ok(Self {
             devices,
             sb,
+            moving: sync::Mutex::new(moving),
             fs_tree_root,
             root_dir_ino,
             chunk_map,
@@ -134,6 +174,23 @@ impl BtrfsVolume {
     /// A reader for this volume's trees.
     fn reader(&self) -> fs::NodeReader<'_> {
         fs::NodeReader::new(&self.devices, &self.chunk_map)
+    }
+
+    /// Where the root tree is now: its address, its level and the
+    /// generation the volume's last commit stamped on it.
+    fn moving(&self) -> MovingFields {
+        *self.moving.lock()
+    }
+
+    /// A `ROOT_ITEM` looked up in the root tree the volume currently names.
+    fn root_item(&self, tree_objectid: u64) -> Result<Option<RootItem>> {
+        let moving = self.moving();
+        fs::find_tree_root_item(
+            &self.reader(),
+            moving.root_tree_root,
+            self.sb.node_size,
+            tree_objectid,
+        )
     }
 
     /// Resolve a path, returning `(tree_root_bytenr, inode_number)`.
@@ -363,7 +420,8 @@ impl BtrfsVolume {
     /// is why the counters below had never been compared against a real
     /// volume's own arithmetic.
     pub fn block_groups(&self) -> Result<Vec<fs::BlockGroup>> {
-        let root = fs::find_tree_root_item(&self.reader(), &self.sb, EXTENT_TREE_OBJECTID)?
+        let root = self
+            .root_item(EXTENT_TREE_OBJECTID)?
             .ok_or(Error::Unsupported)?
             .root_bytenr;
         fs::read_block_groups(&self.reader(), root, self.sb.node_size)
@@ -380,7 +438,8 @@ impl BtrfsVolume {
         {
             return Err(Error::Unsupported);
         }
-        let root = fs::find_tree_root_item(&self.reader(), &self.sb, FREE_SPACE_TREE_OBJECTID)?
+        let root = self
+            .root_item(FREE_SPACE_TREE_OBJECTID)?
             .ok_or(Error::Unsupported)?
             .root_bytenr;
         let groups = self.block_groups()?;
@@ -393,7 +452,8 @@ impl BtrfsVolume {
     /// tree says what is free and this says what is taken, and they are
     /// written by different paths.
     pub fn extent_bytenrs(&self) -> Result<Vec<u64>> {
-        let root = fs::find_tree_root_item(&self.reader(), &self.sb, EXTENT_TREE_OBJECTID)?
+        let root = self
+            .root_item(EXTENT_TREE_OBJECTID)?
             .ok_or(Error::Unsupported)?
             .root_bytenr;
         fs::read_extent_bytenrs(&self.reader(), root, self.sb.node_size)
@@ -440,9 +500,11 @@ impl BtrfsVolume {
         }
 
         let reader = self.reader();
-        let extent_root = fs::find_tree_root_item(&reader, &self.sb, EXTENT_TREE_OBJECTID)?
+        let extent_root = self
+            .root_item(EXTENT_TREE_OBJECTID)?
             .ok_or(Error::Unsupported)?;
-        let fst_root = fs::find_tree_root_item(&reader, &self.sb, FREE_SPACE_TREE_OBJECTID)?
+        let fst_root = self
+            .root_item(FREE_SPACE_TREE_OBJECTID)?
             .ok_or(Error::Unsupported)?;
         if extent_root.root_level != 0 || fst_root.root_level != 0 {
             // A deeper tree needs its parents rewritten, which is the root
@@ -468,19 +530,22 @@ impl BtrfsVolume {
 
     /// Compute a whole claim: three blocks taken, six edits made.  No writes.
     pub fn plan_claim(&self, owner_root: u64) -> Result<fs::ClaimCommit> {
-        let generation = self.sb.generation + 1;
+        let moving = self.moving();
+        let generation = moving.generation + 1;
         let reader = self.reader();
         let node_size = self.sb.node_size;
 
-        let extent_root = fs::find_tree_root_item(&reader, &self.sb, EXTENT_TREE_OBJECTID)?
+        let extent_root = self
+            .root_item(EXTENT_TREE_OBJECTID)?
             .ok_or(Error::Unsupported)?;
-        let fst_root = fs::find_tree_root_item(&reader, &self.sb, FREE_SPACE_TREE_OBJECTID)?
+        let fst_root = self
+            .root_item(FREE_SPACE_TREE_OBJECTID)?
             .ok_or(Error::Unsupported)?;
         // The root tree is not named by an item in itself: the superblock
         // names it, which is what makes it the recursion's top.  Measured:
         // its leaf holds items for trees 2, 4, 5, 7, 9, 10 and the data
         // reloc tree, and none for tree 1.
-        if self.sb.root_level != 0 {
+        if moving.root_level != 0 {
             return Err(Error::Unsupported);
         }
         if extent_root.root_level != 0 || fst_root.root_level != 0 {
@@ -492,10 +557,8 @@ impl BtrfsVolume {
             node_size,
         )?;
         let fst_items = fs::items_of(&reader.read(fst_root.root_bytenr, node_size)?.2, node_size)?;
-        let root_items = fs::items_of(
-            &reader.read(self.sb.root_tree_root, node_size)?.2,
-            node_size,
-        )?;
+        let root_items =
+            fs::items_of(&reader.read(moving.root_tree_root, node_size)?.2, node_size)?;
 
         let groups = self.block_groups()?;
         let free = self.free_space()?;
@@ -524,7 +587,7 @@ impl BtrfsVolume {
                 },
                 fs::MovingLeaf {
                     tree: ROOT_TREE_OBJECTID,
-                    at: self.sb.root_tree_root,
+                    at: moving.root_tree_root,
                 },
             ],
             generation,
@@ -545,7 +608,8 @@ impl BtrfsVolume {
         // device before the superblock names the root tree's new leaf.
         let fields = {
             let reader = self.reader();
-            let extent_root = fs::find_tree_root_item(&reader, &self.sb, EXTENT_TREE_OBJECTID)?
+            let extent_root = self
+                .root_item(EXTENT_TREE_OBJECTID)?
                 .ok_or(Error::Unsupported)?;
             fs::fields_of(&reader.read(extent_root.root_bytenr, self.sb.node_size)?.2)
                 .ok_or(Error::InvalidArgument)?
@@ -563,6 +627,9 @@ impl BtrfsVolume {
 
         let mut sb = [0u8; fs::SUPERBLOCK_SIZE];
         fs::read_superblock_bytes(&self.devices[0], &mut sb)?;
+        // `write_superblock` is what moves the volume's own view of the fields
+        // this transaction changed, so the second write from this volume plans
+        // against the leaves the first one committed.
         self.write_superblock(plan.generation, plan.root_at(), 0, &mut sb)
     }
 
@@ -572,7 +639,8 @@ impl BtrfsVolume {
     /// checksums is in this tree, keyed by the block's logical address.
     pub fn checksum_tree(&self) -> Result<(u64, Vec<fs::LeafItem>)> {
         let reader = self.reader();
-        let root = fs::find_tree_root_item(&reader, &self.sb, CSUM_TREE_OBJECTID)?
+        let root = self
+            .root_item(CSUM_TREE_OBJECTID)?
             .ok_or(Error::Unsupported)?;
         if root.root_level != 0 {
             return Err(Error::Unsupported);
@@ -678,17 +746,21 @@ impl BtrfsVolume {
         &self,
         checksum_items: Vec<fs::LeafItem>,
     ) -> Result<fs::ClaimCommit> {
-        let generation = self.sb.generation + 1;
+        let now = self.moving();
+        let generation = now.generation + 1;
         let reader = self.reader();
         let node_size = self.sb.node_size;
 
-        let extent_root = fs::find_tree_root_item(&reader, &self.sb, EXTENT_TREE_OBJECTID)?
+        let extent_root = self
+            .root_item(EXTENT_TREE_OBJECTID)?
             .ok_or(Error::Unsupported)?;
-        let fst_root = fs::find_tree_root_item(&reader, &self.sb, FREE_SPACE_TREE_OBJECTID)?
+        let fst_root = self
+            .root_item(FREE_SPACE_TREE_OBJECTID)?
             .ok_or(Error::Unsupported)?;
-        let csum_root = fs::find_tree_root_item(&reader, &self.sb, CSUM_TREE_OBJECTID)?
+        let csum_root = self
+            .root_item(CSUM_TREE_OBJECTID)?
             .ok_or(Error::Unsupported)?;
-        if self.sb.root_level != 0
+        if now.root_level != 0
             || extent_root.root_level != 0
             || fst_root.root_level != 0
             || csum_root.root_level != 0
@@ -701,10 +773,7 @@ impl BtrfsVolume {
             node_size,
         )?;
         let fst_items = fs::items_of(&reader.read(fst_root.root_bytenr, node_size)?.2, node_size)?;
-        let root_items = fs::items_of(
-            &reader.read(self.sb.root_tree_root, node_size)?.2,
-            node_size,
-        )?;
+        let root_items = fs::items_of(&reader.read(now.root_tree_root, node_size)?.2, node_size)?;
 
         let groups = self.block_groups()?;
         let free = self.free_space()?;
@@ -714,7 +783,7 @@ impl BtrfsVolume {
             .ok_or(Error::Unsupported)?
             .clone();
 
-        let moving = [
+        let leaves = [
             fs::MovingLeaf {
                 tree: EXTENT_TREE_OBJECTID,
                 at: extent_root.root_bytenr,
@@ -725,7 +794,7 @@ impl BtrfsVolume {
             },
             fs::MovingLeaf {
                 tree: ROOT_TREE_OBJECTID,
-                at: self.sb.root_tree_root,
+                at: now.root_tree_root,
             },
             fs::MovingLeaf {
                 tree: CSUM_TREE_OBJECTID,
@@ -741,7 +810,7 @@ impl BtrfsVolume {
             &root_items,
             group.start,
             group.length,
-            &moving,
+            &leaves,
             generation,
             CSUM_TREE_OBJECTID,
             node_size,
@@ -813,7 +882,8 @@ impl BtrfsVolume {
     /// and it is the one an allocation rewrites; taking it apart is how the
     /// leaf builder is checked against the writer that produced it.
     pub fn extent_tree_bytes(&self) -> Result<Vec<u8>> {
-        let item = fs::find_tree_root_item(&self.reader(), &self.sb, EXTENT_TREE_OBJECTID)?
+        let item = self
+            .root_item(EXTENT_TREE_OBJECTID)?
             .ok_or(Error::Unsupported)?;
         if item.root_level != 0 {
             return Err(Error::Unsupported);
@@ -824,7 +894,8 @@ impl BtrfsVolume {
 
     /// The extent tree root's `(bytenr, generation)`.
     pub fn extent_tree_header(&self) -> Result<(u64, u64)> {
-        let item = fs::find_tree_root_item(&self.reader(), &self.sb, EXTENT_TREE_OBJECTID)?
+        let item = self
+            .root_item(EXTENT_TREE_OBJECTID)?
             .ok_or(Error::Unsupported)?;
         let (header, _, _) = self.reader().read(item.root_bytenr, self.sb.node_size)?;
         Ok((header.bytenr, header.generation))
@@ -870,6 +941,14 @@ impl BtrfsVolume {
     /// The last write of a transaction.  Both copies go out, each stamped
     /// with its own `bytenr`, because a reader that falls back to the mirror
     /// must not read a superblock naming the primary's address.
+    ///
+    /// This also moves the volume's own view of these three fields, and it is
+    /// the only place that does: a volume that wrote a new superblock and kept
+    /// reading the old roots plans its next transaction against trees that are
+    /// no longer current, and the second write would then overwrite the leaf
+    /// the first one committed.  Keeping the advance here rather than in the
+    /// caller means every write of the superblock is followed by the volume
+    /// agreeing with it.
     pub fn write_superblock(
         &self,
         generation: u64,
@@ -877,7 +956,12 @@ impl BtrfsVolume {
         root_level: u8,
         buf: &mut [u8; fs::SUPERBLOCK_SIZE],
     ) -> Result<()> {
-        fs::write_superblock(&self.devices[0], generation, root, root_level, buf)
+        fs::write_superblock(&self.devices[0], generation, root, root_level, buf)?;
+        let mut moving = self.moving.lock();
+        moving.generation = generation;
+        moving.root_tree_root = root;
+        moving.root_level = root_level;
+        Ok(())
     }
 
     /// Every `(device index, physical offset)` one logical address lives at.

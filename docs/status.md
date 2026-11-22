@@ -3812,6 +3812,29 @@ plan took, which for a write is the checksum leaf.  `btrfs check` said "could
 not setup extent tree", and it was right -- the superblock pointed at a
 checksum leaf.  The root's block is now asked for by tree and not by position.
 
+**A second write from the same volume sees the first.**  The commit wrote the
+new superblock to the device but kept the volume's own copy of the three
+fields it moves -- generation, root tree address, root level -- so the second
+transaction was planned against the trees the volume had opened with.  It came
+out identical to the first: the same generation, the same four bytenrs, the
+checksum leaf overwritten with items computed from the state before it.  The
+plain `btrfs check` accepts that volume, because it compares the leaves with
+the superblock they name and both agreed; `--check-data-csum` does not, and
+reported `mirror 1 bytenr 13631488 csum 0xfc779071 expected csum 0x9e5059c1`.
+The fields now live behind a lock that `write_superblock` advances -- the one
+function that writes them, so every write of the superblock is followed by the
+volume agreeing with it -- and the image check asks `btrfs check` for data
+checksums, which is the half that was skipping the bytes.  The served-write
+test writes two sectors, not one: one write cannot reach this, because the
+failure is only in the second transaction's view of the volume.  Removing the
+advance makes that test fail at its first assertion, so the fix and the test
+are one change.
+
+What this also settled: `apply_csum_update` at a non-zero offset was **not**
+the fault.  A single write to the second sector of an extent passes
+`btrfs check --check-data-csum`, and always did.  The value that looked wrong
+on every run was read through the stale view, not computed wrongly.
+
 What is still not served is `write` itself: it answers `PermissionDenied` on a
 Btrfs volume, and `write_file_verified` is reachable from the host suite and
 from nothing else.  RFC 0012's debt is a library's now, not a format's.
@@ -3871,7 +3894,8 @@ and mount it, so no test depends on an image nobody rebuilt:
 - `cargo test -p fs ntfs`, 106, over a fixture built to the structures the
   write path touches; two more are `#[ignore]`d and driven by the harness
   below.
-- `cargo test -p fs xfs`, `squashfs`, `erofs`, `btrfs`, 16, 46, 26 and 24.
+- `cargo test -p fs xfs`, `squashfs`, `erofs`, `btrfs`, 16, 46, 26 and 37, and
+  Btrfs has seven more `#[ignore]`d that the image check below drives.
 
 **Two foreign judges.**  `sh scripts/check-ntfs-image.sh` makes a volume
 with `mkntfs`, injects a file with `ntfscp`, a name and bytes this tree never

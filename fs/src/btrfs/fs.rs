@@ -200,9 +200,15 @@ pub fn read_node(
 
 /// The `ROOT_ITEM` for a tree, which names both its root node and its root
 /// directory inode.
+///
+/// This takes the root tree's address rather than a [`Superblock`] because
+/// that address is the one field of the superblock a transaction moves: a
+/// caller that read it once and kept it would search the root tree it just
+/// replaced, which is a volume whose first write is invisible to its second.
 pub fn find_tree_root_item(
     reader: &NodeReader<'_>,
-    sb: &Superblock,
+    root_tree_root: u64,
+    node_size: u32,
     tree_objectid: u64,
 ) -> Result<Option<RootItem>, Error> {
     let key = Key {
@@ -210,7 +216,7 @@ pub fn find_tree_root_item(
         ty: KEY_ROOT_ITEM,
         offset: 0,
     };
-    match reader.search(sb.root_tree_root, sb.node_size, &key)? {
+    match reader.search(root_tree_root, node_size, &key)? {
         Some(ref buf) => Ok(RootItem::parse(buf)),
         None => Ok(None),
     }

@@ -56,10 +56,16 @@ the replaced blocks released and the superblock last.
 **A node does not hold its volume.**  `BtrfsVNode` is
 `{ name, kind, size, extents, devices, chunk_map, profiler }`.  The three
 fields a transaction needs and it lacks are the superblock, the tree roots
-(which `BtrfsVolume` keeps as `sb` and `fs_tree_root`) and the block groups
-(read on demand through `BtrfsVolume::block_groups`).  Copying them into every
-node would put a second copy of the volume's identity in each one, and the
-generation in those copies would go stale on the first write.
+(which `BtrfsVolume` keeps as `sb` and, for the fields a commit moves, as
+`moving`) and the block groups (read on demand through
+`BtrfsVolume::block_groups`).  Copying them into every node would put a second
+copy of the volume's identity in each one, and the generation in those copies
+would go stale on the first write.  That is no longer a prediction: the same
+staleness inside `BtrfsVolume` itself made a second write plan the first
+one's transaction over again -- the same generation, the same four bytenrs --
+and `btrfs check --check-data-csum` rejected the volume it left.  A copy in
+every node would be that failure in every node, with no single place to
+advance it from.
 
 **`BtrfsVolume` is not shared.**  It is constructed by `open` and held by
 value; there is no `Arc` around it, so a node cannot point back at it.  Every

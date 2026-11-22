@@ -2049,6 +2049,17 @@ fn a_verified_write_lands_and_its_checksum_matches() {
 /// `btrfs check` deciding whether what is left is a volume.  A checksum tree
 /// whose leaf did not move, or a root that still names the old one, is what it
 /// reports.
+///
+/// Two writes, not one, and to two different sectors of one extent.  One write
+/// cannot see the defect this test exists for: a volume that rewrote the
+/// superblock on the device but kept its own copy of the fields it moved plans
+/// its second transaction against the first one's trees -- the same
+/// generation, the same four bytenrs -- so the second write overwrites the
+/// checksum leaf the first had just filled.  The device then holds one leaf
+/// describing the new state and a superblock naming the old, and
+/// `btrfs check --check-data-csum` reports a sector whose data no longer
+/// hashes to the checksum the volume ships.  A single write passes that check;
+/// two fail without the fix.
 #[test]
 #[ignore = "needs a volume mkfs.btrfs wrote; scripts/check-btrfs-image.sh drives it"]
 fn a_served_write_passes_btrfs_check() {
@@ -2062,10 +2073,48 @@ fn a_served_write_passes_btrfs_check() {
     let volume = BtrfsVolume::open(vec![device.clone()]).expect("open");
 
     let sector = 4096usize;
-    let bytes: Vec<u8> = (0..sector).map(|i| (i % 251) as u8).collect();
+    let first: Vec<u8> = (0..sector).map(|i| (i % 251) as u8).collect();
+    let second: Vec<u8> = (0..sector).map(|i| (i % 241) as u8).collect();
+
+    let leaf_before = volume.checksum_tree().expect("the checksum tree").0;
     volume
-        .write_file_verified("/large.bin", 0, &bytes)
-        .expect("the served write");
+        .write_file_verified("/large.bin", 0, &first)
+        .expect("the first served write");
+    let leaf_after_first = volume.checksum_tree().expect("the checksum tree").0;
+    assert_ne!(
+        leaf_after_first, leaf_before,
+        "the first write must move the checksum tree's leaf, and the volume must say so"
+    );
+
+    // The second write is where a stale view shows: the volume has to plan
+    // against the leaf its own first write just committed, not the one it
+    // opened with.
+    volume
+        .write_file_verified("/large.bin", sector as u64, &second)
+        .expect("the second served write");
+    let leaf_after_second = volume.checksum_tree().expect("the checksum tree").0;
+    assert_ne!(
+        leaf_after_second, leaf_after_first,
+        "the second write must move the checksum tree's leaf again"
+    );
+
+    // Both sectors' checksums, as the volume now holds them, are the CRCs of
+    // the bytes written.
+    let (_, items) = volume.checksum_tree().expect("the checksum tree");
+    let item = items
+        .iter()
+        .find(|i| i.key.ty == crate::btrfs::types::KEY_EXTENT_CSUM)
+        .expect("a checksum item");
+    assert_eq!(
+        u32::from_le_bytes(item.data[0..4].try_into().unwrap()),
+        crc32c(&first),
+        "the first sector's stored checksum is over the bytes written"
+    );
+    assert_eq!(
+        u32::from_le_bytes(item.data[4..8].try_into().unwrap()),
+        crc32c(&second),
+        "the second sector's stored checksum is over the bytes written"
+    );
 
     let mut whole = vec![0u8; device.block_count() as usize * device.block_size() as usize];
     for lba in 0..device.block_count() {
@@ -2076,11 +2125,12 @@ fn a_served_write_passes_btrfs_check() {
     }
     std::fs::write(&out, &whole).expect("leave the volume for btrfs check");
 
-    // And the reader that matters reopens it and reads the bytes.
+    // And the reader that matters reopens it and reads both sectors.
     let reopened: Arc<dyn BlockDevice> = MemoryBlockDevice::new("served-reopen", whole, true);
     let again = BtrfsVolume::open(vec![reopened]).expect("reopen what was written");
     let node = again.lookup("/large.bin").expect("the file");
-    let mut back = vec![0u8; sector];
-    assert_eq!(node.read(0, &mut back).expect("read"), sector);
-    assert_eq!(back, bytes, "a fresh mount returns the bytes written");
+    let mut back = vec![0u8; sector * 2];
+    assert_eq!(node.read(0, &mut back).expect("read"), sector * 2);
+    assert_eq!(&back[..sector], &first[..], "the first sector");
+    assert_eq!(&back[sector..], &second[..], "the second sector");
 }
