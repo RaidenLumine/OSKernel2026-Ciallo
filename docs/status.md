@@ -3812,9 +3812,14 @@ plan took, which for a write is the checksum leaf.  `btrfs check` said "could
 not setup extent tree", and it was right -- the superblock pointed at a
 checksum leaf.  The root's block is now asked for by tree and not by position.
 
-What is still not served is a syscall: `write` answers `PermissionDenied` on a
+What is still not served is `write` itself: it answers `PermissionDenied` on a
 Btrfs volume, and `write_file_verified` is reachable from the host suite and
 from nothing else.  RFC 0012's debt is a library's now, not a format's.
+
+That refusal is RFC 0012's decision and its premise is gone, which is why
+[RFC 0015](rfcs/0015-let-a-btrfs-write-answer-through-write.md) is a Draft
+rather than a commit: serving `write` means a node holding its volume, and a
+change to a recorded decision is proposed before it is made.
 
 `xfs` writes into the extents a file already has, and nothing else.  Its own
 module header names what a **full** write path needs -- "allocation,

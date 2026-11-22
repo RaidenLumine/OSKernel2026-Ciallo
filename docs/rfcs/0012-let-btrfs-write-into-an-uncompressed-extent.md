@@ -213,6 +213,12 @@ a tree this code cannot parse.
   document, and its measurement found that the project starts one level
   earlier than this paragraph assumed: a COW update needs a bytenr no tree
   names, so an allocator over the extent tree comes before the checksum tree.
+  **The condition this question names has been met**: the checksum update, the
+  allocator and the four-leaf transaction are in the tree, and
+  `btrfs check` accepts the volume a served write leaves.  Serving `write`
+  itself is [RFC 0015](0015-let-a-btrfs-write-answer-through-write.md), which
+  is why the refusal this document decided is still in the code and is
+  described there rather than here.
 - **Compression on write.**  It needs a compressor and the checksum tree
   both, so it comes after the checksum tree and not before.
 - **A syscall that names the gap.**  If a program should reach
