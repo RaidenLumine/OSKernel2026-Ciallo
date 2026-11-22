@@ -3712,7 +3712,19 @@ checksum `crc32c(node[32..])` agrees with, and that the trees already there
 still read back through the same verification.  Writing one copy fails it, and
 so does hashing the wrong byte range.
 
-Claiming and releasing is not in the tree: [RFC
+**The superblock is written to both its copies, and each names itself.**
+`write_superblock` advances the generation, points `root` at the tree's new
+root, and writes 64 KiB and 64 MiB, stamping each copy's own `bytenr` and
+computing the checksum over byte 32 on.  Measured on a volume `mkfs.btrfs`
+made, the two copies differ in exactly six bytes -- the 4-byte checksum and
+the 8-byte `bytenr` -- so a mirror that copied the primary's address would
+send a reader to the wrong place.  The check asserts, per copy, the magic, its
+own address, the new generation, the new root, and a checksum
+`crc32c(superblock[32..])` agrees with.  Writing only the primary fails it,
+stamping both with the primary's address fails it, and hashing the wrong range
+fails it.
+
+Claiming and releasing a block is not in the tree: [RFC
 0014](rfcs/0014-let-btrfs-allocate-a-metadata-block.md) is the decision for
 that half, and it waits on RFC 0013's transaction.
 

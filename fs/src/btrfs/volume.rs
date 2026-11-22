@@ -428,6 +428,22 @@ impl BtrfsVolume {
         self.chunk_map.copies_of(logical)
     }
 
+    /// Write this volume's superblock to every copy, advancing `generation`
+    /// and pointing the root tree at `root`.
+    ///
+    /// The last write of a transaction.  Both copies go out, each stamped
+    /// with its own `bytenr`, because a reader that falls back to the mirror
+    /// must not read a superblock naming the primary's address.
+    pub fn write_superblock(
+        &self,
+        generation: u64,
+        root: u64,
+        root_level: u8,
+        buf: &mut [u8; fs::SUPERBLOCK_SIZE],
+    ) -> Result<()> {
+        fs::write_superblock(&self.devices[0], generation, root, root_level, buf)
+    }
+
     /// Every `(device index, physical offset)` one logical address lives at.
     pub fn physical_copies(&self, logical: u64) -> Vec<(usize, u64)> {
         self.chunk_map.translate_all(logical)

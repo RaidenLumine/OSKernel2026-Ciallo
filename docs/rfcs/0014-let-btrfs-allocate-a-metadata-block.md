@@ -54,6 +54,16 @@ and the trees that were already there still read back through the same
 checksum verification.  Writing one copy, or covering the wrong byte range in
 the checksum, both fail it.
 
+**The commit's last write**: `write_superblock` advances the generation,
+points `root` at the new tree root, and writes both copies -- 64 KiB and
+64 MiB -- each stamped with its own `bytenr`.  Measured, the two copies of a
+volume `mkfs.btrfs` made differ in exactly six bytes: the 4-byte checksum and
+the 8-byte `bytenr`.  So the mirror cannot copy the primary's address without
+sending a reader to the wrong place.  The check asserts per copy: the magic,
+its own address, the new generation, the new root, and a checksum over byte 32
+on.  Writing only the primary fails, stamping both with the primary's address
+fails, and hashing the wrong range fails.
+
 What is **not** in the tree is claiming a block and giving it back, which is
 the change this document decides, and it waits on RFC 0013's transaction,
 because a release that is not in the same generation as the leaf that

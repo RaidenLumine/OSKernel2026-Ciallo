@@ -15,6 +15,7 @@ use crate::squashfs::zstd::zstd_decompress;
 use crypto::crc32c;
 
 use super::types::BLOCK_GROUP_METADATA;
+use super::types::BTRFS_MAGIC;
 use super::types::ChunkItemData;
 use super::types::DirEntry;
 use super::types::ExtentData;
@@ -36,8 +37,11 @@ use super::types::Key;
 use super::types::NODE_HEADER_SIZE;
 use super::types::NodeHeader;
 use super::types::RootItem;
+use super::types::SUPERBLOCK_BYTENR_OFFSET;
+use super::types::SUPERBLOCK_GENERATION_OFFSET;
+use super::types::SUPERBLOCK_MIRROR_OFFSET;
 use super::types::SUPERBLOCK_OFFSET;
-use super::types::SUPERBLOCK_SIZE;
+pub use super::types::SUPERBLOCK_SIZE;
 use super::types::Superblock;
 use super::types::get_u32;
 use super::types::get_u64;
@@ -1031,6 +1035,50 @@ pub fn write_node(
     for (dev_index, physical) in copies {
         let device = devices.get(dev_index).ok_or(Error::InvalidArgument)?;
         write_device_bytes(device, physical, node)?;
+    }
+    Ok(())
+}
+
+/// Write the superblock to every copy, each with its own `bytenr`.
+///
+/// This is the last write of a transaction, and the order is the format's:
+/// every tree block it names is already on the device, so a crash before this
+/// leaves the volume reading exactly as it did.  A crash **during** it leaves
+/// one copy new and one old, which is what the mirror exists for.
+///
+/// Two things are per-copy and not shared: `bytenr` says where the copy
+/// itself lives, and the checksum covers the whole superblock from byte 32 on
+/// with that value already in place.  Measured on a volume `mkfs.btrfs` made,
+/// the two copies differ in exactly the 4-byte checksum and those 8 bytes.
+pub fn write_superblock(
+    device: &Arc<dyn BlockDevice>,
+    generation: u64,
+    root: u64,
+    root_level: u8,
+    buf: &mut [u8; SUPERBLOCK_SIZE],
+) -> Result<(), Error> {
+    if buf[0x40..0x48] != BTRFS_MAGIC {
+        return Err(Error::InvalidArgument);
+    }
+    buf[SUPERBLOCK_GENERATION_OFFSET..SUPERBLOCK_GENERATION_OFFSET + 8]
+        .copy_from_slice(&generation.to_le_bytes());
+    // `root` at 0x50 and `root_level` at 0xC6, which is where
+    // `struct btrfs_super_block` puts them.
+    buf[0x50..0x58].copy_from_slice(&root.to_le_bytes());
+    buf[0xC6] = root_level;
+
+    let total = device.block_count() * device.block_size() as u64;
+    for at in [SUPERBLOCK_OFFSET, SUPERBLOCK_MIRROR_OFFSET] {
+        // The mirror only exists when the device is long enough to hold one.
+        if at + SUPERBLOCK_SIZE as u64 > total {
+            continue;
+        }
+        buf[SUPERBLOCK_BYTENR_OFFSET..SUPERBLOCK_BYTENR_OFFSET + 8]
+            .copy_from_slice(&at.to_le_bytes());
+        let computed = crc32c(&buf[32..]);
+        buf[0..4].copy_from_slice(&computed.to_le_bytes());
+        buf[4..32].fill(0);
+        write_device_bytes(device, at, buf)?;
     }
     Ok(())
 }

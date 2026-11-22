@@ -32,6 +32,18 @@ use alloc::vec::Vec;
 pub const BTRFS_MAGIC: [u8; 8] = *b"_BHRfS_M";
 pub const SUPERBLOCK_OFFSET: u64 = 0x10000; // 64 KiB
 pub const SUPERBLOCK_SIZE: usize = 4096;
+/// The mirror every volume carries at 64 MiB, when the device is that long.
+///
+/// Measured on a volume `mkfs.btrfs` made: the two copies differ in exactly
+/// six bytes, the 4-byte checksum and the 8-byte `bytenr` that says where the
+/// copy itself lives.  A commit has to write both, each with its own
+/// `bytenr`, or a reader that falls back to the mirror reads a superblock
+/// that names the wrong place.
+pub const SUPERBLOCK_MIRROR_OFFSET: u64 = 0x400_0000;
+/// `bytenr`, the field that says where this superblock copy is.
+pub const SUPERBLOCK_BYTENR_OFFSET: usize = 0x30;
+/// The generation a commit advances.
+pub const SUPERBLOCK_GENERATION_OFFSET: usize = 0x48;
 
 /// Where the primary superblock's device item sits; its `devid` names the
 /// device the superblock was read from, which is what the chunk map needs to

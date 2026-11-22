@@ -1084,6 +1084,71 @@ fn a_volume_mkfs_btrfs_wrote_is_read() {
         groups.len(),
         "the write changed the extent tree's block group count"
     );
+
+    // The commit's last write: the superblock, to both copies.  A reader that
+    // falls back to the mirror must not find a superblock naming the
+    // primary's address, and both checksums must verify the rule the reader
+    // enforces -- CRC32C over byte 32 on, not the whole block with the field
+    // zeroed.
+    let mut sb_bytes = [0u8; 4096];
+    {
+        let mut sector = vec![0u8; 512];
+        for i in 0..8usize {
+            device
+                .read_blocks(0x10000 / 512 + i as u64, &mut sector)
+                .expect("read the primary");
+            sb_bytes[i * 512..(i + 1) * 512].copy_from_slice(&sector);
+        }
+    }
+    let new_generation = 7_777u64;
+    let new_root = 0x1d1_4000u64;
+    volume
+        .write_superblock(new_generation, new_root, 0, &mut sb_bytes)
+        .expect("write the superblock to both copies");
+
+    let total_bytes = device.block_count() * device.block_size() as u64;
+    let mut seen = 0usize;
+    for at in [0x10000u64, 0x400_0000u64] {
+        if at + 4096 > total_bytes {
+            continue;
+        }
+        let mut copy = vec![0u8; 4096];
+        let mut sector = vec![0u8; 512];
+        for i in 0..8usize {
+            device
+                .read_blocks(at / 512 + i as u64, &mut sector)
+                .expect("read the superblock copy");
+            copy[i * 512..(i + 1) * 512].copy_from_slice(&sector);
+        }
+        assert_eq!(
+            &copy[0x40..0x48],
+            b"_BHRfS_M",
+            "copy at {at:#x} lost its magic"
+        );
+        assert_eq!(
+            u64::from_le_bytes(copy[0x30..0x38].try_into().unwrap()),
+            at,
+            "the copy at {at:#x} does not name its own address"
+        );
+        assert_eq!(
+            u64::from_le_bytes(copy[0x48..0x50].try_into().unwrap()),
+            new_generation,
+            "the copy at {at:#x} did not get the new generation"
+        );
+        assert_eq!(
+            u64::from_le_bytes(copy[0x50..0x58].try_into().unwrap()),
+            new_root,
+            "the copy at {at:#x} did not get the new root"
+        );
+        let stored = u32::from_le_bytes(copy[0..4].try_into().unwrap());
+        assert_eq!(
+            stored,
+            crc32c(&copy[32..]),
+            "the copy at {at:#x} carries a checksum the reader would refuse"
+        );
+        seen += 1;
+    }
+    assert_eq!(seen, 2, "the measured volume holds two superblock copies");
 }
 
 /// The allocator's decision half, on the shapes the host can state exactly.
