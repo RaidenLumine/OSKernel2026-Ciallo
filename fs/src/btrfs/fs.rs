@@ -26,6 +26,7 @@ use super::types::KEY_EXTENT_DATA;
 use super::types::KEY_INODE_ITEM;
 use super::types::KEY_ROOT_ITEM;
 use super::types::Key;
+use super::types::NODE_HEADER_SIZE;
 use super::types::NodeHeader;
 use super::types::RootItem;
 use super::types::SUPERBLOCK_OFFSET;
@@ -41,120 +42,157 @@ pub fn read_superblock(device: &Arc<dyn BlockDevice>) -> Result<Superblock, Erro
     Superblock::parse(&buf).ok_or(Error::InvalidArgument)
 }
 
+/// Reads B-tree nodes at their **logical** addresses, through the chunk map.
+///
+/// Every tree node is named by a logical address, and on a real volume those
+/// are not physical ones: the volume `mkfs.btrfs` made for
+/// `scripts/check-btrfs-image.sh` keeps its metadata chunk at logical
+/// `0x1d00000` and physical `0x2500000`.  Reading `bytenr` straight off the
+/// device is what the driver did while its fixtures happened to be identity
+/// mapped, and it is why opening a real volume failed.
+pub struct NodeReader<'a> {
+    devices: &'a [Arc<dyn BlockDevice>],
+    map: &'a ChunkMap,
+}
+
+impl<'a> NodeReader<'a> {
+    pub fn new(devices: &'a [Arc<dyn BlockDevice>], map: &'a ChunkMap) -> Self {
+        Self { devices, map }
+    }
+
+    /// Read and checksum the node at `logical`.
+    pub fn read(
+        &self,
+        logical: u64,
+        node_size: u32,
+    ) -> Result<(NodeHeader, Vec<ItemAt>, Vec<u8>), Error> {
+        let (dev_index, physical) = self.map.translate(logical).ok_or(Error::InvalidArgument)?;
+        let device = self.devices.get(dev_index).ok_or(Error::InvalidArgument)?;
+        read_node(device, physical, node_size)
+    }
+
+    /// Walk down to the leaf that holds `target`, and answer its data.
+    pub fn search(
+        &self,
+        root: u64,
+        node_size: u32,
+        target: &Key,
+    ) -> Result<Option<Vec<u8>>, Error> {
+        let mut bytenr = root;
+        loop {
+            let (header, items, buf) = self.read(bytenr, node_size)?;
+            let idx = match items.binary_search_by(|held| held.item.key.cmp(target)) {
+                Ok(i) => i,
+                Err(_) => return Ok(None),
+            };
+            let held = &items[idx];
+            if header.level == 0 {
+                return Ok(Some(buf[held.data_start..held.data_end].to_vec()));
+            }
+            bytenr = read_ptr(&buf, held)?;
+        }
+    }
+}
+
 // B-tree traversal
+
+/// One item plus where its data sits in the node it was read from.
+///
+/// `Item` carries the on-disk offsets; the resolved byte range is computed
+/// once, in [`read_node`], so every caller indexes the node the same way.
+#[derive(Debug, Clone)]
+pub struct ItemAt {
+    pub item: Item,
+    /// Absolute byte offset in the node of this item's data.
+    pub data_start: usize,
+    /// Absolute byte offset one past the data.
+    pub data_end: usize,
+}
+
+/// The child a non-leaf item points at.
+fn read_ptr(node: &[u8], held: &ItemAt) -> Result<u64, Error> {
+    if held.data_start + 8 > node.len() {
+        return Err(Error::InvalidArgument);
+    }
+    Ok(u64::from_le_bytes([
+        node[held.data_start],
+        node[held.data_start + 1],
+        node[held.data_start + 2],
+        node[held.data_start + 3],
+        node[held.data_start + 4],
+        node[held.data_start + 5],
+        node[held.data_start + 6],
+        node[held.data_start + 7],
+    ]))
+}
 
 pub fn read_node(
     device: &Arc<dyn BlockDevice>,
     bytenr: u64,
     node_size: u32,
-) -> Result<(NodeHeader, Vec<Item>, Vec<u8>), Error> {
+) -> Result<(NodeHeader, Vec<ItemAt>, Vec<u8>), Error> {
     let mut buf = vec![0u8; node_size as usize];
     read_device_bytes(device, bytenr, &mut buf)?;
 
-    // Verify CRC32C checksum (covers the entire node, csum field zeroed).
-    // Stored csum is a u32 LE at bytes 0-3; bytes 4-31 are reserved/padding.
-    if buf.len() >= 32 {
+    // The checksum is CRC32C over the node **from byte 32 on**: the 32-byte
+    // `csum` field is excluded, not zeroed.  Hashing the whole node with the
+    // field zeroed gives a different number, and asking a volume
+    // `mkfs.btrfs` wrote which one it meant is what settled that.  A stored
+    // checksum of zero is a node this driver cannot verify, which is what the
+    // host fixtures leave; it is accepted so those fixtures can exist, and a
+    // volume's real nodes always carry one.
+    if buf.len() > 32 {
         let stored = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
-        if stored != 0 {
-            // Save the full csum header, zero it for computation, then restore.
-            let mut saved_csum = [0u8; 32];
-            saved_csum.copy_from_slice(&buf[..32]);
-            buf[..32].fill(0);
-            let computed = crc32c(&buf);
-            buf[..32].copy_from_slice(&saved_csum);
-            if computed != stored {
-                return Err(Error::InvalidArgument);
-            }
+        if stored != 0 && crc32c(&buf[32..]) != stored {
+            return Err(Error::InvalidArgument);
         }
     }
 
     let header = NodeHeader::parse(&buf).ok_or(Error::InvalidArgument)?;
 
     let nritems = header.nritems as usize;
-    let item_offset = 101;
-
     let mut items = Vec::with_capacity(nritems);
     for i in 0..nritems {
-        let off = item_offset + i * ITEM_HEADER_SIZE;
-        let item = Item::parse(&buf[off..]).ok_or(Error::InvalidArgument)?;
-        items.push(item);
+        let off = NODE_HEADER_SIZE + i * ITEM_HEADER_SIZE;
+        let item = Item::parse(buf.get(off..).ok_or(Error::InvalidArgument)?)
+            .ok_or(Error::InvalidArgument)?;
+        // `data_offset` counts from the end of the header, which is where
+        // `btrfs_leaf_data()` points.
+        let data_start = NODE_HEADER_SIZE
+            .checked_add(item.data_offset as usize)
+            .ok_or(Error::InvalidArgument)?;
+        let data_end = data_start
+            .checked_add(item.data_size as usize)
+            .ok_or(Error::InvalidArgument)?;
+        if data_end > buf.len() {
+            return Err(Error::InvalidArgument);
+        }
+        items.push(ItemAt {
+            item,
+            data_start,
+            data_end,
+        });
     }
 
     Ok((header, items, buf))
 }
 
-pub fn leaf_search(
-    device: &Arc<dyn BlockDevice>,
-    root_bytenr: u64,
-    node_size: u32,
-    target: &Key,
-) -> Result<Option<Vec<u8>>, Error> {
-    let mut bytenr = root_bytenr;
-
-    loop {
-        let (header, items, buf) = read_node(device, bytenr, node_size)?;
-
-        let idx = match items.binary_search_by(|item| item.key.cmp(target)) {
-            Ok(i) => i,
-            Err(_) => return Ok(None),
-        };
-
-        let item = &items[idx];
-        let data_start = item.data_offset as usize;
-        let data_end = data_start + item.data_size as usize;
-        if data_end > buf.len() {
-            return Err(Error::InvalidArgument);
-        }
-
-        if header.level == 0 {
-            return Ok(Some(buf[data_start..data_end].to_vec()));
-        }
-
-        if data_start + 8 > buf.len() {
-            return Err(Error::InvalidArgument);
-        }
-        bytenr = u64::from_le_bytes([
-            buf[data_start],
-            buf[data_start + 1],
-            buf[data_start + 2],
-            buf[data_start + 3],
-            buf[data_start + 4],
-            buf[data_start + 5],
-            buf[data_start + 6],
-            buf[data_start + 7],
-        ]);
-    }
-}
-
 // Root tree traversal
 
-pub fn find_tree_root(
-    device: &Arc<dyn BlockDevice>,
+/// The `ROOT_ITEM` for a tree, which names both its root node and its root
+/// directory inode.
+pub fn find_tree_root_item(
+    reader: &NodeReader<'_>,
     sb: &Superblock,
     tree_objectid: u64,
-) -> Result<Option<u64>, Error> {
+) -> Result<Option<RootItem>, Error> {
     let key = Key {
         objectid: tree_objectid,
         ty: KEY_ROOT_ITEM,
         offset: 0,
     };
-    let data = leaf_search(device, sb.root_tree_root, sb.node_size, &key)?;
-    match data {
-        Some(ref buf) => {
-            // Use the proper RootItem parser when data is large enough.
-            if let Some(ri) = RootItem::parse(buf) {
-                return Ok(Some(ri.root_bytenr));
-            }
-            // Fallback for legacy test images: first 8 bytes = tree root
-            // bytenr.
-            if buf.len() >= 8 {
-                Ok(Some(u64::from_le_bytes([
-                    buf[0], buf[1], buf[2], buf[3], buf[4], buf[5], buf[6], buf[7],
-                ])))
-            } else {
-                Ok(None)
-            }
-        }
+    match reader.search(sb.root_tree_root, sb.node_size, &key)? {
+        Some(ref buf) => Ok(RootItem::parse(buf)),
         None => Ok(None),
     }
 }
@@ -171,25 +209,23 @@ pub fn find_tree_root(
 /// are returned; callers typically filter by checking whether the root_dirid
 /// appears as a DIR_ITEM in the default subvolume.
 pub fn discover_subvolumes(
-    device: &Arc<dyn BlockDevice>,
+    reader: &NodeReader<'_>,
     sb: &Superblock,
 ) -> Result<Vec<(u64, RootItem)>, Error> {
     let mut subvols = Vec::new();
     let mut bytenr = sb.root_tree_root;
 
     loop {
-        let (header, items, buf) = read_node(device, bytenr, sb.node_size)?;
+        let (header, items, buf) = reader.read(bytenr, sb.node_size)?;
 
         // Collect ROOT_ITEMs from this node.
-        for item in &items {
-            if item.key.ty == KEY_ROOT_ITEM && item.key.offset == 0 {
-                let ds = item.data_offset as usize;
-                let de = ds + item.data_size as usize;
-                if de <= buf.len()
-                    && let Some(root_item) = RootItem::parse(&buf[ds..de])
-                {
-                    subvols.push((item.key.objectid, root_item));
-                }
+        for held in &items {
+            let item = &held.item;
+            if item.key.ty == KEY_ROOT_ITEM
+                && item.key.offset == 0
+                && let Some(root_item) = RootItem::parse(&buf[held.data_start..held.data_end])
+            {
+                subvols.push((item.key.objectid, root_item));
             }
         }
 
@@ -205,25 +241,12 @@ pub fn discover_subvolumes(
             offset: 0,
         };
         let idx = items
-            .binary_search_by(|item| item.key.cmp(&first_key))
+            .binary_search_by(|held| held.item.key.cmp(&first_key))
             .unwrap_or_else(|i| i.saturating_sub(1));
         if idx >= items.len() {
             break;
         }
-        let ds = items[idx].data_offset as usize;
-        if ds + 8 > buf.len() {
-            break;
-        }
-        bytenr = u64::from_le_bytes([
-            buf[ds],
-            buf[ds + 1],
-            buf[ds + 2],
-            buf[ds + 3],
-            buf[ds + 4],
-            buf[ds + 5],
-            buf[ds + 6],
-            buf[ds + 7],
-        ]);
+        bytenr = read_ptr(&buf, &items[idx])?;
     }
 
     Ok(subvols)
@@ -232,7 +255,7 @@ pub fn discover_subvolumes(
 // Inode lookup
 
 pub fn lookup_inode(
-    device: &Arc<dyn BlockDevice>,
+    reader: &NodeReader<'_>,
     fs_tree_root: u64,
     node_size: u32,
     ino: u64,
@@ -242,7 +265,7 @@ pub fn lookup_inode(
         ty: KEY_INODE_ITEM,
         offset: 0,
     };
-    let data = leaf_search(device, fs_tree_root, node_size, &key)?;
+    let data = reader.search(fs_tree_root, node_size, &key)?;
     match data {
         Some(ref buf) => Ok(InodeItem::parse(buf)),
         None => Ok(None),
@@ -252,32 +275,28 @@ pub fn lookup_inode(
 // Directory lookup
 
 pub fn read_dir_entries(
-    device: &Arc<dyn BlockDevice>,
+    reader: &NodeReader<'_>,
     fs_tree_root: u64,
     node_size: u32,
     dir_ino: u64,
 ) -> Result<Vec<DirEntry>, Error> {
     let mut entries = Vec::new();
-    let _current_ino = dir_ino;
     let mut bytenr = fs_tree_root;
 
     loop {
-        let (header, items, buf) = read_node(device, bytenr, node_size)?;
+        let (header, items, buf) = reader.read(bytenr, node_size)?;
 
         let leaf_contains_key = items
             .iter()
-            .any(|item| item.key.objectid == dir_ino && item.key.ty == KEY_DIR_ITEM);
+            .any(|held| held.item.key.objectid == dir_ino && held.item.key.ty == KEY_DIR_ITEM);
 
         if leaf_contains_key {
-            for item in &items {
-                if item.key.objectid == dir_ino && item.key.ty == KEY_DIR_ITEM {
-                    let ds = item.data_offset as usize;
-                    let de = ds + item.data_size as usize;
-                    if de <= buf.len()
-                        && let Some(entry) = parse_dir_entry(&buf[ds..de])
-                    {
-                        entries.push(entry);
-                    }
+            for held in &items {
+                if held.item.key.objectid == dir_ino
+                    && held.item.key.ty == KEY_DIR_ITEM
+                    && let Some(entry) = parse_dir_entry(&buf[held.data_start..held.data_end])
+                {
+                    entries.push(entry);
                 }
             }
             break;
@@ -293,25 +312,12 @@ pub fn read_dir_entries(
             offset: 0,
         };
         let idx = items
-            .binary_search_by(|item| item.key.cmp(&target_key))
+            .binary_search_by(|held| held.item.key.cmp(&target_key))
             .unwrap_or_else(|i| i.saturating_sub(1));
         if idx >= items.len() {
             break;
         }
-        let data_start = items[idx].data_offset as usize;
-        if data_start + 8 > buf.len() {
-            break;
-        }
-        bytenr = u64::from_le_bytes([
-            buf[data_start],
-            buf[data_start + 1],
-            buf[data_start + 2],
-            buf[data_start + 3],
-            buf[data_start + 4],
-            buf[data_start + 5],
-            buf[data_start + 6],
-            buf[data_start + 7],
-        ]);
+        bytenr = read_ptr(&buf, &items[idx])?;
     }
 
     Ok(entries)
@@ -320,7 +326,7 @@ pub fn read_dir_entries(
 // File extent lookup
 
 pub fn read_extents(
-    device: &Arc<dyn BlockDevice>,
+    reader: &NodeReader<'_>,
     fs_tree_root: u64,
     node_size: u32,
     file_ino: u64,
@@ -335,43 +341,27 @@ pub fn read_extents(
     };
 
     loop {
-        let (header, items, buf) = read_node(device, bytenr, node_size)?;
+        let (header, items, buf) = reader.read(bytenr, node_size)?;
 
         if header.level == 0 {
-            for item in &items {
-                if item.key.objectid == file_ino && item.key.ty == KEY_EXTENT_DATA {
-                    let ds = item.data_offset as usize;
-                    let de = ds + item.data_size as usize;
-                    if de <= buf.len()
-                        && let Some(ext) = ExtentData::parse(&buf[ds..de])
-                    {
-                        extents.push(ext);
-                    }
+            for held in &items {
+                if held.item.key.objectid == file_ino
+                    && held.item.key.ty == KEY_EXTENT_DATA
+                    && let Some(ext) = ExtentData::parse(&buf[held.data_start..held.data_end])
+                {
+                    extents.push(ext);
                 }
             }
             break;
         }
 
         let idx = items
-            .binary_search_by(|item| item.key.cmp(&search_key))
+            .binary_search_by(|held| held.item.key.cmp(&search_key))
             .unwrap_or_else(|i| i.saturating_sub(1));
         if idx >= items.len() {
             break;
         }
-        let data_start = items[idx].data_offset as usize;
-        if data_start + 8 > buf.len() {
-            break;
-        }
-        bytenr = u64::from_le_bytes([
-            buf[data_start],
-            buf[data_start + 1],
-            buf[data_start + 2],
-            buf[data_start + 3],
-            buf[data_start + 4],
-            buf[data_start + 5],
-            buf[data_start + 6],
-            buf[data_start + 7],
-        ]);
+        bytenr = read_ptr(&buf, &items[idx])?;
     }
 
     Ok(extents)
@@ -396,7 +386,28 @@ pub fn read_file(
     let mut scratch: Vec<u8> = Vec::new();
 
     for ext in extents {
-        // Skip non-regular extents (inline=0, prealloc=2).
+        // An inline extent's bytes are in the leaf, not on a device, so it is
+        // served before any translation: a file `mkfs.btrfs` wrote with a few
+        // hundred bytes or less is stored this way and nothing else holds it.
+        if ext.extent_type == 0 {
+            if ext.compression != 0 {
+                // Compressed inline data would need the decompressor over
+                // the leaf's bytes; nothing this tree reads has it.
+                return Err(Error::Unsupported);
+            }
+            let ext_end = ext.inline.len() as u64;
+            if offset < ext_end && end_off > 0 {
+                let seg_start = offset.min(ext_end);
+                let seg_end = end_off.min(ext_end);
+                let seg_len = (seg_end - seg_start) as usize;
+                let dest_off = (seg_start - offset) as usize;
+                buffer[dest_off..dest_off + seg_len]
+                    .copy_from_slice(&ext.inline[seg_start as usize..seg_end as usize]);
+                total += seg_len;
+            }
+            continue;
+        }
+        // A prealloc extent is a reservation the file does not name as data.
         if ext.extent_type != 1 {
             continue;
         }
@@ -481,10 +492,26 @@ struct ChunkMapEntry {
     physical_base: u64,
 }
 
-/// Logical-to-physical address translation map built from the chunk tree.
+/// One chunk the chunk tree named, held until the walk is over.
 ///
-/// Used to route file-data reads to the correct device in multi-device setups.
-/// For a single-device filesystem this is an identity map.
+/// The walk borrows the map it is building, so what it finds cannot be added
+/// while the reader holds it; a named shape is cheaper to read than the tuple
+/// it replaces.
+struct ChunkRecord {
+    logical_start: u64,
+    size: u64,
+    stripes: Vec<(u64, u64)>,
+}
+
+/// Logical-to-physical address translation, built from the superblock's
+/// system chunk array and then extended by the chunk tree.
+///
+/// A real volume does **not** map identically: the metadata chunk at logical
+/// `0x1d00000` in the volume `mkfs.btrfs` made for
+/// `scripts/check-btrfs-image.sh` lives at physical `0x2500000`, and its
+/// stripe's `devid` is 1 rather than 0.  So a reader that treats a logical
+/// address as a device offset works only on the fixtures that were written
+/// that way.
 #[derive(Debug, Clone)]
 pub struct ChunkMap {
     entries: Vec<ChunkMapEntry>,
@@ -492,6 +519,9 @@ pub struct ChunkMap {
 
 impl ChunkMap {
     /// Identity mapping, all logical addresses map directly to device 0.
+    ///
+    /// Only for an image whose author decided the two address spaces agree;
+    /// [`Self::bootstrap`] is what a real volume needs.
     pub fn identity() -> Self {
         Self {
             entries: vec![ChunkMapEntry {
@@ -503,65 +533,97 @@ impl ChunkMap {
         }
     }
 
-    /// Build a [`ChunkMap`] by parsing the chunk tree.
+    /// Build the map the way Btrfs itself bootstraps it.
     ///
-    /// The chunk tree root is read from device 0 using direct (untranslated)
-    /// addressing, this is the Btrfs bootstrap convention: system chunks that
-    /// contain the chunk tree itself are placed at physical addresses that
-    /// match their logical addresses on device 0.
-    pub fn from_chunk_tree(
-        device: &Arc<dyn BlockDevice>,
-        chunk_tree_root: u64,
-        node_size: u32,
-        num_devices: usize,
+    /// The chunk tree cannot be found without a map, so the superblock carries
+    /// a `sys_chunk_array` of the chunks that hold it.  This seeds the map
+    /// from that array, reads the chunk tree through it, and adds every
+    /// `CHUNK_ITEM` the tree names.
+    ///
+    /// `devids[i]` is the `devid` of `devices[i]`, which each device's own
+    /// superblock states; a stripe names its device by that number, not by its
+    /// position in the list.
+    pub fn bootstrap(
+        devices: &[Arc<dyn BlockDevice>],
+        sb: &Superblock,
+        devids: &[u64],
     ) -> Result<Self, Error> {
-        let mut entries: Vec<ChunkMapEntry> = Vec::new();
-
-        // Collect all CHUNK_ITEM leaves by traversing the chunk tree.
-        // For simplicity (and because chunk trees are typically small),
-        // we only handle a single-level (level=0) chunk tree here.
-        let (header, items, buf) = read_node(device, chunk_tree_root, node_size)?;
-
-        if header.level > 0 {
-            // Multi-level chunk tree is rare; bail out cleanly.
-            return Err(Error::Unsupported);
+        if sb.system_chunks.is_empty() {
+            // Nothing to bootstrap from: an image that does not describe its
+            // own chunks.  Identity is the only reading left.
+            return Ok(Self::identity());
         }
 
-        for item in &items {
-            if item.key.ty == KEY_CHUNK_ITEM {
-                let ds = item.data_offset as usize;
-                let de = ds + item.data_size as usize;
-                if de <= buf.len()
-                    && let Some(chunk) = ChunkItemData::parse(&buf[ds..de])
-                {
-                    let logical_start = item.key.offset;
-                    let logical_end = logical_start.saturating_add(chunk.size);
+        let mut map = Self {
+            entries: Vec::new(),
+        };
+        for chunk in &sb.system_chunks {
+            map.add_chunk(chunk.logical_start, chunk.size, &chunk.stripes, devids);
+        }
+        if map.entries.is_empty() {
+            return Ok(Self::identity());
+        }
+        map.entries.sort_by_key(|e| e.logical_start);
 
-                    // Find which device index each stripe's devid maps to.
-                    for stripe in &chunk.stripes {
-                        let dev_index = stripe.devid as usize;
-                        if dev_index < num_devices {
-                            entries.push(ChunkMapEntry {
-                                logical_start,
-                                logical_end,
-                                dev_index,
-                                physical_base: stripe.offset,
-                            });
-                        }
+        // Read the chunk tree through the map the array just built.  Every
+        // chunk the tree names is recorded and added afterwards: the reader
+        // borrows the map, so extending it mid-walk is not possible, and the
+        // tree's own nodes all live inside the system chunks the array
+        // already covers.
+        let mut found: Vec<ChunkRecord> = Vec::new();
+        {
+            let reader = NodeReader::new(devices, &map);
+            let mut pending = vec![sb.chunk_tree_root];
+            let mut budget = 64usize; // nodes; a chunk tree is small
+            while let Some(at) = pending.pop() {
+                if budget == 0 {
+                    break;
+                }
+                budget -= 1;
+                let (header, items, buf) = reader.read(at, sb.node_size)?;
+                for held in &items {
+                    if header.level > 0 {
+                        pending.push(read_ptr(&buf, held)?);
+                    } else if held.item.key.ty == KEY_CHUNK_ITEM
+                        && let Some(chunk) =
+                            ChunkItemData::parse(&buf[held.data_start..held.data_end])
+                    {
+                        found.push(ChunkRecord {
+                            logical_start: held.item.key.offset,
+                            size: chunk.size,
+                            stripes: chunk.stripes.iter().map(|s| (s.devid, s.offset)).collect(),
+                        });
                     }
                 }
             }
         }
-
-        if entries.is_empty() {
-            // No chunk entries found, fall back to identity mapping
-            // (single-device or test images without a real chunk tree).
-            return Ok(Self::identity());
+        for chunk in &found {
+            map.add_chunk(chunk.logical_start, chunk.size, &chunk.stripes, devids);
         }
 
-        // Sort by logical_start for binary search.
-        entries.sort_by_key(|e| e.logical_start);
-        Ok(Self { entries })
+        map.entries.sort_by_key(|e| e.logical_start);
+        if map.entries.is_empty() {
+            return Ok(Self::identity());
+        }
+        Ok(map)
+    }
+
+    fn add_chunk(&mut self, logical_start: u64, size: u64, stripes: &[(u64, u64)], devids: &[u64]) {
+        let logical_end = logical_start.saturating_add(size);
+        for (devid, physical_base) in stripes {
+            // A stripe names a device by `devid`; a device whose number this
+            // list does not hold is one this volume names but does not have,
+            // and mapping it to a position would read the wrong disk.
+            let Some(dev_index) = devids.iter().position(|d| d == devid) else {
+                continue;
+            };
+            self.entries.push(ChunkMapEntry {
+                logical_start,
+                logical_end,
+                dev_index,
+                physical_base: *physical_base,
+            });
+        }
     }
 
     /// Translate a logical byte address to `(device_index, physical_offset)`.
@@ -570,7 +632,8 @@ impl ChunkMap {
     /// address space (i.e. an extent's `disk_bytenr`).  Returns `None` if the
     /// address is not covered by any known chunk.
     pub fn translate(&self, logical: u64) -> Option<(usize, u64)> {
-        // Binary search for the entry containing `logical`.
+        // A logical range can appear once per copy: a DUP chunk has two
+        // stripes covering the same bytes, and either copy is the same data.
         let idx = match self
             .entries
             .binary_search_by_key(&logical, |e| e.logical_start)

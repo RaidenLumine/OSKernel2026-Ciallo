@@ -3651,6 +3651,25 @@ still answers `PermissionDenied` on a Btrfs volume, which is the other half of
 the same decision: the served call and the refusal are one choice, and the
 checksum tree is named as the remaining project.
 
+**Btrfs is the one format whose reader had never met a volume the format
+made, and it could not open one.**  Every other test in this tree mounts a
+fixture the driver's own test file builds; for Btrfs those fixtures wrote the
+on-disk layout the parser read, so a field read at the wrong offset agreed
+with a field written at the wrong offset.  Measured against
+`include/uapi/linux/btrfs_tree.h` and a volume `mkfs.btrfs` made, the parser
+read `btrfs_super_block` and `btrfs_header` at offsets that omitted `flags`,
+and `btrfs_inode_item` at offsets that omitted `block_group`: `node_size`
+came back 0, `root_dir_objectid` read as the volume's byte count, `mode` as a
+value that is never a file's, and opening a real volume failed with
+`InvalidArgument`.  The same measurement settled four facts no fixture had:
+the node checksum covers the node from byte 32 on, an item's `data_offset`
+counts from the end of the header, a real chunk map is not the identity, and a
+small file is an **inline extent** in the leaf, which the reader answered zero
+bytes for.  `scripts/check-btrfs-image.sh` is the judge now: it builds a
+volume with `mkfs.btrfs -r`, stores one file inline and one as an extent, and
+fails unless the driver lists both and reads both files' bytes.  It fails on
+the parser as it was, which is what makes it a gate.
+
 `xfs` writes into the extents a file already has, and nothing else.  Its own
 module header names what a **full** write path needs -- "allocation,
 transaction, journal commit, the format's hardest third" -- and an in-place
@@ -3701,9 +3720,9 @@ and mount it, so no test depends on an image nobody rebuilt:
 - `cargo test -p fs ntfs`, 106, over a fixture built to the structures the
   write path touches; two more are `#[ignore]`d and driven by the harness
   below.
-- `cargo test -p fs xfs`, `squashfs`, `erofs`, `btrfs`, 16, 46, 26 and 18.
+- `cargo test -p fs xfs`, `squashfs`, `erofs`, `btrfs`, 16, 46, 26 and 20.
 
-**The one foreign judge.**  `sh scripts/check-ntfs-image.sh` makes a volume
+**Two foreign judges.**  `sh scripts/check-ntfs-image.sh` makes a volume
 with `mkntfs`, injects a file with `ntfscp`, a name and bytes this tree never
 wrote, hands it to the driver, and then has `ntfs-3g`'s own reader list the
 names, read both files back, and `ntfsfix -n` walk the metadata of what the
@@ -3714,6 +3733,22 @@ volume `mkntfs -C` made.  Run here:
 ntfs image check passed: mounted a volume mkntfs made, read the host's file, and a foreign reader accepts what the driver wrote
 ntfs image check passed (compressed): the driver decoded the file the host injected back
 ```
+
+`sh scripts/check-btrfs-image.sh` is the second, and it exists because the
+first found nothing while Btrfs was broken: `mkfs.btrfs -r` builds a volume
+from a directory, so the host's files are in the image before the driver sees
+it, and the test fails unless the driver lists both names and reads both
+files' bytes.  Run here:
+
+```
+btrfs image check passed: opened a volume mkfs.btrfs made, read its inline file and its extent-mapped file
+```
+
+The two shapes are the point.  A small file is an inline extent in the tree
+leaf, and a larger one is reached through the chunk map, which on a real
+volume is not the identity.  The check fails on the parser as it was, and on
+either half reverted independently, which is what gives it the standing the
+fixtures did not have.
 
 A punch through the interface, the old tree's third section, needs a userspace
 harness this tree does not have yet, and the script says so rather than

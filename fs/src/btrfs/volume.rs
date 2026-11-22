@@ -5,22 +5,27 @@
 //!
 //! ## Supported features
 //!
-//! - Superblock parsing at standard offset (64K)
-//! - B-tree traversal (binary search, leaf read)
+//! - Superblock parsing at the format's standard offset (64K)
+//! - B-tree traversal (binary search, leaf read), every node read through the
+//!   chunk map and checked against its CRC32C
 //! - Root tree → FS tree / subvolume tree resolution
 //! - Inode lookup via INODE_ITEM
 //! - Directory enumeration via DIR_ITEM
-//! - File reading via EXTENT_DATA items (regular extents)
-//! - CRC32C checksum verification on all B-tree nodes
+//! - File reading via EXTENT_DATA items: regular extents, and inline ones,
+//!   which is how Btrfs stores a small file
+//! - The chunk map bootstrapped from the superblock's `sys_chunk_array` and
+//!   then completed from the chunk tree, which is the order Btrfs itself uses
 //! - Subvolume traversal (automatic tree switching on subvolume boundaries)
-//! - Multi-device support (chunk tree logical→physical address translation)
 //!
 //! ## Limitations
 //!
 //! - `write` answers [`Error::PermissionDenied`]; `write_unverified` serves an
 //!   uncompressed extent and leaves its data checksum stale, because the
 //!   checksum tree is not parsed here.  Every metadata mutation is refused.
-//! - No RAID striping (single-device chunks only).
+//! - Compressed inline extents are `Unsupported`: the leaf's bytes would need
+//!   the decompressor, and nothing this tree reads has that shape.
+//! - No RAID striping: a chunk whose stripes this device list does not cover is
+//!   skipped rather than read through the wrong one.
 //! - No journal / log-tree replay.
 
 use alloc::string::String;
@@ -56,6 +61,10 @@ pub struct BtrfsVolume {
     devices: Vec<Arc<dyn BlockDevice>>,
     sb: Superblock,
     fs_tree_root: u64,
+    /// The FS tree's root directory inode, from its `ROOT_ITEM`.  The
+    /// superblock's `root_dir_objectid` is the *root tree's* directory (6 on
+    /// every volume `mkfs.btrfs` makes), not the default subvolume's.
+    root_dir_ino: u64,
     chunk_map: ChunkMap,
     /// Discovered subvolumes: (tree_objectid, RootItem).
     subvolumes: Vec<(u64, RootItem)>,
@@ -65,38 +74,49 @@ pub struct BtrfsVolume {
 impl BtrfsVolume {
     /// Open a Btrfs filesystem spanning one or more block devices.
     ///
-    /// The first device must contain the primary superblock at offset 64 KiB.
-    /// Additional devices are discovered by parsing the chunk tree and are
-    /// indexed by their device ID (devid) as recorded in each stripe.
+    /// The first device must contain the primary superblock at offset 64 KiB.
+    /// Each device's `devid` comes from that device's own superblock, and a
+    /// chunk's stripe names its device by that number rather than by its
+    /// position in this list.
     pub fn open(devices: Vec<Arc<dyn BlockDevice>>) -> Result<Self> {
-        let device = &devices[0];
-        let sb = fs::read_superblock(device)?;
-        let fs_tree_root =
-            fs::find_tree_root(device, &sb, FS_TREE_OBJECTID)?.ok_or(Error::InvalidArgument)?;
+        if devices.is_empty() {
+            return Err(Error::InvalidArgument);
+        }
+        let sb = fs::read_superblock(&devices[0])?;
 
-        // Build the chunk map for logical→physical address translation.
-        let chunk_map = if devices.len() == 1 {
-            ChunkMap::identity()
-        } else {
-            ChunkMap::from_chunk_tree(device, sb.chunk_tree_root, sb.node_size, devices.len())
-                .unwrap_or_else(|_| ChunkMap::identity())
-        };
+        let mut devids = Vec::with_capacity(devices.len());
+        for (i, device) in devices.iter().enumerate() {
+            let id = if i == 0 {
+                sb.devid
+            } else {
+                fs::read_superblock(device).map(|s| s.devid).unwrap_or(0)
+            };
+            devids.push(id);
+        }
 
-        let subvolumes = fs::discover_subvolumes(device, &sb).unwrap_or_default();
+        let chunk_map = fs::ChunkMap::bootstrap(&devices, &sb, &devids)?;
+
+        let reader = fs::NodeReader::new(&devices, &chunk_map);
+        let fs_root_item = fs::find_tree_root_item(&reader, &sb, FS_TREE_OBJECTID)?
+            .ok_or(Error::InvalidArgument)?;
+        let fs_tree_root = fs_root_item.root_bytenr;
+        let root_dir_ino = fs_root_item.root_dirid;
+        let subvolumes = fs::discover_subvolumes(&reader, &sb).unwrap_or_default();
 
         Ok(Self {
             devices,
             sb,
             fs_tree_root,
+            root_dir_ino,
             chunk_map,
             subvolumes,
             profiler: Arc::new(FsProfiler::default()),
         })
     }
 
-    /// Returns the primary device (device 0).
-    fn device(&self) -> &Arc<dyn BlockDevice> {
-        &self.devices[0]
+    /// A reader for this volume's trees.
+    fn reader(&self) -> fs::NodeReader<'_> {
+        fs::NodeReader::new(&self.devices, &self.chunk_map)
     }
 
     /// Resolve a path, returning `(tree_root_bytenr, inode_number)`.
@@ -107,7 +127,7 @@ impl BtrfsVolume {
     fn resolve_path(&self, path: &str) -> Result<(u64, u64)> {
         let clean = clean_path(path);
         if clean.is_empty() || clean == "/" {
-            return Ok((self.fs_tree_root, self.sb.root_dir_objectid));
+            return Ok((self.fs_tree_root, self.root_dir_ino));
         }
 
         let segments: Vec<&str> = clean
@@ -117,12 +137,13 @@ impl BtrfsVolume {
             .filter(|s| !s.is_empty())
             .collect();
 
+        let reader = self.reader();
         let mut current_tree = self.fs_tree_root;
-        let mut current_ino = self.sb.root_dir_objectid;
+        let mut current_ino = self.root_dir_ino;
 
         for name in &segments {
             let entries =
-                fs::read_dir_entries(self.device(), current_tree, self.sb.node_size, current_ino)?;
+                fs::read_dir_entries(&reader, current_tree, self.sb.node_size, current_ino)?;
             let entry = entries
                 .iter()
                 .find(|e| String::from_utf8_lossy(&e.name) == *name)
@@ -131,7 +152,7 @@ impl BtrfsVolume {
             let child_ino = entry.inode;
 
             // Try to find the inode in the current tree.
-            match fs::lookup_inode(self.device(), current_tree, self.sb.node_size, child_ino)? {
+            match fs::lookup_inode(&reader, current_tree, self.sb.node_size, child_ino)? {
                 Some(_) => {
                     current_ino = child_ino;
                 }
@@ -164,8 +185,9 @@ impl VfsFileSystem for BtrfsVolume {
     fn lookup(&self, path: &str) -> Result<Arc<dyn VNode>> {
         self.profiler.inc_lookups();
         let (tree_root, ino) = self.resolve_path(path)?;
-        let inode = fs::lookup_inode(self.device(), tree_root, self.sb.node_size, ino)?
-            .ok_or(Error::NotFound)?;
+        let reader = self.reader();
+        let inode =
+            fs::lookup_inode(&reader, tree_root, self.sb.node_size, ino)?.ok_or(Error::NotFound)?;
 
         let kind = if inode.is_dir() {
             NodeKind::Directory
@@ -176,7 +198,7 @@ impl VfsFileSystem for BtrfsVolume {
         };
 
         let extents = if inode.is_file() {
-            fs::read_extents(self.device(), tree_root, self.sb.node_size, ino).unwrap_or_default()
+            fs::read_extents(&reader, tree_root, self.sb.node_size, ino).unwrap_or_default()
         } else {
             Vec::new()
         };
@@ -199,36 +221,34 @@ impl VfsFileSystem for BtrfsVolume {
     fn read_dir(&self, path: &str, index: usize) -> Result<DirectoryEntry> {
         self.profiler.inc_lookups();
         let (tree_root, ino) = self.resolve_path(path)?;
-        let entries = fs::read_dir_entries(self.device(), tree_root, self.sb.node_size, ino)?;
+        let reader = self.reader();
+        let entries = fs::read_dir_entries(&reader, tree_root, self.sb.node_size, ino)?;
         let entry = entries.get(index).ok_or(Error::NotFound)?;
 
         // Try the current tree first; fall back to scanning subvolumes
         // if the child inode is a subvolume root directory.
-        let child_tree =
-            fs::lookup_inode(self.device(), tree_root, self.sb.node_size, entry.inode)?
-                .map(|_| tree_root)
-                .or_else(|| {
-                    self.subvolumes
-                        .iter()
-                        .find(|(_, ri)| ri.root_dirid == entry.inode)
-                        .map(|(_, ri)| ri.root_bytenr)
-                })
-                .unwrap_or(tree_root);
+        let child_tree = fs::lookup_inode(&reader, tree_root, self.sb.node_size, entry.inode)?
+            .map(|_| tree_root)
+            .or_else(|| {
+                self.subvolumes
+                    .iter()
+                    .find(|(_, ri)| ri.root_dirid == entry.inode)
+                    .map(|(_, ri)| ri.root_bytenr)
+            })
+            .unwrap_or(tree_root);
 
-        let child_inode =
-            fs::lookup_inode(self.device(), child_tree, self.sb.node_size, entry.inode)?.unwrap_or(
-                InodeItem {
-                    generation: 0,
-                    transid: 0,
-                    size: 0,
-                    nbytes: 0,
-                    mode: 0,
-                    uid: 0,
-                    gid: 0,
-                    nlink: 0,
-                    flags: 0,
-                },
-            );
+        let child_inode = fs::lookup_inode(&reader, child_tree, self.sb.node_size, entry.inode)?
+            .unwrap_or(InodeItem {
+                generation: 0,
+                transid: 0,
+                size: 0,
+                nbytes: 0,
+                mode: 0,
+                uid: 0,
+                gid: 0,
+                nlink: 0,
+                flags: 0,
+            });
 
         let kind = if child_inode.is_dir() {
             NodeKind::Directory
@@ -322,8 +342,9 @@ impl BtrfsVolume {
     /// the cost is stated.
     pub fn lookup_node(&self, path: &str) -> Result<Arc<BtrfsVNode>> {
         let (tree_root, ino) = self.resolve_path(path)?;
-        let inode = fs::lookup_inode(self.device(), tree_root, self.sb.node_size, ino)?
-            .ok_or(Error::NotFound)?;
+        let reader = self.reader();
+        let inode =
+            fs::lookup_inode(&reader, tree_root, self.sb.node_size, ino)?.ok_or(Error::NotFound)?;
         let kind = if inode.is_dir() {
             NodeKind::Directory
         } else if inode.is_symlink() {
@@ -332,7 +353,7 @@ impl BtrfsVolume {
             NodeKind::File
         };
         let extents = if inode.is_file() {
-            fs::read_extents(self.device(), tree_root, self.sb.node_size, ino).unwrap_or_default()
+            fs::read_extents(&reader, tree_root, self.sb.node_size, ino).unwrap_or_default()
         } else {
             Vec::new()
         };

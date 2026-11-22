@@ -1,0 +1,89 @@
+#!/usr/bin/env sh
+# File: scripts/check-btrfs-image.sh
+# Purpose: Prove the Btrfs driver on a volume it did **not** build.
+#
+# Why this exists
+# ---------------
+# Every other Btrfs test mounts a fixture `fs/src/btrfs/tests.rs` builds, and
+# the fixtures are written by the same code that parses them.  That is a real
+# weakness and it was not theoretical here: the parser read `btrfs_super_block`
+# and `btrfs_header` at offsets that omitted a field, and the fixtures wrote
+# the same omitted field, so the suite passed on a driver that could not open
+# a single volume `mkfs.btrfs` has ever made.  Opening one failed immediately
+# with `InvalidArgument`.
+#
+# This check makes a volume with `mkfs.btrfs`, populates it with `-r` (a
+# directory, so no root is needed), and hands it to the driver through the
+# test `a_volume_mkfs_btrfs_wrote_is_read`.  The driver must list the host's
+# names and read both files' bytes: a small one, which Btrfs stores as an
+# **inline extent** in the tree leaf, and a large one, which is an ordinary
+# extent reached through the chunk map.  Both shapes matter: the chunk map on
+# a real volume is not the identity (its metadata chunk at logical 0x1d00000
+# lives at physical 0x2500000) and a driver that assumed identity read the
+# wrong bytes.
+#
+# Nothing here needs root: `mkfs.btrfs -r` builds the image from a directory.
+# The tools are required rather than optional -- a check that skipped itself
+# when they were missing would report nothing, which is the direction this
+# repository does not go.
+#
+# The boot path is *not* what this proves: mounting Btrfs at boot needs the
+# zone dispatch to know the type, which is a step of its own.  What is proven
+# here is the driver on the format.
+#
+# Usage:
+#   sh scripts/check-btrfs-image.sh [timeout-seconds]
+
+set -eu
+
+cd "$(dirname "$0")/.."
+
+CARGO="${CARGO:-cargo}"
+
+fail() {
+    echo "btrfs image check: $1" >&2
+    exit 1
+}
+
+for tool in mkfs.btrfs; do
+    command -v "$tool" >/dev/null 2>&1 ||
+        fail "$tool is not installed (btrfs-progs); this check cannot report anything without it"
+done
+
+work="$(mktemp -d)"
+cleanup() { rm -r "$work"; }
+trap cleanup EXIT INT TERM
+
+# The content, made here so the test and this script compare against the same
+# bytes.  The small file is well under a leaf, so Btrfs stores it inline; the
+# large one crosses into a regular extent.
+small="$work/small.txt"
+large="$work/large.bin"
+printf 'hello from the host\n' >"$small"
+head -c 8192 /dev/urandom >"$large"
+
+root="$work/root"
+mkdir -p "$root"
+cp "$small" "$root/small.txt"
+cp "$large" "$root/large.bin"
+
+volume="$work/volume.btrfs"
+truncate -s 256M "$volume"
+# `mkfs.btrfs -r` builds the volume from the directory, so the files are in
+# the image before the driver sees it and no mount of the host's own is
+# needed.
+mkfs.btrfs -q -r "$root" -L protofire-btrfs "$volume" >"$work/mkfs.log" 2>&1 ||
+    { cat "$work/mkfs.log" >&2; fail "mkfs.btrfs could not make the volume"; }
+
+# The driver's own copy, so the control image stays as `mkfs.btrfs` left it.
+under_test="$work/under-test.btrfs"
+cp "$volume" "$under_test"
+
+PROTOFIRE_BTRFS_IMAGE="$under_test" \
+PROTOFIRE_BTRFS_SMALL="$small" \
+PROTOFIRE_BTRFS_LARGE="$large" \
+    "$CARGO" test --offline -p fs --lib -- \
+    --ignored --exact "btrfs::tests::a_volume_mkfs_btrfs_wrote_is_read" ||
+    fail "the driver did not read the volume mkfs.btrfs made"
+
+printf 'btrfs image check passed: opened a volume mkfs.btrfs made, read its inline file and its extent-mapped file\n'

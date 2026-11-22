@@ -3,7 +3,17 @@
 //! Btrfs on-disk structures and parsers.
 //! On-disk data structures for Btrfs.
 //!
-//! Reference: <https://btrfs.readthedocs.io/en/latest/On-disk-Format.html>
+//! Reference: the packed structures in the kernel's own
+//! `include/uapi/linux/btrfs_tree.h`, which is what `mkfs.btrfs` writes.
+//!
+//! Offsets here are quoted as byte offsets into the structure and were
+//! measured with `offsetof` against that header, then checked against a
+//! volume `mkfs.btrfs` made.  The earlier version of this file was written
+//! from prose rather than from that header and omitted `btrfs_header.flags`
+//! and `btrfs_inode_item.block_group`, which shifted every field after them;
+//! the test fixtures wrote the same shifted layout, so the suite could not
+//! notice.  `scripts/check-btrfs-image.sh` is what now judges these offsets
+//! against a volume this tree did not build.
 
 //
 // NOTE: The Btrfs driver is a work-in-progress.  This file defines the
@@ -22,6 +32,15 @@ use alloc::vec::Vec;
 pub const BTRFS_MAGIC: [u8; 8] = *b"_BHRfS_M";
 pub const SUPERBLOCK_OFFSET: u64 = 0x10000; // 64 KiB
 pub const SUPERBLOCK_SIZE: usize = 4096;
+
+/// Where the primary superblock's device item sits; its `devid` names the
+/// device the superblock was read from, which is what the chunk map needs to
+/// match a stripe against it.
+pub const SUPERBLOCK_DEV_ITEM_OFFSET: usize = 201;
+/// `sys_chunk_array_size` and the array itself: the chunks needed to read the
+/// chunk tree, which cannot be found any other way.
+pub const SUPERBLOCK_SYS_ARRAY_SIZE_OFFSET: usize = 160;
+pub const SUPERBLOCK_SYS_ARRAY_OFFSET: usize = 811;
 
 #[derive(Debug, Clone)]
 pub struct Superblock {
@@ -44,32 +63,93 @@ pub struct Superblock {
     pub incompat_flags: u64,
     /// Checksum type: 0 = CRC32C (the only type currently verified).
     pub csum_type: u16,
+    /// This device's id, from the superblock's own `dev_item`.
+    pub devid: u64,
+    /// The superblock's system chunk array: `(key_offset, length, stripes)`
+    /// pairs, where a stripe is `(devid, physical offset)`.
+    pub system_chunks: Vec<SystemChunk>,
+}
+
+/// One chunk in the superblock's system chunk array.
+#[derive(Debug, Clone)]
+pub struct SystemChunk {
+    /// The logical address the chunk starts at (the chunk item's key offset).
+    pub logical_start: u64,
+    pub size: u64,
+    pub stripes: Vec<(u64, u64)>,
 }
 
 impl Superblock {
+    /// Parse from the 4096 bytes at [`SUPERBLOCK_OFFSET`].
+    ///
+    /// Offsets are `offsetof` against `struct btrfs_super_block`, which is
+    /// packed; the four fields before `magic` are `csum[32]`, `fsid[16]`,
+    /// `bytenr` and `flags`, which is why `magic` is at 0x40 and every tree
+    /// root is 8 bytes past where a structure without `flags` would put it.
     pub fn parse(buf: &[u8; SUPERBLOCK_SIZE]) -> Option<Self> {
         if buf[0x40..0x48] != BTRFS_MAGIC {
             return None;
         }
+        let sys_size = get_u32(buf, SUPERBLOCK_SYS_ARRAY_SIZE_OFFSET) as usize;
+        let mut system_chunks = Vec::new();
+        if sys_size > 0 {
+            let end = SUPERBLOCK_SYS_ARRAY_OFFSET.checked_add(sys_size)?;
+            if end > SUPERBLOCK_SIZE {
+                return None;
+            }
+            let mut at = SUPERBLOCK_SYS_ARRAY_OFFSET;
+            while at < end {
+                // A `btrfs_disk_key` (17 bytes) then a `btrfs_chunk`
+                // (48 bytes + 32 per stripe).
+                if at + 17 + 48 > end {
+                    return None;
+                }
+                let logical_start = get_u64(buf, at + 9);
+                let head = at + 17;
+                let size = get_u64(buf, head);
+                let num_stripes = get_u16(buf, head + 44) as usize;
+                let stripes_at = head + 48;
+                let chunk_end = stripes_at.checked_add(num_stripes.checked_mul(32)?)?;
+                if num_stripes == 0 || chunk_end > end {
+                    return None;
+                }
+                let mut stripes = Vec::with_capacity(num_stripes);
+                for i in 0..num_stripes {
+                    let s = stripes_at + i * 32;
+                    stripes.push((get_u64(buf, s), get_u64(buf, s + 8)));
+                }
+                system_chunks.push(SystemChunk {
+                    logical_start,
+                    size,
+                    stripes,
+                });
+                at = chunk_end;
+            }
+        }
+        let node_size = get_u32(buf, 0x94);
         Some(Self {
             fsid: buf[0x20..0x30].try_into().ok()?,
             bytenr: get_u64(buf, 0x30),
-            generation: get_u64(buf, 0x38),
-            root_tree_root: get_u64(buf, 0x48),
-            chunk_tree_root: get_u64(buf, 0x50),
-            log_tree_root: get_u64(buf, 0x58),
-            total_bytes: get_u64(buf, 0x60),
-            bytes_used: get_u64(buf, 0x68),
-            root_dir_objectid: get_u64(buf, 0x70),
-            num_devices: get_u64(buf, 0x78),
-            sector_size: get_u32(buf, 0x88),
-            node_size: get_u32(buf, 0x8C),
-            leaf_size: get_u32(buf, 0x90),
+            generation: get_u64(buf, 0x48),
+            root_tree_root: get_u64(buf, 0x50),
+            chunk_tree_root: get_u64(buf, 0x58),
+            log_tree_root: get_u64(buf, 0x60),
+            total_bytes: get_u64(buf, 0x70),
+            bytes_used: get_u64(buf, 0x78),
+            root_dir_objectid: get_u64(buf, 0x80),
+            num_devices: get_u64(buf, 0x88),
+            sector_size: get_u32(buf, 0x90),
+            node_size,
+            // The header's `__unused_leafsize` has been unused since the
+            // format's beginning: every consumer uses `nodesize` for both.
+            leaf_size: node_size,
             stripe_size: get_u32(buf, 0x9C),
-            chunk_root_gen: get_u64(buf, 0xB0),
-            compat_flags: get_u64(buf, 0xB8),
-            incompat_flags: get_u64(buf, 0xC0),
-            csum_type: get_u16(buf, 0xD4),
+            chunk_root_gen: get_u64(buf, 0xA4),
+            compat_flags: get_u64(buf, 0xAC),
+            incompat_flags: get_u64(buf, 0xBC),
+            csum_type: get_u16(buf, 0xC4),
+            devid: get_u64(buf, SUPERBLOCK_DEV_ITEM_OFFSET),
+            system_chunks,
         })
     }
 }
@@ -98,9 +178,16 @@ impl Key {
     }
 }
 
+/// One `btrfs_item`: a key, then where its data sits and how long it is.
+///
+/// `data_offset` is relative to the leaf's **data area**, which begins one
+/// header past the node start (`btrfs_leaf_data()`), not to the node start.
+/// Measured on a leaf `mkfs.btrfs` wrote: interpreting it as node-relative
+/// yields inode sizes in the hundreds of terabytes and single-byte names.
 #[derive(Debug, Clone)]
 pub struct Item {
     pub key: Key,
+    /// Relative to the end of the node header, i.e. to byte 101 of the node.
     pub data_offset: u32,
     pub data_size: u32,
 }
@@ -129,17 +216,25 @@ pub struct NodeHeader {
     pub level: u8,
 }
 
+/// The header every tree node starts with, and where a leaf's items begin.
+///
+/// `struct btrfs_header` is packed: `csum[32]`, `fsid[16]`, `bytenr`, `flags`,
+/// `chunk_tree_uuid[16]`, `generation`, `owner`, `nritems`, `level`, 101
+/// bytes in all.  Reading `generation` at 72 instead of 80, and so on, is
+/// what the driver did before this was measured against the header.
+pub const NODE_HEADER_SIZE: usize = 101;
+
 impl NodeHeader {
     pub fn parse(buf: &[u8]) -> Option<Self> {
-        if buf.len() < 101 {
+        if buf.len() < NODE_HEADER_SIZE {
             return None;
         }
         Some(Self {
-            bytenr: get_u64(buf, 64),
-            generation: get_u64(buf, 72),
-            owner: get_u64(buf, 80),
-            nritems: get_u32(buf, 88),
-            level: buf[92],
+            bytenr: get_u64(buf, 48),
+            generation: get_u64(buf, 80),
+            owner: get_u64(buf, 88),
+            nritems: get_u32(buf, 96),
+            level: buf[100],
         })
     }
 }
@@ -175,6 +270,12 @@ pub struct InodeItem {
 }
 
 impl InodeItem {
+    /// Parse a `btrfs_inode_item` (160 bytes).
+    ///
+    /// Packed layout: `generation`, `transid`, `size`, `nbytes`,
+    /// `block_group`, `nlink` (u32 at 40), `uid` (44), `gid` (48), `mode`
+    /// (52), `rdev`, `flags` (64).  The omitted `block_group` is why every
+    /// field from `nlink` on used to be read 8 bytes late.
     pub fn parse(buf: &[u8]) -> Option<Self> {
         if buf.len() < 160 {
             return None;
@@ -184,11 +285,11 @@ impl InodeItem {
             transid: get_u64(buf, 8),
             size: get_u64(buf, 16),
             nbytes: get_u64(buf, 24),
-            mode: get_u32(buf, 72),
-            uid: get_u32(buf, 80),
-            gid: get_u32(buf, 84),
-            nlink: get_u32(buf, 88),
-            flags: get_u64(buf, 104),
+            mode: get_u32(buf, 52),
+            uid: get_u32(buf, 44),
+            gid: get_u32(buf, 48),
+            nlink: get_u32(buf, 40),
+            flags: get_u64(buf, 64),
         })
     }
 
@@ -247,19 +348,28 @@ pub struct ExtentData {
     pub num_bytes: u64,
     /// Logical offset within the file.
     pub offset: u64,
+    /// An inline extent's bytes, which live in the leaf rather than on the
+    /// device.  Empty for every other type.
+    ///
+    /// A file `mkfs.btrfs` wrote with a few hundred bytes or less is stored
+    /// this way, so a reader that skipped it would answer zero bytes for
+    /// every small file on a real volume -- which is exactly what this driver
+    /// did before the volume was measured.
+    pub inline: Vec<u8>,
 }
 
 impl ExtentData {
     /// Parse a `btrfs_file_extent_item`.
     ///
-    /// On-disk layout:
+    /// On-disk layout (`struct btrfs_file_extent_item`, 53 bytes for a
+    /// non-inline extent):
     ///   0-7   generation
     ///   8-15  ram_bytes (uncompressed size)
     ///   16    compression  (0=none, 1=zlib, 2=lzo, 3=zstd)
     ///   17    encryption
     ///   18-19 other_encoding
     ///   20    type         (0=inline, 1=regular, 2=prealloc)
-    ///, type 1 (regular),
+    ///, type 1 (regular) and 2 (prealloc),
     ///   21-28 disk_bytenr
     ///   29-36 disk_num_bytes
     ///   37-44 offset
@@ -276,9 +386,9 @@ impl ExtentData {
         let extent_type = buf[20];
         match extent_type {
             0 => {
-                // Inline data: the data follows directly after the header (byte
-                // 21).
-                let inline_size = (buf.len().saturating_sub(21)) as u64;
+                // Inline data: the bytes follow directly after the header.
+                let inline = buf[21..].to_vec();
+                let inline_size = inline.len() as u64;
                 Some(Self {
                     extent_type: 0,
                     compression,
@@ -287,6 +397,7 @@ impl ExtentData {
                     disk_num_bytes: inline_size,
                     num_bytes: inline_size,
                     offset: 0,
+                    inline,
                 })
             }
             1 => {
@@ -301,6 +412,7 @@ impl ExtentData {
                     disk_num_bytes: get_u64(buf, 29),
                     offset: get_u64(buf, 37),
                     num_bytes: get_u64(buf, 45),
+                    inline: Vec::new(),
                 })
             }
             2 => {
@@ -316,6 +428,7 @@ impl ExtentData {
                     disk_num_bytes: get_u64(buf, 29),
                     offset: get_u64(buf, 37),
                     num_bytes: get_u64(buf, 45),
+                    inline: Vec::new(),
                 })
             }
             _ => None,

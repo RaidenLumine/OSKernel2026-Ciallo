@@ -83,30 +83,41 @@ fn put_u64(buf: &mut [u8], off: usize, value: u64) {
     buf[off..off + 8].copy_from_slice(&value.to_le_bytes());
 }
 
-/// Write a B-tree node header.  The header lives at offset 0 of the node:
-/// csum (0-3), padding (4-63), bytenr (64), generation (72), owner (80),
-/// nritems (88), level (92).
+/// Write a B-tree node header, at the offsets `struct btrfs_header` really
+/// has: csum (0-31), fsid (32-47), bytenr (48), flags (56), chunk_tree_uuid
+/// (64-79), generation (80), owner (88), nritems (96), level (100).
+///
+/// These are `offsetof` against the kernel's `btrfs_tree.h`, checked against
+/// a volume `mkfs.btrfs` made.  The fixtures used to write a header laid out
+/// one field short, and the parser read the same wrong layout, so neither
+/// could notice.
 fn write_node_header(buf: &mut [u8], bytenr: u64, generation: u64, nritems: u32, owner: u64) {
-    put_u64(buf, 64, bytenr);
-    put_u64(buf, 72, generation);
-    put_u64(buf, 80, owner);
-    put_u32(buf, 88, nritems);
+    put_u64(buf, 48, bytenr);
+    put_u64(buf, 80, generation);
+    put_u64(buf, 88, owner);
+    put_u32(buf, 96, nritems);
+    buf[100] = 0; // level: every fixture tree is a single leaf
 }
 
 /// Write a 25-byte item header (btrfs_item) at `offset`.
+///
+/// `data_at` is the item's data as an **absolute** offset in the node, which
+/// is what a fixture author naturally has; on disk the field is relative to
+/// the end of the header, so it is converted here.
 fn write_item_header(
     buf: &mut [u8],
     offset: usize,
     objectid: u64,
     key_type: u8,
     key_offset: u64,
-    data_offset: u32,
+    data_at: u32,
     data_size: u32,
 ) {
     put_u64(buf, offset, objectid);
     buf[offset + 8] = key_type;
     put_u64(buf, offset + 9, key_offset);
-    put_u32(buf, offset + 17, data_offset);
+    let relative = data_at - 101;
+    put_u32(buf, offset + 17, relative);
     put_u32(buf, offset + 21, data_size);
 }
 
@@ -114,12 +125,16 @@ fn write_root_item_data(buf: &mut [u8], root_dirid: u64, root_bytenr: u64, flags
     put_u64(buf, 168, root_dirid);
     put_u64(buf, 176, root_bytenr);
     put_u64(buf, 208, flags);
+    buf[238] = 0; // level: the tree is one leaf
 }
 
+/// Write a `btrfs_inode_item` at its real offsets: generation (0), transid
+/// (8), size (16), nbytes (24), block_group (32), nlink (40), uid (44), gid
+/// (48), mode (52), rdev (56), flags (64).
 fn write_inode_item(buf: &mut [u8], mode: u32, size: u64, nlink: u32) {
     put_u64(buf, 16, size);
-    put_u32(buf, 72, mode);
-    put_u32(buf, 88, nlink);
+    put_u32(buf, 40, nlink);
+    put_u32(buf, 52, mode);
 }
 
 fn write_dir_item(buf: &mut [u8], inode: u64, name: &[u8], file_type: u8) {
@@ -141,6 +156,16 @@ fn write_extent_data(buf: &mut [u8], disk_bytenr: u64, num_bytes: u64) {
     put_u64(buf, 45, num_bytes); // num_bytes
 }
 
+/// Write an inline file extent item: the bytes live in the leaf, at byte 21
+/// of the item and on.
+fn write_inline_extent(buf: &mut [u8], data: &[u8]) {
+    put_u64(buf, 8, data.len() as u64); // ram_bytes
+    buf[16] = 0; // compression = none
+    buf[17] = 0; // encryption
+    buf[20] = 0; // type = inline
+    buf[21..21 + data.len()].copy_from_slice(data);
+}
+
 /// Write a ZSTD-compressed regular file extent item.
 fn write_compressed_extent(buf: &mut [u8], disk_bytenr: u64, disk_num_bytes: u64, ram_bytes: u64) {
     put_u64(buf, 8, ram_bytes);
@@ -154,12 +179,14 @@ fn write_compressed_extent(buf: &mut [u8], disk_bytenr: u64, disk_num_bytes: u64
 }
 
 /// Compute and store the CRC32C node checksum.
+///
+/// Btrfs covers the node **from byte 32 on**, with the 32-byte `csum` field
+/// excluded rather than zeroed.  Both differ from what this fixture used to
+/// do, and the difference is only visible against a volume `mkfs.btrfs`
+/// wrote -- which is what `scripts/check-btrfs-image.sh` supplies.
 fn fixup_node_csum(dev: &mut [u8], addr: usize, size: usize) {
     let node = &mut dev[addr..addr + size];
-    let saved: [u8; 32] = node[..32].try_into().expect("node header");
-    node[..32].fill(0);
-    let computed = crc32c(node);
-    node[..32].copy_from_slice(&saved);
+    let computed = crc32c(&node[32..]);
     put_u32(node, 0, computed);
 }
 
@@ -175,18 +202,17 @@ fn build_compressed_volume_image() -> Vec<u8> {
         let sb = &mut dev[off..off + 4096];
         sb[0x40..0x48].copy_from_slice(b"_BHRfS_M");
         put_u64(sb, 0x30, SUPERBLOCK_OFFSET);
-        put_u64(sb, 0x38, 1);
-        put_u64(sb, 0x48, ROOT_TREE_ADDR); // root_tree_root
-        put_u64(sb, 0x50, 0); // chunk_tree_root (single device → identity)
-        put_u64(sb, 0x58, 0);
-        put_u64(sb, 0x60, dev_size as u64);
-        put_u64(sb, 0x70, ROOT_DIR_INO);
-        put_u64(sb, 0x78, 1); // num_devices
-        put_u32(sb, 0x88, 4096); // sector_size
-        put_u32(sb, 0x8C, NODE_SIZE);
-        put_u32(sb, 0x90, NODE_SIZE);
+        put_u64(sb, 0x48, 1); // generation
+        put_u64(sb, 0x50, ROOT_TREE_ADDR); // root_tree_root
+        put_u64(sb, 0x58, 0); // chunk_tree_root
+        put_u64(sb, 0x60, 0); // log_tree_root
+        put_u64(sb, 0x70, dev_size as u64); // total_bytes
+        put_u64(sb, 0x80, ROOT_DIR_INO); // root_dir_objectid (root tree's)
+        put_u64(sb, 0x88, 1); // num_devices
+        put_u32(sb, 0x90, 4096); // sector_size
+        put_u32(sb, 0x94, NODE_SIZE); // node_size
         put_u32(sb, 0x9C, 4096); // stripe_size
-        put_u64(sb, 0xB0, 1); // chunk_root_gen
+        put_u64(sb, 0xA4, 1); // chunk_root_gen
     }
 
     // Root tree leaf (1 ROOT_ITEM for FS_TREE)
@@ -262,6 +288,94 @@ fn open_compressed_volume() -> BtrfsVolume {
     BtrfsVolume::open(vec![device as Arc<dyn BlockDevice>]).expect("open compressed Btrfs volume")
 }
 
+/// An inline extent, which is how `mkfs.btrfs` stores a small file: the bytes
+/// are in the leaf, and no chunk maps them.
+///
+/// This is not a hypothetical shape.  The volume
+/// `scripts/check-btrfs-image.sh` builds holds a 17-byte file stored exactly
+/// this way, and the driver answered **zero bytes** for it until the extent
+/// type was handled.
+#[test]
+fn btrfs_inline_extent_reads() {
+    const CONTENT: &[u8] = b"hello real btrfs\n";
+    let image = build_inline_volume_image(CONTENT);
+    let device: Arc<dyn BlockDevice> = MemoryBlockDevice::new("btrfs-inline", image, false);
+    let vol = BtrfsVolume::open(vec![device]).expect("open");
+
+    let node = vol.lookup("/small.txt").expect("lookup");
+    assert_eq!(node.size(), CONTENT.len());
+    let mut buf = vec![0u8; CONTENT.len()];
+    assert_eq!(node.read(0, &mut buf).expect("read"), CONTENT.len());
+    assert_eq!(&buf, CONTENT);
+
+    // A partial read inside the inline bytes answers its own window.
+    let mut mid = [0u8; 5];
+    assert_eq!(node.read(6, &mut mid).expect("partial"), 5);
+    assert_eq!(&mid, &CONTENT[6..11]);
+}
+
+/// The compressed fixture with its file stored inline instead.
+fn build_inline_volume_image(content: &[u8]) -> Vec<u8> {
+    let dev_size = 0x22000usize;
+    let mut dev = vec![0u8; dev_size];
+
+    {
+        let off = SUPERBLOCK_OFFSET as usize;
+        let sb = &mut dev[off..off + 4096];
+        sb[0x40..0x48].copy_from_slice(b"_BHRfS_M");
+        put_u64(sb, 0x30, SUPERBLOCK_OFFSET);
+        put_u64(sb, 0x48, 1);
+        put_u64(sb, 0x50, ROOT_TREE_ADDR);
+        put_u64(sb, 0x58, 0);
+        put_u64(sb, 0x70, dev_size as u64);
+        put_u64(sb, 0x80, ROOT_DIR_INO);
+        put_u64(sb, 0x88, 1);
+        put_u32(sb, 0x90, 4096);
+        put_u32(sb, 0x94, NODE_SIZE);
+        put_u64(sb, 0xA4, 1);
+    }
+    {
+        let off = ROOT_TREE_ADDR as usize;
+        let leaf = &mut dev[off..off + NODE_SIZE as usize];
+        write_node_header(leaf, ROOT_TREE_ADDR, 1, 1, 0);
+        let data_size: u32 = 300;
+        let d1 = NODE_SIZE - data_size;
+        write_item_header(leaf, 101, FS_TREE_OBJECTID, KEY_ROOT_ITEM, 0, d1, data_size);
+        write_root_item_data(&mut leaf[d1 as usize..], ROOT_DIR_INO, FS_TREE_ADDR, 0);
+    }
+    {
+        let off = FS_TREE_ADDR as usize;
+        let leaf = &mut dev[off..off + NODE_SIZE as usize];
+        write_node_header(leaf, FS_TREE_ADDR, 5, 4, 0);
+
+        let d_ext: u32 = 21 + content.len() as u32;
+        let d_inode: u32 = 160;
+        let d_dir: u32 = 30 + 9; // "small.txt"
+        let d4 = NODE_SIZE - d_ext;
+        let d3 = d4 - d_inode;
+        let d2 = d3 - d_dir;
+        let d1 = d2 - d_inode;
+
+        let mut hdr = 101usize;
+        write_item_header(leaf, hdr, ROOT_DIR_INO, KEY_INODE_ITEM, 0, d1, d_inode);
+        hdr += 25;
+        write_item_header(leaf, hdr, ROOT_DIR_INO, KEY_DIR_ITEM, 0, d2, d_dir);
+        hdr += 25;
+        write_item_header(leaf, hdr, FILE_INO, KEY_INODE_ITEM, 0, d3, d_inode);
+        hdr += 25;
+        write_item_header(leaf, hdr, FILE_INO, KEY_EXTENT_DATA, 0, d4, d_ext);
+
+        write_inode_item(&mut leaf[d1 as usize..], 0o040755, 0, 2);
+        write_dir_item(&mut leaf[d2 as usize..], FILE_INO, b"small.txt", 1);
+        write_inode_item(&mut leaf[d3 as usize..], 0o100644, content.len() as u64, 1);
+        write_inline_extent(&mut leaf[d4 as usize..], content);
+    }
+
+    fixup_node_csum(&mut dev, ROOT_TREE_ADDR as usize, NODE_SIZE as usize);
+    fixup_node_csum(&mut dev, FS_TREE_ADDR as usize, NODE_SIZE as usize);
+    dev
+}
+
 #[test]
 fn btrfs_compressed_file_read() {
     let vol = open_compressed_volume();
@@ -291,6 +405,33 @@ fn btrfs_compressed_file_stat() {
 }
 
 // Multi-device tests
+
+/// Write the superblock's `sys_chunk_array`: `(logical_start, size, devid,
+/// physical)` chunks, each a 17-byte key then a chunk item with one stripe.
+///
+/// This array is the only thing that makes the chunk tree reachable, so a
+/// fixture without one describes a volume no reader could bootstrap.
+fn write_system_chunk_array(sb: &mut [u8], chunks: &[(u64, u64, u64, u64)]) {
+    let mut at = 811usize; // SUPERBLOCK_SYS_ARRAY_OFFSET
+    for &(logical_start, size, devid, physical) in chunks {
+        // key: objectid (256), type (CHUNK_ITEM = 228), offset = chunk start
+        put_u64(sb, at, 256);
+        sb[at + 8] = 228;
+        put_u64(sb, at + 9, logical_start);
+        let head = at + 17;
+        put_u64(sb, head, size);
+        put_u64(sb, head + 16, 4096); // stripe_len
+        put_u64(sb, head + 24, 1); // type: SYSTEM
+        put_u32(sb, head + 32, 4096); // io_align
+        put_u32(sb, head + 36, 4096); // io_width
+        put_u32(sb, head + 40, 4096); // sector_size
+        put_u16(sb, head + 44, 1); // num_stripes
+        put_u64(sb, head + 48, devid);
+        put_u64(sb, head + 56, physical);
+        at = head + 48 + 32;
+    }
+    put_u32(sb, 160, (at - 811) as u32); // sys_chunk_array_size
+}
 
 /// Write a chunk item (btrfs_chunk) into `buf`.
 ///
@@ -324,9 +465,14 @@ fn write_chunk_item(buf: &mut [u8], size: u64, stripe: (u64, u64)) {
 
 fn build_btrfs_multi_device_images() -> (Vec<u8>, Vec<u8>) {
     let dev0_size = 0x22000usize;
-    let dev1_size = 0x2000usize;
+    let dev1_size = 0x22000usize;
     let mut dev0 = vec![0u8; dev0_size];
     let mut dev1 = vec![0u8; dev1_size];
+
+    // Device ids are numbers, not positions: a real volume's first device is
+    // `devid` 1, and a chunk stripe names its device by that number.
+    const DEV0_ID: u64 = 1;
+    const DEV1_ID: u64 = 2;
 
     // Device 0: Superblock
     {
@@ -334,21 +480,45 @@ fn build_btrfs_multi_device_images() -> (Vec<u8>, Vec<u8>) {
         let sb = &mut dev0[off..off + 4096];
         sb[0x40..0x48].copy_from_slice(b"_BHRfS_M");
         put_u64(sb, 0x30, SUPERBLOCK_OFFSET);
-        put_u64(sb, 0x38, 1);
-        put_u64(sb, 0x48, DEV0_ROOT_TREE_ADDR);
-        put_u64(sb, 0x50, DEV0_CHUNK_TREE_ADDR); // chunk_tree_root → chunk tree
-        put_u64(sb, 0x58, 0);
-        put_u64(sb, 0x60, dev0_size as u64 + dev1_size as u64);
-        put_u64(sb, 0x68, dev0_size as u64 + dev1_size as u64 - 0x10000);
-        put_u64(sb, 0x70, ROOT_DIR_INO);
-        put_u64(sb, 0x78, 2); // num_devices = 2
-        put_u32(sb, 0x88, 4096);
-        put_u32(sb, 0x8C, NODE_SIZE);
-        put_u32(sb, 0x90, NODE_SIZE);
-        put_u32(sb, 0x9C, 4096);
-        put_u64(sb, 0xB0, 1);
-        put_u64(sb, 0xB8, 0);
-        put_u64(sb, 0xC0, 0);
+        put_u64(sb, 0x48, 1); // generation
+        put_u64(sb, 0x50, DEV0_ROOT_TREE_ADDR);
+        put_u64(sb, 0x58, DEV0_CHUNK_TREE_ADDR); // chunk_tree_root
+        put_u64(sb, 0x60, 0); // log_tree_root
+        put_u64(sb, 0x70, dev0_size as u64 + dev1_size as u64); // total_bytes
+        put_u64(sb, 0x78, dev0_size as u64 + dev1_size as u64 - 0x10000); // bytes_used
+        put_u64(sb, 0x80, ROOT_DIR_INO); // root_dir_objectid
+        put_u64(sb, 0x88, 2); // num_devices
+        put_u32(sb, 0x90, 4096); // sector_size
+        put_u32(sb, 0x94, NODE_SIZE); // node_size
+        put_u32(sb, 0x9C, 4096); // stripe_size
+        put_u64(sb, 0xA4, 1); // chunk_root_gen
+        put_u64(sb, 0xAC, 0); // compat
+        put_u64(sb, 0xBC, 0); // incompat
+        put_u64(sb, 201, DEV0_ID); // dev_item.devid
+        // The system chunk array: the chunks that make the chunk tree
+        // reachable, which is the only bootstrap a volume offers.
+        write_system_chunk_array(
+            sb,
+            &[
+                (0, DEV0_META_RANGE_END, DEV0_ID, 0),
+                (DEV0_META_RANGE_END, DEV1_CHUNK_SIZE, DEV1_ID, 0),
+            ],
+        );
+    }
+
+    // Device 1: Superblock, so this device states its own id.
+    {
+        let off = SUPERBLOCK_OFFSET as usize;
+        let sb = &mut dev1[off..off + 4096];
+        sb[0x40..0x48].copy_from_slice(b"_BHRfS_M");
+        put_u64(sb, 0x30, SUPERBLOCK_OFFSET);
+        put_u64(sb, 0x48, 1);
+        put_u64(sb, 0x50, DEV0_ROOT_TREE_ADDR);
+        put_u64(sb, 0x58, DEV0_CHUNK_TREE_ADDR);
+        put_u64(sb, 0x88, 2);
+        put_u32(sb, 0x90, 4096);
+        put_u32(sb, 0x94, NODE_SIZE);
+        put_u64(sb, 201, DEV1_ID);
     }
 
     // Device 0: Chunk tree leaf (2 CHUNK_ITEMs)
@@ -364,7 +534,7 @@ fn build_btrfs_multi_device_images() -> (Vec<u8>, Vec<u8>) {
 
         // Item 1: CHUNK_ITEM {256, 228, 0x0} → device 0
         write_item_header(leaf, 101, 256, 228, 0, d1, chunk_data_size);
-        write_chunk_item(&mut leaf[d1 as usize..], DEV0_META_RANGE_END, (0, 0));
+        write_chunk_item(&mut leaf[d1 as usize..], DEV0_META_RANGE_END, (DEV0_ID, 0));
 
         // Item 2: CHUNK_ITEM {256, 228, 0x30000} → device 1
         write_item_header(
@@ -376,7 +546,7 @@ fn build_btrfs_multi_device_images() -> (Vec<u8>, Vec<u8>) {
             d2,
             chunk_data_size,
         );
-        write_chunk_item(&mut leaf[d2 as usize..], DEV1_CHUNK_SIZE, (1, 0));
+        write_chunk_item(&mut leaf[d2 as usize..], DEV1_CHUNK_SIZE, (DEV1_ID, 0));
     }
 
     // Device 0: Root tree leaf (1 ROOT_ITEM for FS_TREE)
@@ -716,4 +886,68 @@ mod write_tests {
             Err(Error::PermissionDenied)
         ));
     }
+}
+
+/// A volume `mkfs.btrfs` wrote, which is the only judge of the on-disk
+/// offsets this driver parses.
+///
+/// Every other test here mounts a fixture this file builds, and the fixtures
+/// used to write the same wrong layout the parser read -- so a field read at
+/// the wrong offset agreed with a field written at the wrong offset, and the
+/// suite passed on a driver that could not open a real volume at all.
+///
+/// Ignored, so `cargo test` alone does not demand `btrfs-progs`; the check
+/// drives it with the paths it needs and fails outright when one is missing,
+/// which is the direction a skipped test cannot go.
+#[test]
+#[ignore = "needs a volume mkfs.btrfs wrote; scripts/check-btrfs-image.sh drives it"]
+fn a_volume_mkfs_btrfs_wrote_is_read() {
+    let path = std::env::var("PROTOFIRE_BTRFS_IMAGE")
+        .expect("the check runs this test with a volume to mount");
+    // Paths, not bytes: one file is random and the other ends in a newline,
+    // and an environment variable carries neither faithfully.
+    let small_path =
+        std::env::var("PROTOFIRE_BTRFS_SMALL").expect("the check names the small file");
+    let large_path =
+        std::env::var("PROTOFIRE_BTRFS_LARGE").expect("the check names the large file");
+    let small = std::fs::read(&small_path).expect("the small file the check made");
+    let large = std::fs::read(&large_path).expect("the large file the check made");
+
+    let image = std::fs::read(&path).expect("the volume mkfs.btrfs made");
+    let device: Arc<dyn BlockDevice> = MemoryBlockDevice::new("real-btrfs", image, true);
+    let volume = BtrfsVolume::open(vec![device]).expect("open a volume mkfs.btrfs wrote");
+
+    // The names the host injected, listed through the driver.
+    let mut names = Vec::new();
+    for index in 0..8 {
+        match volume.read_dir("/", index) {
+            Ok(entry) => names.push(entry.name),
+            Err(Error::NotFound) => break,
+            Err(error) => panic!("read_dir / {index}: {error:?}"),
+        }
+    }
+    assert!(
+        names.iter().any(|n| n == "small.txt"),
+        "the small file is listed: {names:?}"
+    );
+    assert!(
+        names.iter().any(|n| n == "large.bin"),
+        "the large file is listed: {names:?}"
+    );
+
+    // The small file is stored as an **inline extent** on a real volume,
+    // which is a shape a fixture built from regular extents never reaches.
+    let node = volume.lookup("/small.txt").expect("small.txt");
+    assert_eq!(node.size(), small.len());
+    let mut bytes = vec![0u8; small.len()];
+    assert_eq!(node.read(0, &mut bytes).expect("read small"), small.len());
+    assert_eq!(bytes, small, "the small file's bytes");
+
+    // The large one is an ordinary extent, reached through the chunk map,
+    // which is what says the map translates rather than assumes identity.
+    let node = volume.lookup("/large.bin").expect("large.bin");
+    assert_eq!(node.size(), large.len());
+    let mut bytes = vec![0u8; large.len()];
+    assert_eq!(node.read(0, &mut bytes).expect("read large"), large.len());
+    assert_eq!(bytes, large, "the large file's bytes");
 }
