@@ -19,7 +19,9 @@ use super::types::BTRFS_MAGIC;
 use super::types::ChunkItemData;
 use super::types::DirEntry;
 use super::types::EXTENT_FLAG_TREE_BLOCK;
+use super::types::EXTENT_TREE_OBJECTID;
 use super::types::ExtentData;
+use super::types::FREE_SPACE_TREE_OBJECTID;
 use super::types::ITEM_HEADER_SIZE;
 use super::types::InodeItem;
 use super::types::Item;
@@ -38,6 +40,7 @@ use super::types::KEY_TREE_BLOCK_REF;
 use super::types::Key;
 use super::types::NODE_HEADER_SIZE;
 use super::types::NodeHeader;
+use super::types::ROOT_TREE_OBJECTID;
 use super::types::RootItem;
 use super::types::SUPERBLOCK_BYTENR_OFFSET;
 use super::types::SUPERBLOCK_GENERATION_OFFSET;
@@ -1110,30 +1113,41 @@ pub fn apply_claim_to_free_space(
     claim: &Claim,
 ) -> Result<Vec<LeafItem>, Error> {
     let block_end = claim.block + claim.len;
-    let mut out: Vec<LeafItem> = Vec::with_capacity(items.len() + 1);
+    let mut out: Vec<LeafItem> = Vec::with_capacity(items.len() + 2);
     let mut split = false;
     for item in items {
-        let is_mine = item.key.objectid >= group
-            && item.key.ty == KEY_FREE_SPACE_EXTENT
-            && item.key.objectid <= claim.block
-            && block_end <= item.key.objectid + item.key.offset;
+        let range_start = item.key.objectid;
+        let range_end = range_start + item.key.offset;
+        let is_mine = item.key.ty == KEY_FREE_SPACE_EXTENT
+            && range_start >= group
+            && range_start <= claim.block
+            && block_end <= range_end;
         if !is_mine {
             out.push(item.clone());
             continue;
         }
-        // The block is at the front of this range only if first fit put it
-        // there; anything else would leave a hole the format cannot express
-        // as one item, so it is a refusal and not a guess.
-        if item.key.objectid != claim.block {
-            return Err(Error::Unsupported);
-        }
-        let left = item.key.offset - claim.len;
-        if left > 0 {
+        // A block in the middle of a range leaves **two** ranges, and the
+        // format can say that: a range is a start and a length, so the gap
+        // needs no special shape.  The head keeps the old start; the tail
+        // starts past the block.
+        let head = claim.block - range_start;
+        if head > 0 {
             out.push(LeafItem {
                 key: Key {
-                    objectid: claim.block + claim.len,
+                    objectid: range_start,
                     ty: KEY_FREE_SPACE_EXTENT,
-                    offset: left,
+                    offset: head,
+                },
+                data: Vec::new(),
+            });
+        }
+        let tail = range_end - block_end;
+        if tail > 0 {
+            out.push(LeafItem {
+                key: Key {
+                    objectid: block_end,
+                    ty: KEY_FREE_SPACE_EXTENT,
+                    offset: tail,
                 },
                 data: Vec::new(),
             });
@@ -1143,8 +1157,30 @@ pub fn apply_claim_to_free_space(
     if !split {
         return Err(Error::InvalidArgument);
     }
+    // `FREE_SPACE_INFO`'s extent count follows the items: a split makes two
+    // ranges where there was one, and a vanished range makes none.
+    let count = out
+        .iter()
+        .filter(|i| {
+            i.key.ty == KEY_FREE_SPACE_EXTENT && item_group_contains(items, group, i.key.objectid)
+        })
+        .count() as u32;
+    for item in &mut out {
+        if item.key.objectid == group && item.key.ty == KEY_FREE_SPACE_INFO && item.data.len() >= 8
+        {
+            item.data[0..4].copy_from_slice(&count.to_le_bytes());
+        }
+    }
     out.sort_by(|a, b| a.key.cmp(&b.key));
     Ok(out)
+}
+
+/// Whether a group's span contains `at`, using the group's own info item.
+fn item_group_contains(items: &[LeafItem], group: u64, at: u64) -> bool {
+    items
+        .iter()
+        .find(|i| i.key.objectid == group && i.key.ty == KEY_FREE_SPACE_INFO)
+        .is_some_and(|i| at >= group && at < group + i.key.offset)
 }
 
 /// The `METADATA_ITEM` a claim adds, in the shape the format uses.
@@ -1260,6 +1296,26 @@ pub fn items_of(node: &[u8], node_size: u32) -> Result<Vec<LeafItem>, Error> {
     Ok(out)
 }
 
+/// The header fields a node inherits from its volume, read out of one.
+pub fn fields_of(node: &[u8]) -> Option<NodeFields> {
+    if node.len() < NODE_HEADER_SIZE {
+        return None;
+    }
+    Some(NodeFields {
+        fsid: node[32..48].try_into().ok()?,
+        chunk_tree_uuid: node[64..80].try_into().ok()?,
+        flags: get_u64(node, 56),
+    })
+}
+
+/// The superblock's 4096 bytes, as they are on the device.
+pub fn read_superblock_bytes(
+    device: &Arc<dyn BlockDevice>,
+    buf: &mut [u8; SUPERBLOCK_SIZE],
+) -> Result<(), Error> {
+    read_device_bytes(device, SUPERBLOCK_OFFSET, buf)
+}
+
 /// What a claim leaves the trees' items as.
 ///
 /// The three trees the claim edits, in the shape the next step writes them:
@@ -1274,6 +1330,375 @@ pub struct ClaimPlan {
     pub free_space_items: Vec<LeafItem>,
     /// The block group the block was taken from.
     pub group: u64,
+}
+
+/// A `ROOT_ITEM` moved to a new block, in the shape the format stores it.
+///
+/// Moving a tree's leaf means its `ROOT_ITEM` names a new `bytenr`, and a
+/// `ROOT_ITEM` has two generation fields for one reason the header states:
+/// `generation_v2` is where `generation` is copied whenever the item is
+/// written, so an older reader can tell whether the fields after it are
+/// current.  Measured on a volume `mkfs.btrfs` made, all seven root items have
+/// the two equal, so a rewrite that moved one and not the other would be a
+/// value no such volume holds.
+pub fn move_root_item(item: &LeafItem, bytenr: u64, generation: u64) -> Result<LeafItem, Error> {
+    // 439 bytes is `sizeof(struct btrfs_root_item)`, and the fields this moves
+    // are at 160, 176 and 239.
+    if item.key.ty != KEY_ROOT_ITEM || item.data.len() < 439 {
+        return Err(Error::InvalidArgument);
+    }
+    let mut data = item.data.clone();
+    data[160..168].copy_from_slice(&generation.to_le_bytes());
+    data[176..184].copy_from_slice(&bytenr.to_le_bytes());
+    data[239..247].copy_from_slice(&generation.to_le_bytes());
+    Ok(LeafItem {
+        key: item.key.clone(),
+        data,
+    })
+}
+
+/// Move a tree's `ROOT_ITEM` in the root tree's items.
+///
+/// The root tree is its own parent: the item that names a tree's root lives in
+/// the root tree, and the root tree's own root is named by the superblock.  So
+/// this edit is in the root tree for every tree but the root tree, and the
+/// superblock is what moves that one.
+pub fn apply_root_move(
+    items: &[LeafItem],
+    tree_objectid: u64,
+    bytenr: u64,
+    generation: u64,
+) -> Result<Vec<LeafItem>, Error> {
+    let mut out: Vec<LeafItem> = Vec::with_capacity(items.len());
+    let mut found = false;
+    for item in items {
+        if item.key.objectid == tree_objectid && item.key.ty == KEY_ROOT_ITEM {
+            out.push(move_root_item(item, bytenr, generation)?);
+            found = true;
+        } else {
+            out.push(item.clone());
+        }
+    }
+    if !found {
+        return Err(Error::InvalidArgument);
+    }
+    Ok(out)
+}
+
+/// Take one block out of a `FreeSpace` set, in place.
+///
+/// The same edit [`apply_claim_to_free_space`] makes to items, against the
+/// parsed form [`choose_metadata_block`] reads.  Two shapes for one fact is
+/// worth stating: the parsed form is what a choice reads and the item form is
+/// what a leaf stores, and a claim has to move both or the next choice would
+/// hand out a block this one already took.
+pub fn shrink_free_space(free: &mut [FreeSpace], group: u64, claim: &Claim) -> Result<(), Error> {
+    let entry = free
+        .iter_mut()
+        .find(|f| f.info.group == group)
+        .ok_or(Error::InvalidArgument)?;
+    let block_end = claim.block + claim.len;
+    let idx = entry
+        .extents
+        .iter()
+        .position(|e| e.start <= claim.block && block_end <= e.end())
+        .ok_or(Error::InvalidArgument)?;
+    // The same split the item form makes: a block in the middle leaves two
+    // ranges, and both are needed for the next choice to be right.
+    let head = claim.block - entry.extents[idx].start;
+    let tail_start = claim.block + claim.len;
+    let tail = entry.extents[idx].end() - tail_start;
+    let mut replacement = Vec::with_capacity(2);
+    if head > 0 {
+        replacement.push(FreeSpaceExtent {
+            start: entry.extents[idx].start,
+            length: head,
+        });
+    }
+    if tail > 0 {
+        replacement.push(FreeSpaceExtent {
+            start: tail_start,
+            length: tail,
+        });
+    }
+    entry.extents.splice(idx..=idx, replacement);
+    Ok(())
+}
+
+/// Give one block back: the three edits a release is, the mirror of a claim.
+///
+/// A release removes the block's `METADATA_ITEM` from the extent tree, shrinks
+/// its group's `used`, and adds the range back to the free space tree --
+/// merging with a neighbour that touches, because a free list that grew one
+/// entry per write would be a list a later claim has to read all of.
+///
+/// It is in the same transaction as the claim that replaced the block, and
+/// that is not a preference: a release on its own frees a block a tree still
+/// names, and a claim on its own leaves one no tree names.  `btrfs check`
+/// reports the second as a reference mismatch, which is how this was found.
+pub fn apply_release_to_extent_tree(
+    items: &[LeafItem],
+    block: u64,
+) -> Result<Vec<LeafItem>, Error> {
+    let before = items.len();
+    let out: Vec<LeafItem> = items
+        .iter()
+        .filter(|i| !(i.key.objectid == block && i.key.ty == KEY_METADATA_ITEM))
+        .cloned()
+        .collect();
+    if out.len() == before {
+        return Err(Error::InvalidArgument);
+    }
+    Ok(out)
+}
+
+/// Add a freed range back to a group's free space items, merging neighbours.
+///
+/// `group_len` is the group's own length, which is what says whether a free
+/// range belongs to it: a range's key names the range and not the group, so
+/// membership is the group's span containing it.  The first version guessed an
+/// upper bound and swallowed the neighbouring groups' ranges, which `btrfs
+/// check` reported as "no free space entry" for the groups it emptied.
+pub fn apply_release_to_free_space(
+    items: &[LeafItem],
+    group: u64,
+    group_len: u64,
+    start: u64,
+    len: u64,
+) -> Result<Vec<LeafItem>, Error> {
+    let in_group = |s: u64| s >= group && s < group + group_len;
+
+    let mut ranges: Vec<(u64, u64)> = items
+        .iter()
+        .filter(|i| i.key.ty == KEY_FREE_SPACE_EXTENT && in_group(i.key.objectid))
+        .map(|i| (i.key.objectid, i.key.offset))
+        .collect();
+    // Every other item, this group's and the others', stays as it is.
+    let mut out: Vec<LeafItem> = items
+        .iter()
+        .filter(|i| !(i.key.ty == KEY_FREE_SPACE_EXTENT && in_group(i.key.objectid)))
+        .cloned()
+        .collect();
+
+    ranges.push((start, len));
+    ranges.sort_unstable();
+
+    // Merge what touches: two ranges with no gap between them are one range.
+    let mut merged: Vec<(u64, u64)> = Vec::with_capacity(ranges.len());
+    for (s, l) in ranges {
+        match merged.last_mut() {
+            Some((ps, pl)) if *ps + *pl == s => *pl += l,
+            _ => merged.push((s, l)),
+        }
+    }
+
+    let count = merged.len() as u32;
+    out.extend(merged.into_iter().map(|(start, length)| LeafItem {
+        key: Key {
+            objectid: start,
+            ty: KEY_FREE_SPACE_EXTENT,
+            offset: length,
+        },
+        data: Vec::new(),
+    }));
+
+    // The group's `FREE_SPACE_INFO` says how many free ranges it has, and a
+    // count that disagrees with the items is what `btrfs check` reads as
+    // "recorded N extents, counted M".
+    for item in &mut out {
+        if item.key.objectid == group && item.key.ty == KEY_FREE_SPACE_INFO && item.data.len() >= 8
+        {
+            item.data[0..4].copy_from_slice(&count.to_le_bytes());
+        }
+    }
+    out.sort_by(|a, b| a.key.cmp(&b.key));
+    Ok(out)
+}
+
+/// Take `len` bytes off a block group's `used`.
+///
+/// The mirror of [`apply_claim_to_block_group`], and separate from it because
+/// a count that can go down is a different fact from one that only goes up:
+/// a release that subtracted by claiming a negative length would be a length
+/// that is not one.
+pub fn release_from_block_group(
+    items: &[LeafItem],
+    group: u64,
+    len: u64,
+) -> Result<Vec<LeafItem>, Error> {
+    let mut out: Vec<LeafItem> = Vec::with_capacity(items.len());
+    let mut found = false;
+    for item in items {
+        if item.key.objectid == group && item.key.ty == KEY_BLOCK_GROUP_ITEM {
+            if item.data.len() < 24 {
+                return Err(Error::InvalidArgument);
+            }
+            let used = get_u64(&item.data, 0)
+                .checked_sub(len)
+                .ok_or(Error::InvalidArgument)?;
+            let mut data = item.data.clone();
+            data[0..8].copy_from_slice(&used.to_le_bytes());
+            out.push(LeafItem {
+                key: item.key.clone(),
+                data,
+            });
+            found = true;
+        } else {
+            out.push(item.clone());
+        }
+    }
+    if !found {
+        return Err(Error::InvalidArgument);
+    }
+    Ok(out)
+}
+
+/// Everything one claim does, computed before anything is written.
+///
+/// A claim is six edits and three blocks, and all of them are arithmetic over
+/// the trees as they are:
+///
+/// - three blocks are taken from the free space tree, one for each tree's new
+///   leaf, each choice seeing the ones before it as gone;
+/// - the extent tree gains a `METADATA_ITEM` per block and its group's `used`
+///   grows by three blocks;
+/// - the root tree's `ROOT_ITEM`s for the extent and free space trees point at
+///   their new leaves.
+///
+/// The root tree's **own** move is not here: the superblock names it, and the
+/// superblock is the last write.
+pub struct ClaimCommit {
+    pub generation: u64,
+    /// The blocks the three replaced leaves were at, given back here.
+    pub released: [u64; 3],
+    /// Where each of the three new leaves goes, in the order they are written.
+    pub extent_at: u64,
+    pub free_space_at: u64,
+    pub root_at: u64,
+    pub extent_items: Vec<LeafItem>,
+    pub free_space_items: Vec<LeafItem>,
+    pub root_items: Vec<LeafItem>,
+}
+
+/// The blocks the three leaves being replaced live at now.
+#[derive(Debug, Clone, Copy)]
+pub struct ReplacedRoots {
+    pub extent: u64,
+    pub free_space: u64,
+    pub root: u64,
+}
+
+/// Compute a whole claim: three blocks taken, three given back, nine edits.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_claim(
+    groups: &[BlockGroup],
+    free: &[FreeSpace],
+    extent_items: &[LeafItem],
+    free_space_items: &[LeafItem],
+    root_items: &[LeafItem],
+    group_start: u64,
+    group_len: u64,
+    replaced: ReplacedRoots,
+    generation: u64,
+    owner_root: u64,
+    node_size: u32,
+) -> Result<ClaimCommit, Error> {
+    let len = node_size as u64;
+
+    // Three blocks, each chosen from the free space tree with the ones
+    // already taken written out of it.  `choose_metadata_block` is the same
+    // choice a single claim makes, so a claim and a commit start in the same
+    // place, and each step sees the previous one's block as gone because the
+    // set it reads has been shrunk.
+    let mut fst = free_space_items.to_vec();
+    let mut free_now = free.to_vec();
+    let mut groups_now = groups.to_vec();
+    let mut taken = Vec::with_capacity(3);
+    for _ in 0..3 {
+        let at = choose_metadata_block(&groups_now, &free_now, node_size, len)?;
+        let claim = Claim {
+            block: at,
+            len,
+            generation,
+            owner_root,
+        };
+        fst = apply_claim_to_free_space(&fst, group_start, &claim)?;
+        shrink_free_space(&mut free_now, group_start, &claim)?;
+        for g in &mut groups_now {
+            if g.start == group_start {
+                g.used = g.used.saturating_add(len);
+            }
+        }
+        taken.push(at);
+    }
+
+    let (extent_at, free_space_at, root_at) = (taken[0], taken[1], taken[2]);
+
+    // The blocks the three replaced leaves were at go back to the free space
+    // tree, and their extent items go with them.  A claim without this is a
+    // volume `btrfs check` reports as a reference mismatch: measured, it names
+    // the old extent leaf, the old root leaf and the old free space leaf.
+    let released = [replaced.extent, replaced.free_space, replaced.root];
+
+    // The extent tree: one metadata item per block, and `used` grows by three.
+    //
+    // Each block's `TREE_BLOCK_REF` names the tree that holds it, and the
+    // three are different trees: the extent leaf is tree 2's, the free space
+    // leaf is tree 10's, the root leaf is tree 1's.  Naming one tree for all
+    // three makes `btrfs check` report a backpointer mismatch on each, which
+    // is how this was found.
+    let mut extent = extent_items.to_vec();
+    for (at, tree) in [
+        (extent_at, EXTENT_TREE_OBJECTID),
+        (free_space_at, FREE_SPACE_TREE_OBJECTID),
+        (root_at, ROOT_TREE_OBJECTID),
+    ] {
+        extent = apply_claim_to_extent_tree(
+            &extent,
+            &Claim {
+                block: at,
+                len,
+                generation,
+                owner_root: tree,
+            },
+        )?;
+    }
+    extent = apply_claim_to_block_group(
+        &extent,
+        group_start,
+        &Claim {
+            block: extent_at,
+            len: len * 3,
+            generation,
+            owner_root,
+        },
+    )?;
+
+    // The releases: each replaced block loses its metadata item and goes back
+    // to its group's free space.  `used` falls by their total in one edit,
+    // because the group's count is one number and three subtractions would be
+    // three chances to get it wrong.
+    for old in released {
+        extent = apply_release_to_extent_tree(&extent, old)?;
+        fst = apply_release_to_free_space(&fst, group_start, group_len, old, len)?;
+    }
+    extent = release_from_block_group(&extent, group_start, len * 3)?;
+
+    // The root tree: two trees moved.  The root tree's own move is the
+    // superblock's.
+    let mut root = apply_root_move(root_items, EXTENT_TREE_OBJECTID, extent_at, generation)?;
+    root = apply_root_move(&root, FREE_SPACE_TREE_OBJECTID, free_space_at, generation)?;
+
+    Ok(ClaimCommit {
+        generation,
+        released,
+        extent_at,
+        free_space_at,
+        root_at,
+        extent_items: extent,
+        free_space_items: fst,
+        root_items: root,
+    })
 }
 
 /// Build a leaf from `items` and write it to `logical`, at every DUP copy.

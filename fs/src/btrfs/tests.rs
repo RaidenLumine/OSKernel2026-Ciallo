@@ -1680,3 +1680,127 @@ fn fields_of(node: &[u8]) -> Option<super::fs::NodeFields> {
         flags: super::types::get_u64(node, 56),
     })
 }
+
+/// The root move: a `ROOT_ITEM` is rewritten to name a new block.
+///
+/// The trap is `generation_v2`.  A `ROOT_ITEM` carries `generation` and a copy
+/// of it in `generation_v2`, and the header says the copy is written whenever
+/// the item is; measured on a volume `mkfs.btrfs` made, all seven root items
+/// have the two equal.  A rewrite that moved one and not the other would hold
+/// a value no such volume contains, and the reader that checks it would take
+/// the fields after it as stale.
+mod root_move_tests {
+    use crate::btrfs::fs::LeafItem;
+    use crate::btrfs::fs::apply_root_move;
+    use crate::btrfs::fs::move_root_item;
+    use crate::btrfs::types::KEY_ROOT_ITEM;
+    use crate::btrfs::types::Key;
+    use abi::Error;
+    use alloc::vec;
+
+    fn root_item(tree: u64, bytenr: u64, generation: u64) -> LeafItem {
+        let mut data = vec![0u8; 439];
+        data[160..168].copy_from_slice(&generation.to_le_bytes());
+        data[176..184].copy_from_slice(&bytenr.to_le_bytes());
+        data[239..247].copy_from_slice(&generation.to_le_bytes());
+        LeafItem {
+            key: Key {
+                objectid: tree,
+                ty: KEY_ROOT_ITEM,
+                offset: 0,
+            },
+            data,
+        }
+    }
+
+    fn field(item: &LeafItem, at: usize) -> u64 {
+        u64::from_le_bytes(item.data[at..at + 8].try_into().unwrap())
+    }
+
+    /// The address moves, and both generation fields move with it.
+    #[test]
+    fn the_root_item_names_the_new_block_and_both_generations() {
+        let before = root_item(2, 0x1d0_4000, 9);
+        let after = move_root_item(&before, 0x1d2_4000, 11).expect("ok");
+        assert_eq!(field(&after, 176), 0x1d2_4000, "the new bytenr");
+        assert_eq!(field(&after, 160), 11, "generation");
+        assert_eq!(field(&after, 239), 11, "generation_v2 follows generation");
+        assert_eq!(after.key, before.key, "the key does not move");
+    }
+
+    /// Moving one tree leaves the other trees' items alone; a root move that
+    /// touched them would rewrite trees nothing changed.
+    #[test]
+    fn only_the_named_tree_moves() {
+        let before = vec![root_item(2, 0x4000, 9), root_item(5, 0x8000, 6)];
+        let after = apply_root_move(&before, 2, 0x2_4000, 11).expect("ok");
+        assert_eq!(after.len(), 2);
+        assert_eq!(field(&after[0], 176), 0x2_4000, "the named tree moved");
+        assert_eq!(field(&after[1], 176), 0x8000, "the other did not");
+        assert_eq!(field(&after[1], 160), 6, "nor did its generation");
+    }
+
+    /// A tree the root tree does not name is a refusal, not a silent no-op:
+    /// a caller asking to move something that is not there has the wrong
+    /// picture of the volume.
+    #[test]
+    fn a_tree_the_root_tree_does_not_name_is_refused() {
+        let before = vec![root_item(2, 0x4000, 9)];
+        assert!(matches!(
+            apply_root_move(&before, 5, 0x2_4000, 11),
+            Err(Error::InvalidArgument)
+        ));
+    }
+
+    /// An item that is not a root item, or is too short to hold one, is
+    /// refused rather than read past its own end.
+    #[test]
+    fn a_short_or_wrong_item_is_refused() {
+        let mut short = root_item(2, 0x4000, 9);
+        short.data.truncate(200);
+        assert!(matches!(
+            move_root_item(&short, 0x2_4000, 11),
+            Err(Error::InvalidArgument)
+        ));
+    }
+}
+
+/// A whole claim, committed to a real volume, judged by `btrfs check`.
+///
+/// This is the only test here whose verdict comes from outside: the driver
+/// writes three leaves and a superblock, and `btrfs-progs` decides whether
+/// what it left is a volume.  A tree that disagrees with itself, a block the
+/// extent tree does not name, or a root that points at a leaf no tree holds
+/// are all things `btrfs check` reports and this test fails on.
+#[test]
+#[ignore = "needs a volume mkfs.btrfs wrote; scripts/check-btrfs-image.sh drives it"]
+fn a_committed_claim_is_a_volume_btrfs_check_accepts() {
+    let path = std::env::var("PROTOFIRE_BTRFS_IMAGE")
+        .expect("the check runs this test with a volume to mount");
+    let out = std::env::var("PROTOFIRE_BTRFS_OUT").expect("where to leave the written volume");
+
+    let image = std::fs::read(&path).expect("the volume mkfs.btrfs made");
+    let device: Arc<dyn BlockDevice> = MemoryBlockDevice::new("commit", image, false);
+    let volume = BtrfsVolume::open(vec![device.clone()]).expect("open");
+
+    let plan = volume.plan_claim(5).expect("the claim's arithmetic");
+    volume.commit_claim(&plan).expect("write the transaction");
+
+    // The volume the driver left, for the script to hand to btrfs check.
+    let mut bytes = vec![0u8; device.block_count() as usize * device.block_size() as usize];
+    for lba in 0..device.block_count() {
+        let at = lba as usize * device.block_size() as usize;
+        device
+            .read_blocks(lba, &mut bytes[at..at + device.block_size() as usize])
+            .expect("read back");
+    }
+    std::fs::write(&out, &bytes).expect("leave the volume for btrfs check");
+
+    // And the reader that matters is the one that reopens it.
+    let reopened: Arc<dyn BlockDevice> = MemoryBlockDevice::new("reopen", bytes, true);
+    let again = BtrfsVolume::open(vec![reopened]).expect("reopen what was written");
+    assert!(
+        again.block_groups().expect("its groups").len() >= 3,
+        "the reopened volume still has its block groups"
+    );
+}

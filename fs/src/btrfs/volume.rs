@@ -67,6 +67,7 @@ use super::types::FEATURE_COMPAT_RO_FREE_SPACE_TREE_VALID;
 use super::types::FREE_SPACE_TREE_OBJECTID;
 use super::types::FS_TREE_OBJECTID;
 use super::types::InodeItem;
+use super::types::ROOT_TREE_OBJECTID;
 use super::types::RootItem;
 use super::types::Superblock;
 
@@ -462,6 +463,104 @@ impl BtrfsVolume {
             free_space_items: new_fst,
             group: group.start,
         })
+    }
+
+    /// Compute a whole claim: three blocks taken, six edits made.  No writes.
+    pub fn plan_claim(&self, owner_root: u64) -> Result<fs::ClaimCommit> {
+        let generation = self.sb.generation + 1;
+        let reader = self.reader();
+        let node_size = self.sb.node_size;
+
+        let extent_root = fs::find_tree_root_item(&reader, &self.sb, EXTENT_TREE_OBJECTID)?
+            .ok_or(Error::Unsupported)?;
+        let fst_root = fs::find_tree_root_item(&reader, &self.sb, FREE_SPACE_TREE_OBJECTID)?
+            .ok_or(Error::Unsupported)?;
+        // The root tree is not named by an item in itself: the superblock
+        // names it, which is what makes it the recursion's top.  Measured:
+        // its leaf holds items for trees 2, 4, 5, 7, 9, 10 and the data
+        // reloc tree, and none for tree 1.
+        if self.sb.root_level != 0 {
+            return Err(Error::Unsupported);
+        }
+        if extent_root.root_level != 0 || fst_root.root_level != 0 {
+            return Err(Error::Unsupported);
+        }
+
+        let extent_items = fs::items_of(
+            &reader.read(extent_root.root_bytenr, node_size)?.2,
+            node_size,
+        )?;
+        let fst_items = fs::items_of(&reader.read(fst_root.root_bytenr, node_size)?.2, node_size)?;
+        let root_items = fs::items_of(
+            &reader.read(self.sb.root_tree_root, node_size)?.2,
+            node_size,
+        )?;
+
+        let groups = self.block_groups()?;
+        let free = self.free_space()?;
+        let group = groups
+            .iter()
+            .find(|g| g.flags & BLOCK_GROUP_METADATA != 0)
+            .ok_or(Error::Unsupported)?
+            .clone();
+
+        fs::plan_claim(
+            &groups,
+            &free,
+            &extent_items,
+            &fst_items,
+            &root_items,
+            group.start,
+            group.length,
+            fs::ReplacedRoots {
+                extent: extent_root.root_bytenr,
+                free_space: fst_root.root_bytenr,
+                root: self.sb.root_tree_root,
+            },
+            generation,
+            owner_root,
+            node_size,
+        )
+    }
+
+    /// Write a plan: the three leaves, then the superblock.
+    ///
+    /// The order is the format's: every block is on the device before the
+    /// superblock names the root tree's new leaf, so a crash before that last
+    /// write leaves the volume reading as it did.
+    pub fn commit_claim(&self, plan: &fs::ClaimCommit) -> Result<()> {
+        let reader = self.reader();
+        let node_size = self.sb.node_size;
+        let extent_root = fs::find_tree_root_item(&reader, &self.sb, EXTENT_TREE_OBJECTID)?
+            .ok_or(Error::Unsupported)?;
+        let fields = fs::fields_of(&reader.read(extent_root.root_bytenr, node_size)?.2)
+            .ok_or(Error::InvalidArgument)?;
+
+        self.write_leaf(&fs::LeafWrite {
+            logical: plan.extent_at,
+            generation: plan.generation,
+            fields: fields.clone(),
+            owner: EXTENT_TREE_OBJECTID,
+            items: plan.extent_items.clone(),
+        })?;
+        self.write_leaf(&fs::LeafWrite {
+            logical: plan.free_space_at,
+            generation: plan.generation,
+            fields: fields.clone(),
+            owner: FREE_SPACE_TREE_OBJECTID,
+            items: plan.free_space_items.clone(),
+        })?;
+        self.write_leaf(&fs::LeafWrite {
+            logical: plan.root_at,
+            generation: plan.generation,
+            fields,
+            owner: ROOT_TREE_OBJECTID,
+            items: plan.root_items.clone(),
+        })?;
+
+        let mut sb = [0u8; fs::SUPERBLOCK_SIZE];
+        fs::read_superblock_bytes(&self.devices[0], &mut sb)?;
+        self.write_superblock(plan.generation, plan.root_at, 0, &mut sb)
     }
 
     /// Build a leaf from `items` and write it to `logical`, at every copy.

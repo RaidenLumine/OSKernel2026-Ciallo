@@ -79,6 +79,9 @@ pub struct Superblock {
     pub incompat_flags: u64,
     /// Checksum type: 0 = CRC32C (the only type currently verified).
     pub csum_type: u16,
+    /// The root tree's level, which the superblock states because the root
+    /// tree is not named by an item in itself.
+    pub root_level: u8,
     /// This device's id, from the superblock's own `dev_item`.
     pub devid: u64,
     /// The superblock's system chunk array: `(key_offset, length, stripes)`
@@ -165,6 +168,7 @@ impl Superblock {
             compat_ro_flags: get_u64(buf, 0xB4),
             incompat_flags: get_u64(buf, 0xBC),
             csum_type: get_u16(buf, 0xC4),
+            root_level: buf[0xC6],
             devid: get_u64(buf, SUPERBLOCK_DEV_ITEM_OFFSET),
             system_chunks,
         })
@@ -291,6 +295,7 @@ pub const EXTENT_FLAG_TREE_BLOCK: u64 = 1 << 1;
 // Object IDs
 
 pub const FS_TREE_OBJECTID: u64 = 5;
+pub const ROOT_TREE_OBJECTID: u64 = 1;
 pub const EXTENT_TREE_OBJECTID: u64 = 2;
 pub const CSUM_TREE_OBJECTID: u64 = 7;
 pub const FREE_SPACE_TREE_OBJECTID: u64 = 10;

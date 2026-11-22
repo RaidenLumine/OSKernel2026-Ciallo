@@ -88,7 +88,19 @@ cp "$volume" "$under_test"
 PROTOFIRE_BTRFS_IMAGE="$under_test" \
 PROTOFIRE_BTRFS_SMALL="$small" \
 PROTOFIRE_BTRFS_LARGE="$large" \
+PROTOFIRE_BTRFS_OUT="$work/written.btrfs" \
     "$CARGO" test --offline -p fs --lib -- --ignored btrfs:: ||
     fail "a check against the volume mkfs.btrfs made failed"
 
-printf 'btrfs image check passed: opened a volume mkfs.btrfs made, read its inline and extent files, and rebuilt a leaf from its own items\n'
+# The verdict that comes from outside: `btrfs check` on the volume the
+# driver wrote.  A tree that disagrees with itself, or a root naming a leaf no
+# tree holds, is what it reports.
+if command -v btrfs >/dev/null 2>&1; then
+    btrfs check --readonly "$work/written.btrfs" >"$work/check.log" 2>&1 ||
+        { cat "$work/check.log" >&2; fail "btrfs check does not accept the volume the driver wrote"; }
+    printf 'btrfs check accepted the volume the driver wrote\n'
+else
+    fail "btrfs is not installed (btrfs-progs); the foreign judge cannot run"
+fi
+
+printf 'btrfs image check passed: opened a volume mkfs.btrfs made, read its inline and extent files, rebuilt a leaf from its own items, and committed a claim btrfs check accepts\n'

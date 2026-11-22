@@ -3755,12 +3755,26 @@ Five host tests state it on constructed items and one more checks it on
 `mkfs.btrfs`'s own; three mutations were run and each fails: not shrinking
 the range, not growing `used`, and writing zero flags.
 
-What is **not** in the tree is the last step, and it is a step of its own:
-moving a tree's leaf means rewriting that tree's `ROOT_ITEM` in the root tree,
-and the root tree is its own parent, so the transaction ends with one more
-leaf rewrite and the superblock.  [RFC
-0014](rfcs/0014-let-btrfs-allocate-a-metadata-block.md) is the decision for
-that half, and it waits on RFC 0013's transaction.
+**A whole claim commits, and `btrfs check` accepts the volume it leaves.**
+`plan_claim` computes the transaction and `commit_claim` writes it: three
+blocks taken from the free space tree, three `METADATA_ITEM`s added, the
+group's `used` moved, two `ROOT_ITEM`s pointing at the new leaves, the three
+replaced blocks released back, and the superblock last.  The verdict is
+`btrfs-progs`': `scripts/check-btrfs-image.sh` hands it the image the driver
+wrote and it walks all eight of its phases without a complaint.
+
+What that judge found, and this is the part worth keeping: the first version
+did **not** release the replaced blocks, and `btrfs check` named them as
+reference mismatches -- a block the extent tree counts and no tree points at.
+The second named one tree for all three new blocks, and it reported a
+backpointer mismatch on each.  The third emptied the neighbouring groups'
+free space with a wrong upper bound, and it reported "no free space entry" for
+the groups it emptied.  Each was a real defect and none was visible from this
+driver's own reads.
+
+The root tree is the recursion's top and the superblock is what names it:
+measured, its leaf holds items for trees 2, 4, 5, 7, 9, 10 and the data reloc
+tree, and none for tree 1.
 
 `xfs` writes into the extents a file already has, and nothing else.  Its own
 module header names what a **full** write path needs -- "allocation,
