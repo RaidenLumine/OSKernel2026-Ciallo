@@ -394,6 +394,42 @@ impl BtrfsVolume {
         fs::read_extent_bytenrs(&self.reader(), root, self.sb.node_size)
     }
 
+    /// This volume's node size, which is what a leaf is measured in.
+    pub fn node_size(&self) -> u32 {
+        self.sb.node_size
+    }
+
+    /// Build a leaf from `items` and write it to `logical`, at every copy.
+    ///
+    /// The bytenr comes from [`Self::choose_metadata_block`]; this is what
+    /// turns that answer into a block on the device.
+    pub fn write_leaf(&self, plan: &fs::LeafWrite) -> Result<()> {
+        fs::write_leaf(&self.devices, &self.chunk_map, self.sb.node_size, plan)
+    }
+
+    /// The extent tree's leaf bytes, its address and its generation.
+    ///
+    /// The extent tree is a single leaf on every volume this driver has met,
+    /// and it is the one an allocation rewrites; taking it apart is how the
+    /// leaf builder is checked against the writer that produced it.
+    pub fn extent_tree_bytes(&self) -> Result<Vec<u8>> {
+        let item = fs::find_tree_root_item(&self.reader(), &self.sb, EXTENT_TREE_OBJECTID)?
+            .ok_or(Error::Unsupported)?;
+        if item.root_level != 0 {
+            return Err(Error::Unsupported);
+        }
+        let (_, _, buf) = self.reader().read(item.root_bytenr, self.sb.node_size)?;
+        Ok(buf)
+    }
+
+    /// The extent tree root's `(bytenr, generation)`.
+    pub fn extent_tree_header(&self) -> Result<(u64, u64)> {
+        let item = fs::find_tree_root_item(&self.reader(), &self.sb, EXTENT_TREE_OBJECTID)?
+            .ok_or(Error::Unsupported)?;
+        let (header, _, _) = self.reader().read(item.root_bytenr, self.sb.node_size)?;
+        Ok((header.bytenr, header.generation))
+    }
+
     /// Where this volume would put a tree block of `len` bytes, without
     /// writing anything.
     ///

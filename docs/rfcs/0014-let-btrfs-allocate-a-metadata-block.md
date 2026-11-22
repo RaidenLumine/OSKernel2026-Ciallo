@@ -64,6 +64,16 @@ its own address, the new generation, the new root, and a checksum over byte 32
 on.  Writing only the primary fails, stamping both with the primary's address
 fails, and hashing the wrong range fails.
 
+**The leaf builder and the chain**: `build_leaf` lays items out as the format
+does -- headers from byte 101 upwards, payloads from the node's end downwards,
+data offsets relative to byte 101 -- and `write_leaf` joins it to `write_node`.
+On a real volume the check runs the whole chain: choose an address, take the
+extent tree's own items out of the leaf `mkfs.btrfs` wrote, build, write, read
+back through the verifying reader, and compare every key and payload.  The gap
+between the item area and the data area is deliberately not compared: a real
+leaf keeps stale item headers there, which is not a rule a builder must
+reproduce.
+
 What is **not** in the tree is claiming a block and giving it back, which is
 the change this document decides, and it waits on RFC 0013's transaction,
 because a release that is not in the same generation as the leaf that

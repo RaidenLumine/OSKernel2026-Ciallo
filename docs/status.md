@@ -3724,7 +3724,24 @@ own address, the new generation, the new root, and a checksum
 stamping both with the primary's address fails it, and hashing the wrong range
 fails it.
 
-Claiming and releasing a block is not in the tree: [RFC
+**A leaf can be built and written, and the chain is proven end to end.**
+`build_leaf` lays items out the way the format does: headers from byte 101
+upwards, payloads packed from the node's end downwards so the first ends
+exactly at `node_size`, and each item's data offset relative to byte 101.
+`write_leaf` joins it to `write_node`, so a bytenr from
+`choose_metadata_block` becomes a block on the device at every DUP copy.  On a
+real volume the check runs the whole chain: choose an address, take the extent
+tree's own items out of the leaf `mkfs.btrfs` wrote, build, write, read back
+through the verifying reader, and compare every key and payload.
+
+One thing the check does **not** compare, and says why: the bytes between the
+item area and the data area.  A real leaf keeps stale item headers there from
+items it used to hold, which `mkfs.btrfs` does not clear; a builder producing
+zeroes there is correct and cannot match byte for byte.
+
+Claiming a block -- updating the free space tree, the extent tree and the
+block group's used count -- and releasing the block a rewrite replaced is not
+in the tree: [RFC
 0014](rfcs/0014-let-btrfs-allocate-a-metadata-block.md) is the decision for
 that half, and it waits on RFC 0013's transaction.
 

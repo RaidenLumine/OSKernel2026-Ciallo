@@ -993,6 +993,123 @@ impl ChunkMap {
     }
 }
 
+// Building a leaf
+
+/// One item to put in a leaf: its key and its payload.
+///
+/// The leaf's own layout -- items from byte 101 up, payloads packed from the
+/// node's end downwards -- is [`build_leaf`]'s, because that layout is the
+/// format's and not the caller's to get wrong.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeafItem {
+    pub key: Key,
+    pub data: Vec<u8>,
+}
+
+/// The header fields a node inherits from its volume rather than from its
+/// contents.
+#[derive(Debug, Clone)]
+pub struct NodeFields {
+    /// The volume's `fsid`, which every node repeats.
+    pub fsid: [u8; 16],
+    /// The volume's chunk-tree uuid, which every node repeats.
+    pub chunk_tree_uuid: [u8; 16],
+    /// `BTRFS_HEADER_FLAG_WRITTEN` on a node that is on the device.
+    pub flags: u64,
+}
+
+/// Build a leaf from `items`, in key order.
+///
+/// Measured on a volume `mkfs.btrfs` made, the packing is exact and not
+/// approximate:
+///
+/// - item headers start at byte 101 and run upwards, 25 bytes each;
+/// - payloads are packed from the node's **end** downwards, so item 0's payload
+///   ends exactly at `node_size` and each one's start is the next one's end;
+/// - an item's data offset is relative to byte 101, which is where
+///   `btrfs_leaf_data()` points.
+///
+/// The header's `nritems` and `level` are set here; `bytenr`, `generation`
+/// and the checksum are [`write_node`]'s, because those are what a
+/// copy-on-write update exists to change.
+pub fn build_leaf(
+    node_size: u32,
+    header_fields: &NodeFields,
+    owner: u64,
+    items: &[LeafItem],
+) -> Result<Vec<u8>, Error> {
+    let mut buf = vec![0u8; node_size as usize];
+    let headers = NODE_HEADER_SIZE + items.len() * ITEM_HEADER_SIZE;
+    let payloads: usize = items.iter().map(|i| i.data.len()).sum();
+    if headers + payloads > buf.len() {
+        // The leaf would not fit.  A format whose item area and data area meet
+        // has no free space to be approximate with, so this is a refusal and
+        // not a truncation.
+        return Err(Error::NoSpace);
+    }
+
+    // The fields a builder inherits from the volume.  Measured: a leaf's
+    // `fsid` is the superblock's, its `chunk_tree_uuid` is the volume's, and
+    // its `flags` carry `WRITTEN`.  A builder that zeroed these would produce
+    // a leaf the format's own tools refuse, which is why they are arguments
+    // and not defaults.
+    buf[32..48].copy_from_slice(&header_fields.fsid);
+    buf[56..64].copy_from_slice(&header_fields.flags.to_le_bytes());
+    buf[64..80].copy_from_slice(&header_fields.chunk_tree_uuid);
+    buf[88..96].copy_from_slice(&owner.to_le_bytes());
+    buf[96..100].copy_from_slice(&(items.len() as u32).to_le_bytes());
+    buf[100] = 0; // level: a leaf
+
+    let mut cursor = node_size as usize;
+    for (i, item) in items.iter().enumerate() {
+        cursor -= item.data.len();
+        buf[cursor..cursor + item.data.len()].copy_from_slice(&item.data);
+        let header = NODE_HEADER_SIZE + i * ITEM_HEADER_SIZE;
+        buf[header..header + 8].copy_from_slice(&item.key.objectid.to_le_bytes());
+        buf[header + 8] = item.key.ty;
+        buf[header + 9..header + 17].copy_from_slice(&item.key.offset.to_le_bytes());
+        // Relative to byte 101, which is where the leaf's data area starts.
+        let relative = (cursor - NODE_HEADER_SIZE) as u32;
+        buf[header + 17..header + 21].copy_from_slice(&relative.to_le_bytes());
+        buf[header + 21..header + 25].copy_from_slice(&(item.data.len() as u32).to_le_bytes());
+    }
+    Ok(buf)
+}
+
+/// Build a leaf from `items` and write it to `logical`, at every DUP copy.
+///
+/// The two halves this change landed separately, joined: `build_leaf` lays the
+/// items out the way the format does, and `write_node` stamps the address, the
+/// generation and the checksum and puts the bytes everywhere the chunk map
+/// says.  A caller that has chosen a bytenr with
+/// [`choose_metadata_block`] calls this and gets a block on the device.
+pub fn write_leaf(
+    devices: &[Arc<dyn BlockDevice>],
+    map: &ChunkMap,
+    node_size: u32,
+    plan: &LeafWrite,
+) -> Result<(), Error> {
+    let mut leaf = build_leaf(node_size, &plan.fields, plan.owner, &plan.items)?;
+    write_node(
+        devices,
+        map,
+        plan.logical,
+        node_size,
+        plan.generation,
+        &mut leaf,
+    )
+}
+
+/// A leaf to write: where it goes, the transaction it belongs to, and what is
+/// in it.
+pub struct LeafWrite {
+    pub logical: u64,
+    pub generation: u64,
+    pub fields: NodeFields,
+    pub owner: u64,
+    pub items: Vec<LeafItem>,
+}
+
 // Writing a node
 
 /// Stamp a node's header and checksum, then write it to **every** copy of

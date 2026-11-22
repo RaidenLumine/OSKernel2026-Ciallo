@@ -27,6 +27,12 @@
 # when they were missing would report nothing, which is the direction this
 # repository does not go.
 #
+# The second test rebuilds a leaf `mkfs.btrfs` wrote from its own items and
+# compares the header, every key and every payload.  The gap between the item
+# area and the data area is deliberately not compared: a real leaf keeps stale
+# bytes there from items it used to hold, which is not a rule a builder has to
+# reproduce.
+#
 # The boot path is *not* what this proves: mounting Btrfs at boot needs the
 # zone dispatch to know the type, which is a step of its own.  What is proven
 # here is the driver on the format.
@@ -82,8 +88,7 @@ cp "$volume" "$under_test"
 PROTOFIRE_BTRFS_IMAGE="$under_test" \
 PROTOFIRE_BTRFS_SMALL="$small" \
 PROTOFIRE_BTRFS_LARGE="$large" \
-    "$CARGO" test --offline -p fs --lib -- \
-    --ignored --exact "btrfs::tests::a_volume_mkfs_btrfs_wrote_is_read" ||
-    fail "the driver did not read the volume mkfs.btrfs made"
+    "$CARGO" test --offline -p fs --lib -- --ignored btrfs:: ||
+    fail "a check against the volume mkfs.btrfs made failed"
 
-printf 'btrfs image check passed: opened a volume mkfs.btrfs made, read its inline file and its extent-mapped file\n'
+printf 'btrfs image check passed: opened a volume mkfs.btrfs made, read its inline and extent files, and rebuilt a leaf from its own items\n'

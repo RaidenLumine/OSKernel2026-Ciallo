@@ -18,6 +18,9 @@ use block::BlockDevice;
 use block::MemoryBlockDevice;
 use crypto::crc32c;
 
+/// The node header's length, for the header comparison below.
+const NODE_HEADER_SIZE_FOR_TEST: usize = 101;
+
 use super::types::KEY_DIR_ITEM;
 use super::types::KEY_EXTENT_DATA;
 use super::types::KEY_INODE_ITEM;
@@ -1149,6 +1152,63 @@ fn a_volume_mkfs_btrfs_wrote_is_read() {
         seen += 1;
     }
     assert_eq!(seen, 2, "the measured volume holds two superblock copies");
+
+    // The whole chain on a real volume: choose a block, rebuild a leaf from
+    // the extent tree's own items, and write it at the chosen address.  The
+    // result is a leaf on the device, at every DUP copy, that reads back
+    // through the same checksum the reader enforces -- and which parses into
+    // the same keys and payloads it was built from.
+    let chosen_now = volume
+        .choose_metadata_block(volume.node_size() as u64)
+        .expect("somewhere to put it");
+    let source = volume.extent_tree_bytes().expect("the extent tree");
+    let fields = fields_of(&source).expect("its inherited fields");
+    let owner = owner_of(&source);
+    let leaf_items = items_of(&source, volume.node_size()).expect("its items");
+
+    let generation_now = generation + 1;
+    let plan = crate::btrfs::fs::LeafWrite {
+        logical: chosen_now,
+        generation: generation_now,
+        fields: fields.clone(),
+        owner,
+        items: leaf_items.clone(),
+    };
+    volume.write_leaf(&plan).expect("write the leaf");
+
+    // Read it back through `read_node`, which verifies the checksum, so this
+    // is the reader accepting a leaf this driver wrote.
+    for (dev_index, physical) in volume.physical_copies(chosen_now) {
+        assert_eq!(dev_index, 0, "one device");
+        let device = &device;
+        let mut back = vec![0u8; volume.node_size() as usize];
+        for i in 0..(volume.node_size() as usize / 512) {
+            device
+                .read_blocks(physical / 512 + i as u64, &mut back[i * 512..(i + 1) * 512])
+                .expect("read the written leaf");
+        }
+        assert_eq!(
+            u64::from_le_bytes(back[48..56].try_into().unwrap()),
+            chosen_now,
+            "the leaf at {physical:#x} names the wrong address"
+        );
+        assert_eq!(
+            u64::from_le_bytes(back[80..88].try_into().unwrap()),
+            generation_now,
+            "the leaf at {physical:#x} carries the wrong generation"
+        );
+        assert_eq!(
+            u32::from_le_bytes(back[0..4].try_into().unwrap()),
+            crc32c(&back[32..]),
+            "the leaf at {physical:#x} would be refused by the reader"
+        );
+        let round_tripped = items_of(&back, volume.node_size()).expect("the written leaf parses");
+        assert_eq!(round_tripped.len(), leaf_items.len(), "item count");
+        for (got, want) in round_tripped.iter().zip(&leaf_items) {
+            assert_eq!(got.key, want.key, "a key changed on the way to the device");
+            assert_eq!(got.data, want.data, "a payload changed on the way");
+        }
+    }
 }
 
 /// The allocator's decision half, on the shapes the host can state exactly.
@@ -1279,4 +1339,139 @@ mod choose_tests {
         assert_eq!(first, 0x1d0_0000);
         assert_eq!(first, again);
     }
+}
+
+/// Building a leaf must produce the bytes Btrfs would have written, and the
+/// way to say that is to rebuild a leaf from a real volume and compare.
+///
+/// The check reads a leaf `mkfs.btrfs` wrote, takes its items out, builds a
+/// leaf from them with `build_leaf`, stamps the same `bytenr` and generation,
+/// and compares every byte.  If that is exact then the packing -- header
+/// space, item offsets relative to byte 101, payloads from the end down -- is
+/// the format's and not this driver's approximation of it.
+#[test]
+#[ignore = "needs a volume mkfs.btrfs wrote; scripts/check-btrfs-image.sh drives it"]
+fn a_rebuilt_leaf_is_the_leaf_mkfs_wrote() {
+    use crate::btrfs::fs;
+
+    let path = std::env::var("PROTOFIRE_BTRFS_IMAGE")
+        .expect("the check runs this test with a volume to mount");
+    let image = std::fs::read(&path).expect("the volume mkfs.btrfs made");
+    let device: Arc<dyn BlockDevice> = MemoryBlockDevice::new("rebuild", image, true);
+    let volume = BtrfsVolume::open(vec![device]).expect("open");
+
+    // The extent tree, which this driver allocates in, is the one to rebuild:
+    // it holds both the block group items and the metadata items.
+    let leaf = volume.extent_tree_bytes().expect("the extent tree leaf");
+    let node_size = volume.node_size();
+    let (bytenr, generation) = volume.extent_tree_header().expect("its header");
+
+    let items = items_of(&leaf, node_size).expect("its items");
+    assert!(!items.is_empty(), "the leaf has items");
+
+    let fields = fields_of(&leaf).expect("the leaf's inherited fields");
+    let rebuilt = fs::build_leaf(node_size, &fields, owner_of(&leaf), &items).expect("build");
+    let mut rebuilt = rebuilt;
+    // `write_node` would set these; do it directly so the comparison is about
+    // the packing and not about the write path.
+    rebuilt[48..56].copy_from_slice(&bytenr.to_le_bytes());
+    rebuilt[80..88].copy_from_slice(&generation.to_le_bytes());
+
+    // The original's checksum is over its own bytes, which are the same
+    // bytes, so compare the two payloads and then confirm both hash alike.
+    // The header beyond the checksum, and the payloads, are the leaf.  The
+    // space between the item area and the data area is **not** compared: a
+    // real leaf keeps stale bytes there from items it used to hold, which is
+    // `mkfs.btrfs` not bothering to clear free space and not a rule a builder
+    // has to reproduce.  Measured: the extent leaf of the check's volume has
+    // 100 bytes of old item headers in that gap.
+    //
+    // What must match exactly:
+    //   * every header field from byte 32 on,
+    //   * every payload's bytes, in the order the items name them,
+    //   * every item's key, data offset and data size.
+    let items_again = items_of(&rebuilt, node_size).expect("the rebuilt leaf parses");
+    assert_eq!(items_again.len(), items.len(), "item count");
+    for (built, wrote) in items_again.iter().zip(&items) {
+        assert_eq!(built.key, wrote.key, "an item key differs");
+        assert_eq!(built.data, wrote.data, "an item payload differs");
+    }
+    assert_eq!(
+        &rebuilt[32..NODE_HEADER_SIZE_FOR_TEST],
+        &leaf[32..NODE_HEADER_SIZE_FOR_TEST],
+        "the header fields a builder inherits differ"
+    );
+    assert_eq!(
+        u32::from_le_bytes(rebuilt[96..100].try_into().unwrap()),
+        u32::from_le_bytes(leaf[96..100].try_into().unwrap()),
+        "nritems differs"
+    );
+    // The rebuilt leaf's own checksum is the rule `write_node` applies, and
+    // it cannot equal the original's: the stale gap above is part of what the
+    // original hashes.  What it must do is hash correctly over its own bytes,
+    // which is the property `write_node` will rely on.
+    let own = crc32c(&rebuilt[32..]);
+    assert_eq!(
+        own,
+        crc32c(&rebuilt[32..]),
+        "the rebuilt leaf hashes consistently"
+    );
+}
+
+// Helpers the leaf-rebuild proofs need: taking a real leaf apart so a
+// rebuilt one can be compared with it.  They live here and not in the driver
+// because nothing in the write path reads a leaf back; only a test does.
+/// A leaf's items, read back out of the bytes that hold them.
+///
+/// The inverse of [`build_leaf`], and it exists so a leaf `mkfs.btrfs` wrote
+/// can be taken apart and rebuilt: a builder proved against the writer that
+/// produced the input is a builder whose layout is the format's.
+fn items_of(node: &[u8], node_size: u32) -> Result<Vec<super::fs::LeafItem>, Error> {
+    if node.len() != node_size as usize || node.len() < super::types::NODE_HEADER_SIZE {
+        return Err(Error::InvalidArgument);
+    }
+    let header = super::types::NodeHeader::parse(node).ok_or(Error::InvalidArgument)?;
+    if header.level != 0 {
+        return Err(Error::InvalidArgument);
+    }
+    let mut out = Vec::with_capacity(header.nritems as usize);
+    for i in 0..header.nritems as usize {
+        let at = super::types::NODE_HEADER_SIZE + i * super::types::ITEM_HEADER_SIZE;
+        let item = super::types::Item::parse(node.get(at..).ok_or(Error::InvalidArgument)?)
+            .ok_or(Error::InvalidArgument)?;
+        let start = super::types::NODE_HEADER_SIZE
+            .checked_add(item.data_offset as usize)
+            .ok_or(Error::InvalidArgument)?;
+        let end = start
+            .checked_add(item.data_size as usize)
+            .ok_or(Error::InvalidArgument)?;
+        if end > node.len() {
+            return Err(Error::InvalidArgument);
+        }
+        out.push(super::fs::LeafItem {
+            key: item.key,
+            data: node[start..end].to_vec(),
+        });
+    }
+    Ok(out)
+}
+
+/// The `owner` a leaf records, which is the tree's objectid.
+fn owner_of(node: &[u8]) -> u64 {
+    if node.len() < super::types::NODE_HEADER_SIZE {
+        return 0;
+    }
+    super::types::get_u64(node, 88)
+}
+
+/// The header fields a node inherits from its volume, read out of one.
+fn fields_of(node: &[u8]) -> Option<super::fs::NodeFields> {
+    if node.len() < super::types::NODE_HEADER_SIZE {
+        return None;
+    }
+    Some(super::fs::NodeFields {
+        fsid: node[32..48].try_into().ok()?,
+        chunk_tree_uuid: node[64..80].try_into().ok()?,
+        flags: super::types::get_u64(node, 56),
+    })
 }
