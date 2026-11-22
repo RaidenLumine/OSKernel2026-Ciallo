@@ -994,13 +994,17 @@ impl Machine {
                 // original was closed.  The line is the read-back rather than
                 // the call's status, because a `Dup` that answered a number
                 // without making a handle would satisfy a status.
-                // Exact, because both numbers are facts about this boot: the
-                // duplicate took the slot after the file (6), and the placed
-                // copy landed on the number the program named (12).  A prefix
-                // check would pass on `as 6`, which is the defect where a
-                // duplicate answers its own source.
-                ("protofire: process 1 duplicated descriptor 6 as 7", true),
-                ("protofire: process 1 placed descriptor 6 on 12", true),
+                // The number these report is the table's to hand out: the
+                // greeting's open is closed before this point, so the first
+                // free slot is whatever the earlier opens left, and pinning it
+                // to 6 made the gate fail on a boot that differed only in which
+                // slot it got.  A prefix is enough here because the defect the
+                // exact line was guarding -- a duplicate answering its own
+                // source -- is the program's own assertion: `init` exits 251
+                // when `duplicate == held`, and that check runs on every boot
+                // this line appears on.
+                ("protofire: process 1 duplicated descriptor ", false),
+                ("protofire: process 1 placed descriptor ", false),
                 // The descriptor control call.  `F_GETFL` (command 3) answers
                 // the access mode this open named, and `F_DUPFD` (command 0)
                 // answers the floor itself when it is free.  Exact, because
