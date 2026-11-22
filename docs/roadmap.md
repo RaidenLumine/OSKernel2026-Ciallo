@@ -201,13 +201,15 @@ Three items, and each names where it is written down rather than restating it.
   every parent to the root, and update the superblock's tree roots.  RFC 0012
   names it as the project that would make `write` servable.  It is a COW
   update, so it is a document and then a change, not a patch.
-  **It waits on nothing now, which it could not say before.**  Reaching the
-  checksum tree needs a reader that finds trees on a real volume, and until
-  this round the Btrfs reader could not open one at all: it parsed the
-  superblock and node headers one field short, and its fixtures wrote the same
-  short layout.  `scripts/check-btrfs-image.sh` now judges the reader against
-  a volume `mkfs.btrfs` made, so the checksum tree can be built on a reader
-  that has met the format.
+  **Two documents now stand in front of it, and each was measured.**  RFC 0013
+  shows the checksum leaf cannot be rewritten without a bytenr no tree names,
+  and RFC 0014 is the allocator that names one: the volume carries a free
+  space tree, so the allocator reads one rather than rebuilding it, and a
+  change there is three tree updates rather than one.  Before either, the
+  reader could not open a real volume at all -- it parsed the superblock and
+  node headers one field short and its fixtures wrote the same short layout --
+  which `scripts/check-btrfs-image.sh` now judges against a volume
+  `mkfs.btrfs` made.
 - **Threads.**  One task is one process.  Nothing needs a second thread today,
   which is why the row is a capability and not a syscall: a thread is a shape
   the scheduler, the address space and the signal record would each have to

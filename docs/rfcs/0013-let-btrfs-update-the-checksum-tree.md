@@ -221,6 +221,12 @@ between two writes is a test this tree can build; a power cycle is not.
 - **The allocator's own document.**  Extent items and block groups are a
   subsystem whose decisions (which block to choose, how backrefs are written,
   what a full chunk does) are not this document's.
+  [RFC 0014](0014-let-btrfs-allocate-a-metadata-block.md) is that document,
+  and its measurement found the format does most of the work: the volume
+  carries a free space tree, so the allocator reads one rather than
+  rebuilding one.  What it also found is that a change there is **three**
+  tree updates, not one, which is why the transaction this document's step 6
+  names has more in it than a checksum leaf.
 - **Data-checksum-only, or all metadata too.**  The checksum tree covers file
   data; the metadata's own checksums are per node and are recomputed as a
   matter of writing the node.  This document's update recomputes both, and the
