@@ -502,13 +502,6 @@ pub struct BtrfsVNode {
 }
 
 impl BtrfsVolume {
-    /// The node at `path`, as the concrete type its named write lives on.
-    ///
-    /// [`Self::lookup`] answers `Arc<dyn VNode>`, which is what every reader
-    /// needs and what cannot reach [`BtrfsVNode::write_unverified`] -- a
-    /// method with no trait behind it.  A caller that wants RFC 0012's write
-    /// asks for this instead, and the name of the call it then makes is where
-    /// the cost is stated.
     /// The volume's block groups, from the extent tree.
     ///
     /// RFC 0014's allocator reads these; nothing read them before it, which
@@ -1092,6 +1085,15 @@ impl BtrfsVolume {
         self.chunk_map.translate_all(logical)
     }
 
+    /// The node at `path`, as the concrete type its narrower write lives on.
+    ///
+    /// [`Self::lookup`](VfsFileSystem::lookup) answers `Arc<dyn VNode>`,
+    /// which is what every reader needs and what cannot reach
+    /// [`BtrfsVNode::write_unverified`] -- a method with no trait behind it.
+    /// A caller that wants that call asks for this instead, and the name it
+    /// then uses is where the cost is stated.  The ordinary
+    /// [`VNode::write`](crate::vnode::VNode::write) needs none of this: it is
+    /// on the trait, and the node it is called on holds the volume.
     pub fn lookup_node(&self, path: &str) -> Result<Arc<BtrfsVNode>> {
         let (tree_root, ino) = self.resolve_path(path)?;
         let reader = self.reader();

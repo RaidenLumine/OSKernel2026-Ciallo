@@ -136,8 +136,10 @@ kind will also survive a green gate.  It is listed under Open with the reason.
 ## What every machine does
 
 The three machines are one kernel.  A boot installs the same frame pool and
-heap, mounts PyroFS at `/`, tmpfs at `/tmp` and an ISO 9660 disc at `/cdrom`,
-installs the syscall table, asks the MAC policy both ways, and starts three
+heap, mounts PyroFS at `/`, tmpfs at `/tmp`, an ISO 9660 disc at `/cdrom` and a
+Btrfs volume the boot **builds** at `/btrfs` (and PyroFS at `/data` on the
+machine with an NVMe controller), installs the syscall table, asks the MAC
+policy both ways, and starts three
 ring-3 programs: one that sleeps and maps memory, one blocked on a pipe, and one
 writing to it.  The sleeping one is `/bin/init`, which then does the rest of the
 boot's demonstration itself, it forks, spawns `/bin/shell` twice, exchanges

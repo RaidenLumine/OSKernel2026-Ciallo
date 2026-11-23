@@ -1,8 +1,9 @@
 //! fs/src/btrfs/mod.rs
 //!
 //! Btrfs: the superblock and the trees it names, checksummed at every level,
-//! read through the chunk map the volume itself carries, and written into an
-//! uncompressed extent through a call named for what that leaves stale.
+//! read through the chunk map the volume itself carries, written into an
+//! uncompressed extent with the data checksums kept current, and built -- a
+//! formatter writes the volume a boot mounts and writes through.
 //!
 //! ## What the offsets are measured against
 //!
