@@ -247,6 +247,26 @@ impl BtrfsVolume {
         super::format::format_with(buf, fsid, chunk_uuid, dev_uuid, files)
     }
 
+    /// Build a volume a `write` can be served on: a regular extent for the
+    /// file, its checksum, and the free space tree the allocator reads.
+    ///
+    /// [`Self::format`] builds a volume that reads; this one builds a volume
+    /// that reads **and commits**, which is what a boot mounts.  The two
+    /// shapes differ in three measured ways -- the file's extent is regular
+    /// rather than inline, the checksum tree has an entry for its data, and
+    /// the free space tree exists with `compat_ro_flags` saying so -- and
+    /// [RFC 0017](../../../docs/rfcs/
+    /// 0017-let-the-volume-a-boot-builds-take-a-write.md) is the decision.
+    pub fn format_writable(
+        buf: &mut [u8],
+        fsid: [u8; 16],
+        chunk_uuid: [u8; 16],
+        dev_uuid: [u8; 16],
+        files: &[super::format::FormatFile<'_>],
+    ) -> Result<u64> {
+        super::format::format_writable(buf, fsid, chunk_uuid, dev_uuid, files)
+    }
+
     /// Where the root tree is now: its address, its level and the
     /// generation the volume's last commit stamped on it.
     fn moving(&self) -> MovingFields {

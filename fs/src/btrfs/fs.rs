@@ -1219,10 +1219,20 @@ pub fn apply_claim_to_extent_tree(
     items: &[LeafItem],
     claim: &Claim,
 ) -> Result<Vec<LeafItem>, Error> {
-    if items.iter().any(|i| i.key.objectid == claim.block) {
-        // The block is already named, which means the free space tree and the
-        // extent tree disagree.  Writing anyway would give one block two
-        // owners.
+    // A block is taken when the extent tree names it **as an extent**.  A
+    // `BLOCK_GROUP_ITEM` shares the objectid space with the extents -- its key
+    // is the group's start -- so a check on the objectid alone refuses a block
+    // that is free merely because it is the first block of a group, which is
+    // where first fit puts its first choice.  Measured: the first write of a
+    // fresh volume asks for a block at a group's own start and was refused
+    // with the free space tree saying it was free.
+    if items.iter().any(|i| {
+        i.key.objectid == claim.block
+            && (i.key.ty == KEY_EXTENT_ITEM || i.key.ty == KEY_METADATA_ITEM)
+    }) {
+        // The block is already named as an extent, which means the free space
+        // tree and the extent tree disagree.  Writing anyway would give one
+        // block two owners.
         return Err(Error::InvalidArgument);
     }
     let mut out: Vec<LeafItem> = items.to_vec();

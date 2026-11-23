@@ -956,7 +956,7 @@ impl Machine {
                 // what makes a Btrfs mount possible, and this line is the
                 // evidence that the mount and its read both happened.
                 (
-                    "protofire: /btrfs/greeting.txt reads back from the volume the boot built",
+                    "protofire: /btrfs/greeting.txt reads back what the boot wrote through the volume it built",
                     true,
                 ),
                 (
@@ -2447,7 +2447,7 @@ impl Machine {
                         true,
                     ),
                     (
-                        "protofire: /btrfs/greeting.txt reads back from the volume the boot built",
+                        "protofire: /btrfs/greeting.txt reads back what the boot wrote through the volume it built",
                         true,
                     ),
                     (
@@ -3010,7 +3010,7 @@ impl Machine {
                     true,
                 ),
                 (
-                    "protofire: /btrfs/greeting.txt reads back from the volume the boot built",
+                    "protofire: /btrfs/greeting.txt reads back what the boot wrote through the volume it built",
                     true,
                 ),
                 (

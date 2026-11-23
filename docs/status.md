@@ -3867,9 +3867,34 @@ rebuilt.  [RFC 0016](rfcs/0016-let-btrfs-build-the-volume-it-boots.md) adds the
 formatter: `BtrfsVolume::format` writes the measured `--mixed` shape -- one
 system chunk, one mixed chunk, every tree one leaf -- and the boot builds one,
 mounts it at `/btrfs`, and reads a file back through the table.  The boot
-prints `protofire: btrfs volume built, 32768 byte(s) used, mounted at /btrfs`
-and `protofire: /btrfs/greeting.txt reads back from the volume the boot built`,
-and both are required lines for all four machines.
+prints `protofire: btrfs volume built, 40960 byte(s) used, mounted at /btrfs`
+and `protofire: /btrfs/greeting.txt reads back what the boot wrote through the
+volume it built`, and both are required lines for all four machines.
+
+The volume it mounts is **writable**, which is RFC 0017's change.  The
+read-only shape RFC 0016 wrote answers `PermissionDenied` to a `write` for two
+measured reasons: it has no free space tree, so the allocator has nothing to
+read, and its file is an **inline** extent, which RFC 0012's write refuses even
+when the tree is there.  `BtrfsVolume::format_writable` fixes both: a regular
+extent with its `EXTENT_CSUM`, and a free space tree with `compat_ro_flags` 3.
+`a_volume_the_driver_builds_takes_two_writes` writes through `VNode::write`
+twice, and `btrfs check --readonly --check-data-csum` answers
+`found 40960 bytes used, no error found`.
+
+**That found a real defect in the write path.**  `apply_claim_to_extent_tree`
+refused a block when any item in the extent tree had its objectid, and a
+`BLOCK_GROUP_ITEM`'s key objectid is its group's **start** -- so first fit
+refused the first block of a group, which is where it chooses on a fresh
+volume.  It had never fired against a `mkfs.btrfs` volume, whose free space
+never begins at a block group's own start, and a volume the formatter builds
+does.  The check now looks only at `EXTENT_ITEM` and `METADATA_ITEM`.
+
+Three more measured shapes, each named by `btrfs check` when wrong: a regular
+extent's `ram_bytes` and `num_bytes` are the sector-aligned span (a 24-byte
+file in a 4 KiB extent says 4096, or `bad file extent`); the inode's `size` is
+the file's bytes and its `nbytes` that span (measured `size 5000 nbytes 8192`,
+or `nbytes wrong`); and an empty data relocation tree still carries its root
+directory inode.
 
 Five on-disk facts the formatter has to get right, and each was measured rather
 than assumed: a node's `backref_rev` lives in the header's `flags` high byte
@@ -3888,12 +3913,11 @@ perturbed a timing-sensitive boot line that has nothing to do with Btrfs --
 riscv64's gate fell from 10 of 10 to 8 of 10 -- and shrinking the buffer to the
 formatter's own floor took it back to 10 of 10.
 
-The volume carries **no free space tree**, which is what a read needs and what
-a write needs it for: measured, a volume without one opens and reads and
-`btrfs check` accepts it, and RFC 0014's allocator is the tree a commit reads.
-So a `write` on the boot's Btrfs volume answers the refusal any volume without
-a current free space tree answers here -- the mount proves the read path, and
-the commit path is the next document.
+The boot's volume is the **writable** shape, which RFC 0017 added: it carries
+the free space tree RFC 0014's allocator reads, a regular extent for its file
+and the `EXTENT_CSUM` that names the extent's data.  A boot therefore writes
+through the mount and reads its own write back, which is the first time a
+`write` on this driver has a caller on a machine rather than in a test.
 
 `xfs` writes into the extents a file already has, and nothing else.  Its own
 module header names what a **full** write path needs -- "allocation,

@@ -2219,3 +2219,62 @@ fn a_volume_the_driver_builds_is_a_volume_btrfs_check_accepts() {
     assert_eq!(node.read(0, &mut back).expect("read"), content.len());
     assert_eq!(&back[..], content, "the driver reads back what it built");
 }
+
+/// The volume the driver builds takes a write, twice, and `btrfs check`
+/// accepts what is left.
+///
+/// [RFC 0017](../../../docs/rfcs/
+/// 0017-let-the-volume-a-boot-builds-take-a-write.md)'s decision.
+/// `format_writable` differs from `format` in three measured ways: the file's
+/// extent is regular rather than inline, the checksum tree has an entry for its
+/// data, and the free space tree exists so a commit can choose a block.  The
+/// first write is what a volume with no free space tree could not do at all;
+/// the **second** is what a stale free space tree or a wrong extent-tree claim
+/// breaks, and it is the one that caught `apply_claim_to_extent_tree` refusing
+/// a block because a `BLOCK_GROUP_ITEM` shares its objectid.
+#[test]
+#[ignore = "needs btrfs-progs; scripts/check-btrfs-image.sh drives it"]
+fn a_volume_the_driver_builds_takes_two_writes() {
+    let out = std::env::var("PROTOFIRE_BTRFS_OUT_FORMAT_WRITE").expect("where to leave the volume");
+
+    let mut buf = vec![0u8; 32 * 1024 * 1024];
+    let content: Vec<u8> = (0..4096).map(|i| (i % 199) as u8).collect();
+    BtrfsVolume::format_writable(
+        &mut buf,
+        [0x44; 16],
+        [0x55; 16],
+        [0x66; 16],
+        &[crate::btrfs::FormatFile {
+            path: "/greeting.txt",
+            data: &content,
+        }],
+    )
+    .expect("the formatter writes a writable volume");
+
+    let device: Arc<dyn BlockDevice> = MemoryBlockDevice::new("writable", buf, false);
+    let volume = BtrfsVolume::open(vec![device.clone()]).expect("open");
+    assert!(
+        volume.free_space().expect("its free space").len() >= 2,
+        "a writable volume has a free space tree with a group per chunk"
+    );
+
+    let node = volume.lookup("/greeting.txt").expect("the file");
+    let first: Vec<u8> = (0..4096).map(|i| (i % 251) as u8).collect();
+    assert_eq!(node.write(0, &first).expect("the first write"), 4096);
+
+    let second: Vec<u8> = (0..4096).map(|i| (i % 241) as u8).collect();
+    assert_eq!(node.write(0, &second).expect("the second write"), 4096);
+
+    let mut back = vec![0u8; 4096];
+    assert_eq!(node.read(0, &mut back).expect("read back"), 4096);
+    assert_eq!(back, second, "the reader returns the second write's bytes");
+
+    let mut whole = vec![0u8; device.block_count() as usize * device.block_size() as usize];
+    for lba in 0..device.block_count() {
+        let at = lba as usize * device.block_size() as usize;
+        device
+            .read_blocks(lba, &mut whole[at..at + device.block_size() as usize])
+            .expect("read back");
+    }
+    std::fs::write(&out, &whole).expect("leave the volume for btrfs check");
+}

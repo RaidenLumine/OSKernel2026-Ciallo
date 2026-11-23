@@ -53,25 +53,50 @@ const TMPFS_BYTES: usize = 1024 * 1024;
 /// The label the boot's Btrfs volume carries.
 const BTRFS_LABEL: &str = "protofire-btrfs";
 
-/// What the boot writes into its Btrfs volume and reads back.
+/// The bytes the boot's Btrfs volume is **built** with, and what it expects
+/// after the write.
 ///
-/// A string no other file in the tree contains, for the same reason every
-/// other content constant here is: a check that compared a constant against
-/// itself would pass on a volume that was never written.
-const BTRFS_CONTENT: &[u8] = b"the quick brown pyrofox, from btrfs";
+/// A whole sector, because a checksum covers a whole sector and RFC 0015's
+/// write refuses a ragged one.  The pattern is a function of the index, so the
+/// expected bytes are the same constant the formatter was handed.
+const BTRFS_CONTENT: &[u8; 4096] = &BTRFS_PATTERN;
+
+/// The sector pattern the built volume and its write share.
+const BTRFS_PATTERN: [u8; 4096] = {
+    let mut bytes = [0u8; 4096];
+    let mut i = 0;
+    while i < 4096 {
+        bytes[i] = (i % 199) as u8;
+        i += 1;
+    }
+    bytes
+};
+
+/// The sector the boot writes over the file's, through the mount.
+///
+/// A different pattern from the formatter's, so a read that returns it came
+/// from the write and not from the image the volume was built with.
+const BTRFS_WRITE: [u8; 4096] = {
+    let mut bytes = [0u8; 4096];
+    let mut i = 0;
+    while i < 4096 {
+        bytes[i] = (i % 241) as u8;
+        i += 1;
+    }
+    bytes
+};
 
 /// The path the boot reads out of its Btrfs volume, through the mount table.
 const BTRFS_PATH: &str = "/btrfs/greeting.txt";
 
-/// A Btrfs volume's size: the formatter's own floor, and no more.
+/// A Btrfs volume's size: the formatter's own floor plus the file's extent.
 ///
-/// The formatter writes eight 4 KiB nodes and no data blocks, so the volume
-/// only has to hold its two chunks; `MIN_VOLUME_BYTES` is where that arithmetic
-/// lands, and a boot that allocated more would be spending startup memory on a
-/// proof.  A device this short has no superblock mirror at 64 MiB, which the
-/// format allows: measured, `btrfs check` accepts a volume this size and this
-/// driver reads it.
-const BTRFS_VOLUME_BYTES: usize = fs::btrfs::MIN_VOLUME_BYTES as usize + 0x20000;
+/// The writable shape writes nine 4 KiB nodes and one data sector, so the
+/// volume holds its two chunks and that sector; `MIN_VOLUME_BYTES` is where the
+/// chunk arithmetic lands, and the extra 64 KiB covers the ninth node and the
+/// data.  A boot that allocated more would be spending startup memory on a
+/// proof -- measured, 12 MiB of it perturbed a boot line unrelated to Btrfs.
+const BTRFS_VOLUME_BYTES: usize = fs::btrfs::MIN_VOLUME_BYTES as usize + 0x10000;
 
 /// The sector the driver's probe writes and reads back.
 ///
@@ -346,8 +371,9 @@ fn mount_btrfs(namespace: &mut fs::MountTable) {
         path: "/greeting.txt",
         data: BTRFS_CONTENT,
     }];
-    let used = match fs::btrfs::BtrfsVolume::format(&mut image, fsid, chunk_uuid, dev_uuid, &files)
-    {
+    let used = match fs::btrfs::BtrfsVolume::format_writable(
+        &mut image, fsid, chunk_uuid, dev_uuid, &files,
+    ) {
         Ok(used) => used,
         Err(error) => {
             arch::serial::write_str("protofire: btrfs format FAILED: ");
@@ -404,35 +430,79 @@ fn btrfs_uuids() -> ([u8; 16], [u8; 16], [u8; 16]) {
     (fold(1), fold(2), fold(3))
 }
 
-/// Read the Btrfs volume's file through the mount table.
+/// Write the Btrfs volume's file through the mount table, and read it back.
 ///
-/// The same doubt every other read in this file answers: the bytes were put
-/// there by the formatter this boot ran, so a read that returns them came off
-/// the volume through the mount table, and the mount is what proved the path.
+/// Two claims in one line, and both matter: the file's **first** bytes are the
+/// formatter's, which says the mount resolves and the read works, and the
+/// bytes **after** the write are the pattern the boot wrote, which says a
+/// `write` reached the VFS, the checksum tree, the free space tree and the
+/// superblock -- the path RFC 0015 serves and RFC 0017 made reachable from a
+/// boot.
+///
+/// The write goes through `VNode::write`, which is the call a program makes;
+/// a boot that could only call a named method would prove the driver and not
+/// the interface.
 fn read_the_btrfs(namespace: &fs::MountTable) {
     arch::serial::write_str("protofire: ");
     arch::serial::write_str(BTRFS_PATH);
     arch::serial::write_str(" ");
-    match namespace.lookup(BTRFS_PATH) {
-        Ok(node) => {
-            let mut buffer = [0u8; 64];
-            match node.read(0, &mut buffer) {
-                Ok(count) if count == BTRFS_CONTENT.len() && buffer[..count] == *BTRFS_CONTENT => {
-                    arch::serial::write_str("reads back from the volume the boot built\n")
-                }
-                Ok(count) => {
-                    arch::serial::write_str("read ");
-                    arch::serial::write_u32(count as u32);
-                    arch::serial::write_str(" bytes that are not the volume's\n")
-                }
-                Err(error) => {
-                    arch::serial::write_str("FAILED to read: ");
-                    arch::serial::write_str(error.as_str());
-                    arch::serial::write_str("\n")
-                }
-            }
+    let node = match namespace.lookup(BTRFS_PATH) {
+        Ok(node) => node,
+        Err(_) => {
+            arch::serial::write_str("FAILED to find\n");
+            return;
         }
-        Err(_) => arch::serial::write_str("FAILED to find\n"),
+    };
+
+    // The bytes the formatter put there, before anything writes.
+    let mut built = [0u8; 4096];
+    match node.read(0, &mut built) {
+        Ok(count) if count == BTRFS_CONTENT.len() && built == *BTRFS_CONTENT => {}
+        Ok(count) => {
+            arch::serial::write_str("read ");
+            arch::serial::write_u32(count as u32);
+            arch::serial::write_str(" bytes that are not the volume's\n");
+            return;
+        }
+        Err(error) => {
+            arch::serial::write_str("FAILED to read: ");
+            arch::serial::write_str(error.as_str());
+            arch::serial::write_str("\n");
+            return;
+        }
+    }
+
+    match node.write(0, &BTRFS_WRITE) {
+        Ok(count) if count == BTRFS_WRITE.len() => {}
+        Ok(count) => {
+            arch::serial::write_str("wrote ");
+            arch::serial::write_u32(count as u32);
+            arch::serial::write_str(" byte(s), not a sector\n");
+            return;
+        }
+        Err(error) => {
+            arch::serial::write_str("FAILED to write: ");
+            arch::serial::write_str(error.as_str());
+            arch::serial::write_str("\n");
+            return;
+        }
+    }
+
+    let mut written = [0u8; 4096];
+    match node.read(0, &mut written) {
+        Ok(count) if count == BTRFS_WRITE.len() && written == BTRFS_WRITE => {
+            arch::serial::write_str("reads back what the boot wrote through the volume it built\n")
+        }
+        Ok(count) => {
+            arch::serial::write_str("read ");
+            arch::serial::write_u32(count as u32);
+            arch::serial::write_str(" byte(s) that are not the write\n")
+        }
+        Err(error) => {
+            arch::serial::write_str("FAILED to read the write back: ");
+            arch::serial::write_str(error.as_str());
+            arch::serial::write_str("\n")
+        }
     }
 }
 

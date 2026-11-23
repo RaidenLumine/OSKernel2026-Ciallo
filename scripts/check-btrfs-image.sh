@@ -91,6 +91,7 @@ PROTOFIRE_BTRFS_LARGE="$large" \
 PROTOFIRE_BTRFS_OUT="$work/written.btrfs" \
 PROTOFIRE_BTRFS_OUT_WRITE="$work/written-write.btrfs" \
 PROTOFIRE_BTRFS_OUT_FORMAT="$work/formatted.btrfs" \
+PROTOFIRE_BTRFS_OUT_FORMAT_WRITE="$work/formatted-write.btrfs" \
     "$CARGO" test --offline -p fs --lib -- --ignored btrfs:: ||
     fail "a check against the volume mkfs.btrfs made failed"
 
@@ -111,6 +112,9 @@ if command -v btrfs >/dev/null 2>&1; then
     btrfs check --readonly "$work/formatted.btrfs" >"$work/check-format.log" 2>&1 ||
         { cat "$work/check-format.log" >&2; fail "btrfs check does not accept the volume the driver built"; }
     printf 'btrfs check accepted the volume the driver built\n'
+    btrfs check --readonly --check-data-csum "$work/formatted-write.btrfs" >"$work/check-format-write.log" 2>&1 ||
+        { cat "$work/check-format-write.log" >&2; fail "btrfs check does not accept the writable volume the driver built and wrote twice"; }
+    printf 'btrfs check accepted the volume the driver built and wrote twice, data checksums included\n'
 else
     fail "btrfs is not installed (btrfs-progs); the foreign judge cannot run"
 fi

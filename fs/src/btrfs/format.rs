@@ -67,14 +67,22 @@ use super::types::BLOCK_GROUP_DATA;
 use super::types::BLOCK_GROUP_METADATA;
 use super::types::BLOCK_GROUP_SYSTEM;
 use super::types::BTRFS_MAGIC;
+use super::types::EXTENT_CSUM_OBJECTID;
 use super::types::EXTENT_FLAG_TREE_BLOCK;
 use super::types::EXTENT_TREE_OBJECTID;
+use super::types::FEATURE_COMPAT_RO_FREE_SPACE_TREE;
+use super::types::FEATURE_COMPAT_RO_FREE_SPACE_TREE_VALID;
+use super::types::FREE_SPACE_TREE_OBJECTID;
 use super::types::FS_TREE_OBJECTID;
 use super::types::KEY_BLOCK_GROUP_ITEM;
 use super::types::KEY_CHUNK_ITEM;
 use super::types::KEY_DEV_ITEM;
 use super::types::KEY_DIR_ITEM;
+use super::types::KEY_EXTENT_CSUM;
 use super::types::KEY_EXTENT_DATA;
+use super::types::KEY_EXTENT_ITEM;
+use super::types::KEY_FREE_SPACE_EXTENT;
+use super::types::KEY_FREE_SPACE_INFO;
 use super::types::KEY_INODE_ITEM;
 use super::types::KEY_METADATA_ITEM;
 use super::types::KEY_ROOT_ITEM;
@@ -87,6 +95,9 @@ use super::types::SUPERBLOCK_OFFSET;
 use super::types::SUPERBLOCK_SIZE;
 use super::types::SUPERBLOCK_SYS_ARRAY_OFFSET;
 use super::types::SUPERBLOCK_SYS_ARRAY_SIZE_OFFSET;
+
+/// The volume's sector, which is also its node size on this shape.
+const SECTOR_SIZE: u64 = 4096;
 
 /// The chunk-tree owner every chunk and block group uses in its key.
 ///
@@ -101,6 +112,12 @@ const DEV_TREE_OBJECTID: u64 = 4;
 const UUID_TREE_OBJECTID: u64 = 9;
 /// The data relocation tree's objectid, which is `-9`.
 const DATA_RELOC_TREE_OBJECTID: u64 = u64::MAX - 8;
+
+/// The inode the formatter's one file is given, measured on `mkfs.btrfs`.
+const FILE_INO: u64 = 257;
+
+/// `BTRFS_EXTENT_FLAG_DATA`, the flag an extent item for file data carries.
+const EXTENT_FLAG_DATA: u64 = 1 << 0;
 
 /// A regular file's mode: `S_IFREG | 0644`.
 const FILE_MODE: u32 = 0o100644;
@@ -160,6 +177,38 @@ pub fn format_with(
     dev_uuid: [u8; 16],
     files: &[FormatFile<'_>],
 ) -> Result<u64, Error> {
+    format_shape(buf, fsid, chunk_uuid, dev_uuid, files, false)
+}
+
+/// Fill `buf` with a filesystem holding `files` whose bytes are a **regular
+/// extent**, with the checksum entry that names it and the free space tree
+/// RFC 0014's allocator reads.
+///
+/// This is the shape a boot mounts.  The read-only
+/// [`format_with`] is enough for a volume something reads; a volume something
+/// writes needs a file whose extent a write can land in (an inline extent is
+/// refused by the format's own rule), a checksum entry for its data, and the
+/// free space tree that says where a new block can go.  [RFC
+/// 0017](../../../docs/rfcs/0017-let-the-volume-a-boot-builds-take-a-write.md)
+/// is the decision.
+pub fn format_writable(
+    buf: &mut [u8],
+    fsid: [u8; 16],
+    chunk_uuid: [u8; 16],
+    dev_uuid: [u8; 16],
+    files: &[FormatFile<'_>],
+) -> Result<u64, Error> {
+    format_shape(buf, fsid, chunk_uuid, dev_uuid, files, true)
+}
+
+fn format_shape(
+    buf: &mut [u8],
+    fsid: [u8; 16],
+    chunk_uuid: [u8; 16],
+    dev_uuid: [u8; 16],
+    files: &[FormatFile<'_>],
+    writable: bool,
+) -> Result<u64, Error> {
     let total = buf.len() as u64;
     if total < MIN_VOLUME_BYTES {
         return Err(Error::NoSpace);
@@ -194,7 +243,10 @@ pub fn format_with(
     // `node_size`.  The chunk tree is the exception: it lives in the system
     // chunk, because the system chunk array is what makes it reachable.
     let node_size = 4096u32;
-    let layout = Layout::new(node_size as u64, total);
+    // The writable shape gives the file a data extent after the trees; the
+    // read-only one stores it inline and has none.
+    let data_len = if writable { file.data.len() as u64 } else { 0 };
+    let layout = Layout::new(node_size as u64, total, data_len, writable);
     let generation = 5u64;
     let fields = NodeFields {
         fsid,
@@ -217,7 +269,7 @@ pub fn format_with(
         root_dirid: 0,
         bytenr: layout.extent,
         generation,
-        items: extent_tree_items(&layout, generation),
+        items: extent_tree_items(&layout, generation, writable),
     };
     let dev_tree = TreePlan {
         objectid: DEV_TREE_OBJECTID,
@@ -233,7 +285,19 @@ pub fn format_with(
         root_dirid: 0,
         bytenr: layout.csum,
         generation,
-        items: Vec::new(),
+        items: csum_items(&layout, file.data),
+    };
+    let free_space_tree = TreePlan {
+        objectid: FREE_SPACE_TREE_OBJECTID,
+        owner: FREE_SPACE_TREE_OBJECTID,
+        root_dirid: 0,
+        bytenr: layout.free_space,
+        generation,
+        items: if writable {
+            free_space_items(&layout)
+        } else {
+            Vec::new()
+        },
     };
     let uuid_tree = TreePlan {
         objectid: UUID_TREE_OBJECTID,
@@ -266,19 +330,29 @@ pub fn format_with(
         root_dirid: 256,
         bytenr: layout.fs,
         generation,
-        items: fs_tree_items(name.as_bytes(), name_hash, file.data, generation),
+        items: fs_tree_items(
+            name.as_bytes(),
+            name_hash,
+            file.data,
+            generation,
+            if writable { Some(&layout) } else { None },
+        ),
     };
+    // The trees the root tree names.  The free space tree is one of them only
+    // when the shape has it: a `ROOT_ITEM` for a tree nothing wrote is a root
+    // `btrfs check` reports on.
+    let mut others: Vec<&TreePlan> =
+        vec![&extent_tree, &dev_tree, &csum_tree, &uuid_tree, &data_reloc];
+    if writable {
+        others.push(&free_space_tree);
+    }
     let root_tree = TreePlan {
         objectid: ROOT_TREE_OBJECTID,
         owner: ROOT_TREE_OBJECTID,
         root_dirid: 0,
         bytenr: layout.root,
         generation,
-        items: root_tree_items(
-            &fs_tree,
-            &[&extent_tree, &dev_tree, &csum_tree, &uuid_tree, &data_reloc],
-            generation,
-        ),
+        items: root_tree_items(&fs_tree, &others, generation),
     };
 
     // Write every leaf.  `write_node` stamps each one's address, generation
@@ -290,10 +364,26 @@ pub fn format_with(
         &csum_tree,
         &uuid_tree,
         &data_reloc,
+        &free_space_tree,
         &fs_tree,
         &root_tree,
     ] {
+        // A tree the shape does not have is one with no items and no
+        // address; writing it would be a leaf nothing names.
+        if plan.items.is_empty() && plan.objectid == FREE_SPACE_TREE_OBJECTID && !writable {
+            continue;
+        }
         write_leaf_into(buf, &fields, plan)?;
+    }
+
+    // The file's data, when the shape has an extent for it.
+    if layout.data_len > 0 {
+        let at = layout.data as usize;
+        let end = at + layout.data_len as usize;
+        if end > buf.len() {
+            return Err(Error::NoSpace);
+        }
+        buf[at..at + file.data.len()].copy_from_slice(file.data);
     }
 
     // The superblock, last.  Its `sys_chunk_array` has to name the system
@@ -309,6 +399,11 @@ pub fn format_with(
             chunk_tree_root: chunk_tree.bytenr,
             bytes_used: layout.volume_used,
             device_allocated: SYSTEM_CHUNK_LENGTH + layout.mixed_length,
+            compat_ro: if writable {
+                FEATURE_COMPAT_RO_FREE_SPACE_TREE | FEATURE_COMPAT_RO_FREE_SPACE_TREE_VALID
+            } else {
+                0
+            },
             dev_uuid,
         },
     )?;
@@ -350,8 +445,14 @@ struct Layout {
     csum: u64,
     uuid: u64,
     data_reloc: u64,
+    free_space: u64,
     fs: u64,
     root: u64,
+    /// Where the file's data extent goes, when the shape has one.
+    data: u64,
+    /// Its length in bytes, rounded up to a sector; zero for the read-only
+    /// shape.
+    data_len: u64,
     /// How many bytes of the mixed chunk the trees in it occupy.  The chunk
     /// tree is the system chunk's and is not part of this.
     used: u64,
@@ -364,7 +465,14 @@ struct Layout {
 }
 
 impl Layout {
-    fn new(node_size: u64, total: u64) -> Self {
+    /// Lay the trees out, and the data extent after them when `data_len` is
+    /// non-zero.
+    ///
+    /// `with_free_space` adds a leaf for the free space tree.  The read-only
+    /// shape has no such tree and no slot for one: measured, a volume this
+    /// shape builds uses eight 4 KiB nodes, and a ninth would be a block
+    /// nothing names.
+    fn new(node_size: u64, total: u64, data_len: u64, with_free_space: bool) -> Self {
         // The chunk tree is in the system chunk; everything else follows in
         // the mixed chunk, one node each.
         let mut next = MIXED_CHUNK_START;
@@ -378,18 +486,33 @@ impl Layout {
         let csum = take();
         let uuid = take();
         let data_reloc = take();
+        // No free space tree in the read-only shape, so no leaf is reserved
+        // for one and the next tree follows directly; the address recorded is
+        // the one the next tree will take, which nothing reads then.
+        let free_space = if with_free_space { take() } else { data_reloc };
         let fs = take();
         let root = take();
+        // A data extent is a sector-aligned run after the last tree.  With
+        // no data it is zero and nothing names it.
+        let data = next;
+        let data_len = data_len.div_ceil(SECTOR_SIZE) * SECTOR_SIZE;
+        // The data extent is a sector-aligned run after the last tree; with no
+        // data it is zero long and nothing names it.
+        next += data_len;
+        let used = next - MIXED_CHUNK_START;
         Self {
             extent,
             dev,
             csum,
             uuid,
             data_reloc,
+            free_space,
             fs,
             root,
-            used: next - MIXED_CHUNK_START,
-            volume_used: next - MIXED_CHUNK_START + node_size,
+            data,
+            data_len,
+            used,
+            volume_used: used + node_size,
             mixed_length: total - MIXED_CHUNK_START,
         }
     }
@@ -407,6 +530,9 @@ struct SuperblockPlan {
     bytes_used: u64,
     /// The bytes the device's chunks cover, which is the device item's.
     device_allocated: u64,
+    /// `compat_ro_flags`: 0 for the read-only shape, and the two free space
+    /// tree bits for the writable one.
+    compat_ro: u64,
     dev_uuid: [u8; 16],
 }
 
@@ -458,7 +584,8 @@ fn write_superblock_into(
         // chunk items say `stripe_len` 65536: two fields, two meanings.
         sb[0x9C..0xA0].copy_from_slice(&4096u32.to_le_bytes());
         sb[0xA4..0xAC].copy_from_slice(&plan.generation.to_le_bytes());
-        // compat 0, compat_ro 0 (no free space tree), incompat: MIXED_BACKREF |
+        sb[0xB4..0xBC].copy_from_slice(&plan.compat_ro.to_le_bytes());
+        // compat 0, and the incompat set: MIXED_BACKREF |
         // BIG_METADATA | EXTENDED_IREF | SKINNY_METADATA | NO_HOLES.
         sb[0xBC..0xC4].copy_from_slice(&0x345u64.to_le_bytes());
         sb[0xC4..0xC6].copy_from_slice(&0u16.to_le_bytes()); // csum_type crc32c
@@ -604,7 +731,17 @@ fn chunk_item(
 }
 
 /// The extent tree: a block group per chunk, and a tree block per tree.
-fn extent_tree_items(layout: &Layout, generation: u64) -> Vec<LeafItem> {
+fn extent_tree_items(layout: &Layout, generation: u64, with_free_space: bool) -> Vec<LeafItem> {
+    let mut items = extent_tree_items_inner(layout, generation, with_free_space);
+    items.sort_by(|a, b| a.key.cmp(&b.key));
+    items
+}
+
+fn extent_tree_items_inner(
+    layout: &Layout,
+    generation: u64,
+    with_free_space: bool,
+) -> Vec<LeafItem> {
     let mut items = Vec::new();
     // The system chunk's block group and the chunk tree's block in it.
     items.push(block_group(
@@ -626,7 +763,7 @@ fn extent_tree_items(layout: &Layout, generation: u64) -> Vec<LeafItem> {
         layout.used,
         BLOCK_GROUP_DATA | BLOCK_GROUP_METADATA,
     ));
-    for (at, owner) in [
+    let mut trees = vec![
         (layout.extent, EXTENT_TREE_OBJECTID),
         (layout.dev, DEV_TREE_OBJECTID),
         (layout.csum, 7),
@@ -634,11 +771,46 @@ fn extent_tree_items(layout: &Layout, generation: u64) -> Vec<LeafItem> {
         (layout.data_reloc, DATA_RELOC_TREE_OBJECTID),
         (layout.fs, FS_TREE_OBJECTID),
         (layout.root, ROOT_TREE_OBJECTID),
-    ] {
+    ];
+    if with_free_space {
+        trees.push((layout.free_space, FREE_SPACE_TREE_OBJECTID));
+    }
+    for (at, owner) in trees {
         items.push(tree_block(at, owner, generation));
     }
-    items.sort_by(|a, b| a.key.cmp(&b.key));
+    // The file's data extent, when this shape has one: an `EXTENT_ITEM` with
+    // `flags DATA` and one inline `EXTENT_DATA_REF` naming the FS tree, the
+    // inode and the offset.  Measured on a volume `mkfs.btrfs` made with an
+    // 8 KiB file.
+    if layout.data_len > 0 {
+        items.push(data_extent(layout.data, layout.data_len, generation));
+    }
     items
+}
+
+/// A `btrfs_extent_item` for a data extent, plus its one inline data ref.
+///
+/// Measured as 53 bytes: the 24-byte extent item (`refs`, `generation`,
+/// `flags`) and one packed inline ref, a u8 type and a 28-byte
+/// `btrfs_extent_data_ref` (`root`, `objectid`, `offset`, `count`).
+fn data_extent(bytenr: u64, length: u64, generation: u64) -> LeafItem {
+    let mut data = vec![0u8; 24 + 1 + 28];
+    data[0..8].copy_from_slice(&1u64.to_le_bytes()); // refs
+    data[8..16].copy_from_slice(&generation.to_le_bytes());
+    data[16..24].copy_from_slice(&EXTENT_FLAG_DATA.to_le_bytes());
+    data[24] = 178; // KEY_EXTENT_DATA_REF
+    data[25..33].copy_from_slice(&FS_TREE_OBJECTID.to_le_bytes()); // root
+    data[33..41].copy_from_slice(&FILE_INO.to_le_bytes()); // objectid
+    data[41..49].copy_from_slice(&0u64.to_le_bytes()); // offset
+    data[49..53].copy_from_slice(&1u32.to_le_bytes()); // count
+    LeafItem {
+        key: Key {
+            objectid: bytenr,
+            ty: KEY_EXTENT_ITEM,
+            offset: length,
+        },
+        data,
+    }
 }
 
 fn block_group(start: u64, length: u64, used: u64, flags: u64) -> LeafItem {
@@ -715,8 +887,94 @@ fn dev_tree_items(total: u64, chunk_uuid: [u8; 16]) -> Vec<LeafItem> {
     items
 }
 
+/// The free space tree: one `FREE_SPACE_INFO` per chunk and one
+/// `FREE_SPACE_EXTENT` per free range inside it.
+///
+/// Measured layout: `FREE_SPACE_INFO`'s key is the group's start and length,
+/// and its 8-byte payload is `{extent_count: u32, flags: u32}`;
+/// `FREE_SPACE_EXTENT`'s key is the range's start and length, and its payload
+/// is empty.  The extents listed here are what each chunk has left after the
+/// trees and the data extent, which is what RFC 0014's allocator reads before
+/// it claims anything.
+fn free_space_items(layout: &Layout) -> Vec<LeafItem> {
+    let system_used = SECTOR_SIZE; // the chunk tree's one node
+    let system_free = SYSTEM_CHUNK_LENGTH - system_used;
+    let mixed_free = layout.mixed_length.saturating_sub(layout.used);
+
+    let mut items = vec![
+        free_space_info(SYSTEM_CHUNK_START, SYSTEM_CHUNK_LENGTH, 1),
+        free_space_extent(SYSTEM_CHUNK_START + system_used, system_free),
+        free_space_info(MIXED_CHUNK_START, layout.mixed_length, 1),
+        free_space_extent(MIXED_CHUNK_START + layout.used, mixed_free),
+    ];
+    items.sort_by(|a, b| a.key.cmp(&b.key));
+    items
+}
+
+fn free_space_info(group: u64, length: u64, count: u32) -> LeafItem {
+    let mut data = vec![0u8; 8];
+    data[0..4].copy_from_slice(&count.to_le_bytes());
+    data[4..8].copy_from_slice(&0u32.to_le_bytes()); // no bitmaps
+    LeafItem {
+        key: Key {
+            objectid: group,
+            ty: KEY_FREE_SPACE_INFO,
+            offset: length,
+        },
+        data,
+    }
+}
+
+fn free_space_extent(start: u64, length: u64) -> LeafItem {
+    LeafItem {
+        key: Key {
+            objectid: start,
+            ty: KEY_FREE_SPACE_EXTENT,
+            offset: length,
+        },
+        data: Vec::new(),
+    }
+}
+
+/// The checksum tree: one `EXTENT_CSUM` covering the data extent's sectors.
+///
+/// Measured: objectid is `EXTENT_CSUM_OBJECTID` (`-10`), the key offset is
+/// the data extent's logical address, and the payload is one little-endian
+/// CRC32C per 4 KiB sector.  RFC 0013's update rewrites exactly these entries
+/// when a write lands, so a volume without them is one a scrub reports on.
+fn csum_items(layout: &Layout, data: &[u8]) -> Vec<LeafItem> {
+    if layout.data_len == 0 {
+        return Vec::new();
+    }
+    let mut payload = Vec::with_capacity(layout.data_len as usize / 4);
+    let sectors = layout.data_len as usize / SECTOR_SIZE as usize;
+    for index in 0..sectors {
+        let at = index * SECTOR_SIZE as usize;
+        let mut sector = vec![0u8; SECTOR_SIZE as usize];
+        let end = (at + SECTOR_SIZE as usize).min(data.len());
+        if at < end {
+            sector[..end - at].copy_from_slice(&data[at..end]);
+        }
+        payload.extend_from_slice(&crypto::crc32c(&sector).to_le_bytes());
+    }
+    vec![LeafItem {
+        key: Key {
+            objectid: EXTENT_CSUM_OBJECTID,
+            ty: KEY_EXTENT_CSUM,
+            offset: layout.data,
+        },
+        data: payload,
+    }]
+}
+
 /// The FS tree: the root directory and the one file, stored inline.
-fn fs_tree_items(name: &[u8], name_hash: u64, data: &[u8], generation: u64) -> Vec<LeafItem> {
+fn fs_tree_items(
+    name: &[u8],
+    name_hash: u64,
+    data: &[u8],
+    generation: u64,
+    extent: Option<&Layout>,
+) -> Vec<LeafItem> {
     let mut items = Vec::new();
     // The root directory: inode 256.  Measured across three name lengths: a
     // directory holding one file has `links` 1 and a `size` of
@@ -731,9 +989,25 @@ fn fs_tree_items(name: &[u8], name_hash: u64, data: &[u8], generation: u64) -> V
     // The file: inode 257, inline extent.  Its inode ref carries the same
     // index as its directory entry, which is what `index mismatch` is about.
     let size = data.len() as u64;
-    items.push(inode_item(257, FILE_MODE, size, size, 1, generation));
-    items.push(inode_ref(257, 256, name, 2));
-    items.push(inline_extent(257, data, generation));
+    // A regular extent's inode says `size` = the file's own bytes and
+    // `nbytes` = the extent's sector-aligned span; measured on a 5000-byte
+    // file as `size 5000 nbytes 8192`.  An inline extent has no separate
+    // span, so both are the file's bytes.
+    let nbytes = extent.map_or(size, |layout| layout.data_len);
+    items.push(inode_item(FILE_INO, FILE_MODE, size, nbytes, 1, generation));
+    items.push(inode_ref(FILE_INO, 256, name, 2));
+    match extent {
+        // A regular extent: the file's bytes live at an address of their own,
+        // which is what a write can land in.  An inline extent keeps them in
+        // this leaf, and RFC 0012's write refuses it for exactly that reason.
+        Some(layout) => items.push(regular_extent(
+            FILE_INO,
+            layout,
+            data.len() as u64,
+            generation,
+        )),
+        None => items.push(inline_extent(FILE_INO, data, generation)),
+    }
     items.sort_by(|a, b| a.key.cmp(&b.key));
     items
 }
@@ -827,6 +1101,37 @@ fn dir_item_data(child: u64, name: &[u8], file_type: u8, generation: u64) -> Vec
     data[29] = file_type;
     data[30..30 + name.len()].copy_from_slice(name);
     data
+}
+
+/// A `btrfs_file_extent_item` for a regular extent, 53 bytes.
+///
+/// Measured: `generation`, `ram_bytes`, `compression`, `encryption`,
+/// `other_encoding`, `type 1`, then `disk_bytenr`, `disk_num_bytes`, `offset`
+/// and `num_bytes`.  The bytes themselves are the data extent the layout
+/// reserved, written after the trees.
+fn regular_extent(ino: u64, layout: &Layout, _size: u64, generation: u64) -> LeafItem {
+    let mut data = vec![0u8; 53];
+    data[0..8].copy_from_slice(&generation.to_le_bytes());
+    // `ram_bytes` and `num_bytes` describe the **extent**, measured as the
+    // sector-aligned run: a 24-byte file in a 4 KiB extent says 4096 in both,
+    // and `btrfs check` calls a smaller number `bad file extent`.
+    let spanned = layout.data_len;
+    data[8..16].copy_from_slice(&spanned.to_le_bytes()); // ram_bytes
+    data[16] = 0; // compression none
+    data[17] = 0; // encryption none
+    data[20] = 1; // regular
+    data[21..29].copy_from_slice(&layout.data.to_le_bytes()); // disk_bytenr
+    data[29..37].copy_from_slice(&layout.data_len.to_le_bytes()); // disk_num_bytes
+    data[37..45].copy_from_slice(&0u64.to_le_bytes()); // offset
+    data[45..53].copy_from_slice(&spanned.to_le_bytes()); // num_bytes
+    LeafItem {
+        key: Key {
+            objectid: ino,
+            ty: KEY_EXTENT_DATA,
+            offset: 0,
+        },
+        data,
+    }
 }
 
 fn inline_extent(ino: u64, data_bytes: &[u8], generation: u64) -> LeafItem {

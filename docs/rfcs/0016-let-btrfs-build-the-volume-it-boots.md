@@ -259,11 +259,12 @@ gate went back to 10 of 10.  The tests still use 32 MiB, because a test can
 afford a bigger device and the image check judges the same volume a
 32 MiB `mkfs.btrfs` would have produced.
 
-What this does not do, and the volume says so by carrying no free space tree:
-a write.  Measured -- a volume without one opens and reads and `btrfs check`
-accepts it -- and RFC 0014's allocator is what a commit needs and a read does
-not.  A `write` on this volume answers the same refusal any volume without a
-current free space tree answers in this driver.
+What this did not do when it landed, and the volume said so by carrying no
+free space tree: a write.  Measured -- a volume without one opens and reads and
+`btrfs check` accepts it -- and RFC 0014's allocator is what a commit needs and
+a read does not.  [RFC 0017](0017-let-the-volume-a-boot-builds-take-a-write.md)
+added the shape that does: a regular extent, its checksum and the tree, and the
+boot now mounts that one.
 
 ## Unresolved questions
 
