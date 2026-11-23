@@ -116,9 +116,9 @@ addition at the end.
 
 ### The boot's proof
 
-The boot's Btrfs mount becomes writable end to end: a program opens
-`/btrfs/greeting.txt`, writes a sector through the VFS, and the boot reads the
-bytes back -- and `btrfs check --check-data-csum` accepts the volume the boot
+The boot's Btrfs mount becomes writable end to end: a program opens the
+`greeting` file under `/btrfs`, writes a sector through the VFS, and the boot
+reads the bytes back -- and `btrfs check --check-data-csum` accepts the volume the boot
 would leave.  That last half cannot run inside the boot, so it is the image
 check's: the same formatter call, the same write, handed to `btrfs-progs`.
 
@@ -229,8 +229,8 @@ more.
 ## Unresolved questions
 
 - **How the boot's program reaches a write.**  The boot's programs are this
-  tree's, so a program that opens `/btrfs/greeting.txt`, writes a sector and
-  exits with a status is the shape; whether it is a new program or a step in
+  tree's, so a program that opens the `greeting` file under `/btrfs`, writes
+  a sector and exits with a status is the shape; whether it is a new program or a step in
   the existing `init` is an implementation choice this document leaves open.
 - **Whether the writable shape becomes the default.**  The read-only shape is
   what the minimal-volume test judges, and a writable volume is strictly more
