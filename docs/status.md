@@ -3949,6 +3949,25 @@ and the `EXTENT_CSUM` that names the extent's data.  A boot therefore writes
 through the mount and reads its own write back, which is the first time a
 `write` on this driver has a caller on a machine rather than in a test.
 
+**A tree with an interior node is read, and reading one found a real defect.**
+Every volume this driver opens has one leaf per tree, so the descent through an
+interior node had never run.  Two tests now build a two-level extent tree --
+an interior node whose two `key_ptr`s name two leaves -- and they found that
+`NodeReader::search` required an **exact** key match at every level.  An
+interior node's `key_ptr` holds its child's *smallest* key, so that descent
+answers "no such item" for every key that is not the first in its subtree;
+`discover_subvolumes` already took the last key at or below the target, which
+is why the format had two descents and only one of them was right.  `search`
+now does the same, and `walk_leaves`, which recursed correctly all along, is
+covered by a test for the first time.
+
+Measured: `a_two_level_tree_is_walked_to_every_leaf` reads all three groups
+across both leaves, and `a_search_takes_the_last_key_at_or_below_the_target`
+reaches an item past the interior node's own key.  Both were checked against
+mutations: descending into only the first child leaves one group where three
+belong, and restoring the exact match fails the search test.  Neither change
+touches the write path, which still refuses a tree deeper than one leaf.
+
 `xfs` writes into the extents a file already has, and nothing else.  Its own
 module header names what a **full** write path needs -- "allocation,
 transaction, journal commit, the format's hardest third" -- and an in-place

@@ -91,6 +91,15 @@ impl<'a> NodeReader<'a> {
     }
 
     /// Walk down to the leaf that holds `target`, and answer its data.
+    ///
+    /// The two levels need **different** searches, and treating them alike was
+    /// a real defect: an interior node's `key_ptr` holds its child's
+    /// **smallest** key, so the child to take is the last one whose key is at
+    /// or below the target, while a leaf holds the exact key or nothing.  An
+    /// exact-match descent stops at the interior node for every key that is not
+    /// its subtree's first, and answers "no such item" for an item that is
+    /// there.  Nothing could show it before: every volume this driver opens has
+    /// one leaf per tree, so the descent never met an interior node.
     pub fn search(
         &self,
         root: u64,
@@ -100,14 +109,26 @@ impl<'a> NodeReader<'a> {
         let mut bytenr = root;
         loop {
             let (header, items, buf) = self.read(bytenr, node_size)?;
-            let idx = match items.binary_search_by(|held| held.item.key.cmp(target)) {
-                Ok(i) => i,
-                Err(_) => return Ok(None),
-            };
-            let held = &items[idx];
             if header.level == 0 {
+                // A leaf: the key is there or it is not.
+                let Ok(index) = items.binary_search_by(|held| held.item.key.cmp(target)) else {
+                    return Ok(None);
+                };
+                let held = &items[index];
                 return Ok(Some(buf[held.data_start..held.data_end].to_vec()));
             }
+            // An interior node: the last child whose first key is at or below
+            // the target.  `Err(i)` is where the target would be inserted, so
+            // the child before it is the one that could hold the key; `i == 0`
+            // means every child's first key is above the target, which no tree
+            // this driver builds produces and which is answered as "not here"
+            // rather than by panicking.
+            let index = match items.binary_search_by(|held| held.item.key.cmp(target)) {
+                Ok(index) => index,
+                Err(0) => return Ok(None),
+                Err(index) => index - 1,
+            };
+            let held = &items[index];
             bytenr = read_ptr(&buf, held)?;
         }
     }

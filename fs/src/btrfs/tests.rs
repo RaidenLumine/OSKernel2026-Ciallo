@@ -22,6 +22,8 @@ use crypto::crc32c;
 /// The node header's length, for the header comparison below.
 const NODE_HEADER_SIZE_FOR_TEST: usize = 101;
 
+use super::types::EXTENT_TREE_OBJECTID;
+use super::types::KEY_BLOCK_GROUP_ITEM;
 use super::types::KEY_DIR_ITEM;
 use super::types::KEY_EXTENT_DATA;
 use super::types::KEY_INODE_ITEM;
@@ -2277,4 +2279,261 @@ fn a_volume_the_driver_builds_takes_two_writes() {
             .expect("read back");
     }
     std::fs::write(&out, &whole).expect("leave the volume for btrfs check");
+}
+
+// Two-level trees
+//
+// Every volume this tree opens is a single leaf per tree, so nothing here has
+// read a tree with an interior node.  `walk_leaves` recurses and
+// `discover_subvolumes` descends, but no test proved either, and a defect in a
+// descent is exactly what a single-leaf volume cannot show.
+
+const DEEP_ROOT_TREE_ADDR: u64 = 0x11000;
+const DEEP_CHUNK_TREE_ADDR: u64 = 0x12000;
+const DEEP_INTERNAL_ADDR: u64 = 0x13000;
+const DEEP_LEAF_A_ADDR: u64 = 0x14000;
+const DEEP_LEAF_B_ADDR: u64 = 0x15000;
+
+/// Write one item into a fixture node: header at `index`, payload packed from
+/// the end of the node downward.
+///
+/// `cursor` is the running data start, and it moves down by each payload's
+/// length the way [`super::fs::build_leaf`] moves it: item 0 gets the bytes
+/// nearest the end.  A formula that derived the offset from the index instead
+/// overlapped two payloads and made the second item's `ROOT_ITEM` read as
+/// zeros.
+fn write_deep_item(
+    node: &mut [u8],
+    index: usize,
+    cursor: &mut usize,
+    objectid: u64,
+    key_type: u8,
+    key_offset: u64,
+    data: &[u8],
+) {
+    *cursor -= data.len();
+    node[*cursor..*cursor + data.len()].copy_from_slice(data);
+    write_item_header(
+        node,
+        101 + index * 25,
+        objectid,
+        key_type,
+        key_offset,
+        *cursor as u32,
+        data.len() as u32,
+    );
+}
+
+fn block_group_payload(used: u64, flags: u64) -> Vec<u8> {
+    let mut out = vec![0u8; 24];
+    put_u64(&mut out, 0, used);
+    put_u64(&mut out, 8, 1);
+    put_u64(&mut out, 16, flags);
+    out
+}
+
+/// A volume whose extent tree is an interior node over two leaves.
+///
+/// The two leaves hold different block groups, so a walk that stops at the
+/// interior node finds neither and a walk that takes one child finds one.  The
+/// interior node's keys are its children's **first keys**, which is what
+/// btrfs stores; a descent has to take the last key at or below the target
+/// rather than require an exact match.
+fn build_two_level_volume() -> Vec<u8> {
+    let dev_size = 0x16000usize;
+    let mut dev = vec![0u8; dev_size];
+
+    {
+        let off = SUPERBLOCK_OFFSET as usize;
+        let sb = &mut dev[off..off + 4096];
+        sb[0x40..0x48].copy_from_slice(b"_BHRfS_M");
+        put_u64(sb, 0x30, SUPERBLOCK_OFFSET);
+        put_u64(sb, 0x48, 1);
+        put_u64(sb, 0x50, DEEP_ROOT_TREE_ADDR);
+        put_u64(sb, 0x58, DEEP_CHUNK_TREE_ADDR);
+        put_u64(sb, 0x70, dev_size as u64);
+        put_u64(sb, 0x80, ROOT_DIR_INO);
+        put_u64(sb, 0x88, 1);
+        put_u32(sb, 0x90, 4096);
+        put_u32(sb, 0x94, NODE_SIZE);
+        put_u32(sb, 0x9C, 4096);
+        put_u64(sb, 0xA4, 1);
+    }
+
+    // Root tree: one ROOT_ITEM for the extent tree, whose level says it has an
+    // interior node.
+    {
+        let off = DEEP_ROOT_TREE_ADDR as usize;
+        let leaf = &mut dev[off..off + NODE_SIZE as usize];
+        let mut cursor = NODE_SIZE as usize;
+        write_node_header(leaf, DEEP_ROOT_TREE_ADDR, 1, 1, 0);
+        let mut data = vec![0u8; 439];
+        write_root_item_data(&mut data, ROOT_DIR_INO, DEEP_INTERNAL_ADDR, 0);
+        data[238] = 1; // the tree is one level of interior nodes above leaves
+        write_deep_item(
+            leaf,
+            0,
+            &mut cursor,
+            EXTENT_TREE_OBJECTID,
+            KEY_ROOT_ITEM,
+            0,
+            &data,
+        );
+        // `open` refuses a volume with no FS tree, so the root tree also names
+        // one.  It is leaf A, which this test does not otherwise read; what it
+        // is here for is the open, not the walk.
+        let mut fs_item = vec![0u8; 439];
+        write_root_item_data(&mut fs_item, ROOT_DIR_INO, DEEP_LEAF_A_ADDR, 0);
+        write_deep_item(
+            leaf,
+            1,
+            &mut cursor,
+            FS_TREE_OBJECTID,
+            KEY_ROOT_ITEM,
+            0,
+            &fs_item,
+        );
+        put_u32(leaf, 96, 2); // two items now
+    }
+
+    // The interior node: two key_ptrs, each 8 bytes of child address.
+    {
+        let off = DEEP_INTERNAL_ADDR as usize;
+        let node = &mut dev[off..off + NODE_SIZE as usize];
+        let mut cursor = NODE_SIZE as usize;
+        write_node_header(node, DEEP_INTERNAL_ADDR, 1, 2, EXTENT_TREE_OBJECTID);
+        node[100] = 1; // level 1
+        let first = 0x10000u64;
+        let second = 0x20000u64;
+        write_deep_item(
+            node,
+            0,
+            &mut cursor,
+            first,
+            KEY_BLOCK_GROUP_ITEM,
+            0x8000,
+            &DEEP_LEAF_A_ADDR.to_le_bytes(),
+        );
+        write_deep_item(
+            node,
+            1,
+            &mut cursor,
+            second,
+            KEY_BLOCK_GROUP_ITEM,
+            0x8000,
+            &DEEP_LEAF_B_ADDR.to_le_bytes(),
+        );
+    }
+
+    // Leaf A and leaf B: one block group each, told apart by their `used`.
+    for (addr, used) in [(DEEP_LEAF_A_ADDR, 111u64), (DEEP_LEAF_B_ADDR, 222u64)] {
+        let start = if addr == DEEP_LEAF_A_ADDR {
+            0x10000
+        } else {
+            0x20000
+        };
+        let off = addr as usize;
+        let leaf = &mut dev[off..off + NODE_SIZE as usize];
+        let mut cursor = NODE_SIZE as usize;
+        write_node_header(leaf, addr, 1, 1, EXTENT_TREE_OBJECTID);
+        write_deep_item(
+            leaf,
+            0,
+            &mut cursor,
+            start,
+            KEY_BLOCK_GROUP_ITEM,
+            0x8000,
+            &block_group_payload(used, 4),
+        );
+        // Leaf B carries a **second** key, one past the interior node's own.
+        // It is what a descent has to reach by taking the last key below the
+        // target rather than by matching exactly: a target of
+        // `(0x20000, BLOCK_GROUP_ITEM, 0x9000)` matches no interior key, and a
+        // volume like this is what a tree with more than one item per child
+        // looks like.
+        if addr == DEEP_LEAF_B_ADDR {
+            write_deep_item(
+                leaf,
+                1,
+                &mut cursor,
+                start,
+                KEY_BLOCK_GROUP_ITEM,
+                0x9000,
+                &block_group_payload(333, 4),
+            );
+            put_u32(leaf, 96, 2);
+        }
+    }
+
+    for addr in [
+        DEEP_ROOT_TREE_ADDR,
+        DEEP_INTERNAL_ADDR,
+        DEEP_LEAF_A_ADDR,
+        DEEP_LEAF_B_ADDR,
+    ] {
+        fixup_node_csum(&mut dev, addr as usize, NODE_SIZE as usize);
+    }
+    dev
+}
+
+/// A tree with an interior node is walked to **both** of its leaves.
+///
+/// The two block groups have different `used` counts and different starts, so
+/// a walk that stopped at the interior node finds neither, one that took a
+/// single child finds one, and only a real walk finds both.
+#[test]
+fn a_two_level_tree_is_walked_to_every_leaf() {
+    let image = build_two_level_volume();
+    let device: Arc<dyn BlockDevice> = MemoryBlockDevice::new("deep", image, false);
+    let volume = BtrfsVolume::open(vec![device]).expect("open the two-level volume");
+
+    let groups = volume.block_groups().expect("the walk answers");
+    // Two groups, one per leaf, plus leaf B's second key.
+    assert_eq!(groups.len(), 3, "every item in both leaves was read");
+    let used: Vec<u64> = groups.iter().map(|g| g.used).collect();
+    assert!(
+        used.contains(&111) && used.contains(&222) && used.contains(&333),
+        "both leaves were read: {used:?}"
+    );
+}
+
+/// A descent into an interior node takes the **last key at or below** the
+/// target, not an exact match.
+///
+/// A `key_ptr`'s key is its child's *smallest* key, so a target that lives
+/// deeper in a subtree is reached by taking that subtree.  `search` required
+/// equality at every level and answered "no such item" for any key that was not
+/// the first in its subtree; `discover_subvolumes` already did the right
+/// thing, which is why the format had two descents and one of them was wrong.
+///
+/// This calls `search` directly because the volume-level callers
+/// (`lookup_inode` and `find_tree_root_item`) also need a directory chain or a
+/// root item, and the defect is in the descent itself.
+#[test]
+fn a_search_takes_the_last_key_at_or_below_the_target() {
+    let image = build_two_level_volume();
+    let device: Arc<dyn BlockDevice> = MemoryBlockDevice::new("deep-search", image, false);
+    let devs: Vec<Arc<dyn BlockDevice>> = vec![device];
+    let sb = crate::btrfs::fs::read_superblock(&devs[0]).expect("superblock");
+    let ids = vec![sb.devid];
+    let map = crate::btrfs::fs::ChunkMap::bootstrap(&devs, &sb, &ids).expect("chunk map");
+    let reader = crate::btrfs::fs::NodeReader::new(&devs, &map);
+
+    // The interior node's second key is (0x20000, BLOCK_GROUP_ITEM, 0x8000),
+    // which is its child's **smallest** key.  A target one key past it is still
+    // in that child -- leaf B holds `(0x20000, BLOCK_GROUP_ITEM, 0x9000)` --
+    // but matches no interior key exactly, which is the case btrfs produces for
+    // every key after the first in a child.
+    let key = super::types::Key {
+        objectid: 0x20000,
+        ty: KEY_BLOCK_GROUP_ITEM,
+        offset: 0x9000,
+    };
+    let found = reader
+        .search(DEEP_INTERNAL_ADDR, NODE_SIZE, &key)
+        .expect("the search answers");
+    assert!(
+        found.is_some(),
+        "the second leaf's item is reachable through the interior node"
+    );
 }
