@@ -22,11 +22,12 @@ groups.  So the change has two parts: the volume becomes shareable, and
 
 ## Motivation
 
-`docs/status.md` records, in the filesystem section, that `write` "still
-answers `PermissionDenied` on a Btrfs volume, which is the other half of the
-same decision: the served call and the refusal are one choice".  That was true
-when the choice was made.  RFC 0012 named the condition under which it would
-stop being true:
+`docs/status.md` used to record, in the filesystem section, that `write`
+"still answers `PermissionDenied` on a Btrfs volume, which is the other half of
+the same decision: the served call and the refusal are one choice".  That was
+true when the choice was made, and this document's own change is what retired
+the sentence.  RFC 0012 named the condition under which it would stop being
+true:
 
 > A later RFC that builds it makes `write` servable and retires
 > `write_unverified`.

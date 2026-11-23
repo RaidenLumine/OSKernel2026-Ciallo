@@ -1,6 +1,6 @@
 # RFC 0014: Let Btrfs allocate a metadata block, and give one back
 
-- **Status:** Proposed
+- **Status:** Implemented
 - **Author(s):** Raiden Lumine <2557597107@qq.com>
 - **Date:** 2026-11-22
 - **Supersedes:** none
@@ -255,9 +255,12 @@ matters and why it is stated here rather than left to the caller.
 
 ## Compatibility and migration
 
-No syscall or wire record changes, and the census does not move.  `write`
-still answers `PermissionDenied` on a Btrfs volume: the allocator is a
-prerequisite for RFC 0013's update, and that is what makes `write` servable.
+No syscall or wire record changes, and the census does not move.  When this
+document was written `write` still answered `PermissionDenied` on a Btrfs
+volume, because the allocator is a prerequisite for RFC 0013's update and that
+is what makes `write` servable.  Both halves landed and
+[RFC 0015](0015-let-a-btrfs-write-answer-through-write.md) served the write,
+so the prerequisite this paragraph recorded is now the path a write takes.
 
 The driver refuses a volume without `FREE_SPACE_TREE_VALID` rather than
 falling back, so a volume it could read and now refuses is a volume whose
@@ -342,6 +345,32 @@ should.
 **What is not proven, named**: fragmenting a volume until first fit matters.
 No volume here has enough free extents for the policy to be visible, and the
 document says so rather than claiming a measurement it does not have.
+
+## Where this stands
+
+Implemented.  Both halves this document names are in the tree, each judged by
+the test the section above asked for:
+
+- **Reading**: `BtrfsVolume::free_space` reads the free space tree, and
+  `scripts/check-btrfs-image.sh` asserts the per-group arithmetic
+  `length - sum(free lengths) == used` against a volume `mkfs.btrfs` made.
+- **Choosing**: `choose_metadata_block` answers an aligned block inside a
+  free range that no extent item names, checked against a real volume, and
+  the five constructed-range tests state the rules a real volume cannot show.
+- **Writing**: `claim_metadata_block` and `apply_claim_to_extent_tree` move
+  the block, and `a_committed_claim_is_a_volume_btrfs_check_accepts` hands
+  the result to `btrfs check`, which accepts it.  The claim is what
+  [RFC 0013](0013-let-btrfs-update-the-checksum-tree.md)'s transaction uses
+  for every new block, so this path runs on every served Btrfs write.
+
+The `apply_claim_to_extent_tree` defect this path found is
+[RFC 0017](0017-let-the-volume-a-boot-builds-take-a-write.md)'s record: it
+refused a block when any item carried its objectid, and a
+`BLOCK_GROUP_ITEM`'s objectid is its group's start, so first fit refused the
+first block of a group exactly where a volume the formatter builds begins.
+
+**What stays owed** is the list below and nothing else: bitmaps, chunk
+allocation, and a fragmented volume to argue about the policy with.
 
 ## Unresolved questions
 

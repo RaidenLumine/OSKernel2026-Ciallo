@@ -100,9 +100,18 @@ Two shapes could carry "the caller says so":
 - A flag on `write` itself.  It loses because `write` is the common path and
   every program that calls it would silently opt in.
 
-So: **`write` keeps answering `PermissionDenied`** on Btrfs, and a separate
-method serves the write with its caveat in its name.  A caller that wants it
-writes `write_unverified`, and a reader of that call sees why.
+So: **`write` stood aside** and a separate method served the write with its
+caveat in its name.  A caller that wanted it wrote `write_unverified`, and a
+reader of that call saw why.  Measured against the alternative: a flag on
+`write` is the common path, and every program that calls it would silently opt
+in.
+
+`write` serves that path itself now, because [RFC
+0015](0015-let-a-btrfs-write-answer-through-write.md) removed the
+`PermissionDenied` this document's separation protected: the caveat the name
+carried is gone once the checksums are kept, so the narrow name is no longer
+the honest one.  What this document refused still is refused, by the list
+below.
 
 ### What is written
 

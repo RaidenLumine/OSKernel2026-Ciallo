@@ -3813,9 +3813,10 @@ the CRC32C of the bytes written.  The rule that makes it a checksum and not an
 approximation: a checksum is over a **whole sector**, so the caller supplies
 whole sectors and a ragged length is refused.
 
-What this is not yet is a served write: the bits are there and nothing on the
-syscall path reaches them, so `write` still answers `PermissionDenied` on a
-Btrfs volume.
+This is the half a served write stands on, and the write itself serves now:
+`VNode::write` reaches it through `write_node_verified`, which is what the
+boot uses to put a sector into the volume it built (the paragraph below on
+that volume, and the one on the served write, are the two places it shows).
 
 `write_file_and_plan_checksums` is the two halves together: it writes whole
 sectors into an existing uncompressed extent through the chunk map, and answers

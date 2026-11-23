@@ -1,6 +1,6 @@
 # RFC 0013: Let Btrfs update the checksum tree a data write invalidates
 
-- **Status:** Proposed
+- **Status:** Implemented
 - **Author(s):** Raiden Lumine <2557597107@qq.com>
 - **Date:** 2026-11-22
 - **Supersedes:** none
@@ -123,10 +123,11 @@ everything" RFC 0012 argued against wearing the other mask.
 
 ### What is refused, and stays refused
 
-- **`write` keeps answering `PermissionDenied`** until the checksum update is
-  in the tree and the gate that judges it accepts the volume.  Serving `write`
-  before then would be the defect this document removes, served by its proper
-  name.
+- **`write` was held back until the checksum update was in the tree and the
+  gate that judges it accepted the volume.**  That condition is met and the
+  hold is over: [RFC 0015](0015-let-a-btrfs-write-answer-through-write.md)
+  served `write`, which is this document's own next step rather than a
+  reversal of it.  What stays refused is the rest of this list.
 - **Compressed extents stay refused**, for RFC 0012's reason and one more: a
   compressed extent's checksum is over the compressed blob, so the update
   needs the compressor.
@@ -183,12 +184,15 @@ Three documents could be written in two orders:
 No syscall or wire record changes: this is a filesystem's own metadata.  The
 census does not move.
 
-`write` still answers `PermissionDenied`, so every program sees what it saw.
-A volume this driver updates is one `btrfs check` should accept, and the
-checksum tree's own gate is the change that would let `write` be served --
-which is RFC 0012's "Unresolved questions" answered, and would be recorded as
-an update to that RFC rather than a supersede, because the decision it records
-(serve only behind a named call) is the one being completed, not reversed.
+When this document was written every program still saw `PermissionDenied`
+from a Btrfs `write`, because the update it describes was the missing piece.
+That piece is in the tree and
+[RFC 0015](0015-let-a-btrfs-write-answer-through-write.md) served the write
+on top of it: this document's next step, and RFC 0012's "Unresolved
+questions" answered, recorded as an update to that RFC rather than a
+supersede because the decision it records (serve only behind a named call) is
+the one being completed, not reversed.  A volume this driver updates is one
+`btrfs check` accepts, which is what made the step legal to take.
 
 ## How this is proven
 
@@ -218,8 +222,7 @@ between two writes is a test this tree can build; a power cycle is not.
 
 ## Where this stands
 
-The pieces are in the tree and each is proven, and the write itself is not
-served.
+Implemented.  Every piece is in the tree and proven, and the write is served.
 
 - The allocator: [RFC 0014](0014-let-btrfs-allocate-a-metadata-block.md) is
   implemented, and `btrfs check` accepts the volumes a claim leaves.
@@ -234,9 +237,11 @@ served.
   checksum tree's -- releases the replaced blocks, and writes the superblock
   last.  `btrfs check` accepts the volume it leaves, and a fresh mount returns
   the bytes written.
-- Not yet: a syscall.  `write` still answers `PermissionDenied` on a Btrfs
-  volume, so this path is reachable from the host suite and from nothing
-  else.
+- The caller: [RFC 0015](0015-let-a-btrfs-write-answer-through-write.md)
+  reached this path from `write`, so a program on a machine gets here and not
+  only the host suite.  [RFC 0017](0017-let-the-volume-a-boot-builds-take-a-write.md)
+  made the volume a boot mounts one of these, and the boot writes a sector
+  through it.
 
 ## Unresolved questions
 
