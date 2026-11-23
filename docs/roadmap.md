@@ -46,6 +46,12 @@ do, sized, and each with the reason it is absent rather than owed.  A reader
 who takes "every level is done" for "the old kernel is fully migrated" has
 read one sentence too few, which is why the two answers are stated apart.
 
+A third answer follows from the same distinction: some questions are not
+asked until the migration is over, because until then a format or a mechanism
+is being brought over rather than chosen.  [After the
+migration](#after-the-migration) keeps those, the largest being which of the
+ten formats a machine would actually have to read.
+
 ## The measurement, and when it was taken
 
 Everything below is measured, not remembered.  The counts are cheap to re-take:
@@ -261,7 +267,9 @@ filesystem (20K), and the two arithmetic modules the installer used -- the
 image layout and the write locations.  This tree has one volume the boot
 builds and formats through PyroFS, and nothing that would manage a disk an
 installer had laid out.  None of these is a level, and each would need a
-device model this tree has not decided it wants.
+device model this tree has not decided it wants.  The partition table is also
+the one absence with a bearing on the formats this tree *does* have, which
+[After the migration](#after-the-migration) takes up.
 
 **Network protocols** (old `network/`): SCTP (32K), multipath routing (56K),
 WireGuard (56K), PPP (48K) and PPPoE (24K), mDNS (12K), NTP (8K) and the
@@ -366,6 +374,53 @@ better table, it is a narrower table: five families came off it entirely when
 they finished, which is why the two rows above are the whole of what is left.
 The day a row goes from "none" to "done" it comes off this file and
 `docs/status.md` gains the boot line that says so.
+
+## After the migration
+
+Decisions that cannot be taken yet, and are written down so that the end of
+the migration is not mistaken for the end of the questions.  Nothing here is
+owed: the migration is what these wait for, and a level that finished did not
+settle any of them.
+
+### Which of the ten formats a machine would have to read
+
+Level 6 moved ten formats and gave every one of them a write.  Which of the
+ten a kernel needs is a different question, and it is answerable only after
+the migration finishes, because until then each format is being brought over
+rather than chosen.
+
+The measurement, from the tree rather than from memory:
+
+- **The kernel image opens three of them.**  `pyrofs` at `/` and `/data`,
+  `iso9660` at `/cdrom`, `btrfs` at `/btrfs`.  The other seven are reached
+  from the host suite and from no boot.
+- **Two have a judge that did not write the volume**: `btrfs check
+  --check-data-csum`, and `mkntfs` with `ntfscp`, behind nine and two ignored
+  tests.  The other eight are tested against fixtures their own drivers
+  build, which is the shape `scripts/check-ntfs-image.sh` names in its own
+  header as the weakness it was written to remove.
+
+What that suggests is a suggestion, not a decision:
+
+- **Load-bearing.**  `fat32`, because every UEFI system partition is one;
+  `iso9660`, the only removable-media format a boot here already mounts; and
+  `ext4`, the default a Linux-adjacent kernel is asked to read.  `ntfs` needs
+  nothing: it is the best-judged of the ten already.
+- **Overlapping.**  `squashfs` and `erofs` are both read-only compressed
+  release formats serving the same purpose, each writing one block at most.
+  Keeping both is the clearest redundancy among the ten.
+- **Narrow.**  `exfat` is the thinnest driver here at six tests and `fat32`
+  covers almost every purpose it serves.  `f2fs` is a flash-oriented format a
+  general kernel rarely meets.  `xfs`'s write scope is a file's existing
+  extents, which makes it a reader with a caveat.
+
+**The larger absence sits one level down.**  There is no partition table
+parser, so even a perfect `ext4` driver cannot mount the second partition of a
+real disk: every device this boot mounts is one filesystem from its first
+byte.  That is what stands between this tree and a machine with a real disk,
+and it is worth more than any single added format.  It is recorded as an
+absence rather than owed, for the reason [Not in this
+tree](#not-in-this-tree) gives about the same 68K module.
 
 ## The order
 
