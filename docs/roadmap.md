@@ -209,6 +209,11 @@ One item, and it names where it is written down rather than restating it.
   learn, and a program that wanted one would be the first to say what it needs
   from the others.  It is the only item left here, and it is a capability the
   levels never asked for rather than a piece of one.
+  [RFC 0018](rfcs/0018-let-a-process-have-a-second-thread.md) proposes the
+  shape and is **Proposed, not Implemented**: an attempt landed the space
+  table and proved it on x86_64, then broke aarch64's `init` at its own stack
+  and was reverted, and the document keeps what that found so the next attempt
+  starts from it rather than from the beginning.
 
 **The list that used to sit beside it is closed.**  Btrfs's checksum tree was
 the one subsystem this page called outstanding, and it closed across five

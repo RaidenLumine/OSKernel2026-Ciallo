@@ -185,6 +185,45 @@ one space twice.
 survivor faults: the boot line above goes red and the fault's address is the
 page the two threads shared.
 
+## What an attempt found
+
+An implementation was written and reverted in the same session, and the
+reasons are worth keeping because they are this design's real cost.
+
+**The space table worked, and the boot proved it on x86_64.**  Moving
+`AddressSpace` out of `Task` into a per-process slot table with an owner count
+took sixteen call sites, the exit path, the reap path and `exec`, and x86_64
+booted through it with all 230 lines: a thread spawned, wrote a page the main
+thread read, and `ListThreads` named it by its own id.  That half is real and
+this document's design is sound.
+
+**Two things it exposed that the design did not predict:**
+
+- **A thread's first argument needs setting.**  `starting_context` builds a
+  program entry context and leaves the argument registers zero, so a thread
+  entry that reads its argument writes address zero.  Measured as
+  `fault at 0x0, write` on the thread's first instruction.  The fix is
+  `arch::set_argument(context, 0, argument)`, which is now part of this
+  design rather than an implementation detail.
+- **A finished task's slot may be reused by a thread**, so a listing's
+  **count** is not the measure of whether a thread was admitted: the total can
+  stay the same while the record is new.  The proof is the record's tid, and
+  a check on the count measures the slot table instead.
+
+**And it broke aarch64, which is why it was reverted.**  After the change
+aarch64's `init` faulted at `rsp 0x8040007b00` writing a page the kernel had
+left read-only, at `rip 0x8040000234` -- within the first 0x50 bytes of the
+image, before any of the thread exercise ran.  Three variants of the `exec`
+path were tried (new slot, in-place replace, replace-then-release-after-switch)
+and none recovered it; reverting the whole change did.  The defect is in how
+the space table interacts with `exec` on that machine and it was not found in
+the time the attempt had.
+
+So the implementation is **not** landed.  What this leaves the next attempt:
+the x86_64 half is a worked design; the aarch64 `exec` interaction is the open
+question, and a probe that prints an address space's page permissions
+immediately after `exec` on aarch64 is where to start.
+
 ## Unresolved questions
 
 - **What a `fork` from a threaded process does with the other threads.**  This
