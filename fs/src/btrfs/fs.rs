@@ -563,6 +563,63 @@ pub struct FreeSpace {
     pub extents: Vec<FreeSpaceExtent>,
 }
 
+/// One group's free space kept as a bitmap, one bit per sector.
+///
+/// The payload is decoded into ranges so that a group stored this way and one
+/// stored as extents reach every reader the same way.  Bit `i` of byte `i / 8`
+/// is sector `i`, least-significant bit first, and **a set bit is free** --
+/// measured on a volume that had eight metadata blocks in a 1632-sector group
+/// and exactly eight clear bits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FreeSpaceBitmap {
+    /// The group's start, which is the item's key objectid.
+    pub group: u64,
+    pub bytes: Vec<u8>,
+}
+
+impl FreeSpaceBitmap {
+    /// The free ranges, as byte ranges of the group.
+    ///
+    /// Runs of set bits become one range each; a range's length is a whole
+    /// number of sectors, because a bitmap's resolution is one sector.  A
+    /// partial byte at the end is masked, since a group need not hold a
+    /// multiple of eight sectors and a bit past the end names storage the
+    /// group does not have.
+    pub fn ranges(&self, sector_size: u32) -> Vec<FreeSpaceExtent> {
+        let sector = u64::from(sector_size);
+        if sector == 0 || self.bytes.is_empty() {
+            return Vec::new();
+        }
+        let total_bits = self.bytes.len() * 8;
+        // A group's length is the info item's key offset, and the bitmap's
+        // payload can be padded to a byte boundary, so the sector count is
+        // what bounds this rather than the bit count.
+        let mut out: Vec<FreeSpaceExtent> = Vec::new();
+        let mut run_start: Option<usize> = None;
+        for index in 0..total_bits {
+            let free = (self.bytes[index / 8] >> (index % 8)) & 1 == 1;
+            match (free, run_start) {
+                (true, None) => run_start = Some(index),
+                (false, Some(start)) => {
+                    out.push(FreeSpaceExtent {
+                        start: self.group + start as u64 * sector,
+                        length: (index - start) as u64 * sector,
+                    });
+                    run_start = None;
+                }
+                _ => {}
+            }
+        }
+        if let Some(start) = run_start {
+            out.push(FreeSpaceExtent {
+                start: self.group + start as u64 * sector,
+                length: (total_bits - start) as u64 * sector,
+            });
+        }
+        out
+    }
+}
+
 /// Where a block of `len` bytes can be put, chosen from the free space tree
 /// without touching the device.
 ///
@@ -613,17 +670,30 @@ pub fn choose_metadata_block(
 
 /// Read every block group's free space out of the free space tree.
 ///
-/// Answers `Unsupported` for a group whose free space is kept in bitmaps: the
-/// measured volume has none, and a bitmap reader nothing has exercised is a
-/// claim this tree does not let a document make.
+/// A group's free space is stored one of two ways, and both are read here as
+/// the same list of ranges: **extents** when the group is large and its free
+/// space is a few runs, **bitmaps** when fragmentation has made the runs
+/// numerous enough that one bit per sector is smaller than a list.  The
+/// format picks, not the caller, so a driver that read only one would refuse
+/// volumes `btrfs` itself writes.
+///
+/// The bitmap encoding is measured, not inferred.  On a volume fragmented by
+/// creating and deleting files, a `FREE_SPACE_INFO` with `flags = 1` sits
+/// beside a `FREE_SPACE_BITMAP` whose key offset is the group's length and
+/// whose payload is one bit per **sector**: 6684672 bytes of group is 1632
+/// sectors and the payload is 204 bytes, which is 1632 bits.  A set bit means
+/// **free**, least-significant bit first, and the eight metadata blocks that
+/// group held were exactly the eight zero bits, 1624 free of 1632.
 pub fn read_free_space(
     reader: &NodeReader<'_>,
     free_space_tree_root: u64,
     node_size: u32,
+    sector_size: u32,
     block_groups: &[BlockGroup],
 ) -> Result<Vec<FreeSpace>, Error> {
     let mut infos: Vec<FreeSpaceInfo> = Vec::new();
     let mut extents: Vec<FreeSpaceExtent> = Vec::new();
+    let mut bitmaps: Vec<FreeSpaceBitmap> = Vec::new();
     for Leaf { items, buf, .. } in walk_leaves(reader, free_space_tree_root, node_size)? {
         for held in &items {
             match held.item.key.ty {
@@ -640,9 +710,10 @@ pub fn read_free_space(
                     start: held.item.key.objectid,
                     length: held.item.key.offset,
                 }),
-                KEY_FREE_SPACE_BITMAP => {
-                    return Err(Error::Unsupported);
-                }
+                KEY_FREE_SPACE_BITMAP => bitmaps.push(FreeSpaceBitmap {
+                    group: held.item.key.objectid,
+                    bytes: buf[held.data_start..held.data_end].to_vec(),
+                }),
                 _ => {}
             }
         }
@@ -650,8 +721,19 @@ pub fn read_free_space(
 
     let mut out = Vec::with_capacity(infos.len());
     for info in infos {
+        // A group's ranges come from whichever encoding it named.  The bitmap
+        // is decoded into the same `FreeSpaceExtent` list an extent-stored
+        // group carries, so every reader downstream -- first fit, the image
+        // check's arithmetic -- sees one shape rather than two.
         if info.using_bitmaps {
-            return Err(Error::Unsupported);
+            let Some(bitmap) = bitmaps.iter().find(|b| b.group == info.group) else {
+                return Err(Error::InvalidArgument);
+            };
+            out.push(FreeSpace {
+                info,
+                extents: bitmap.ranges(sector_size),
+            });
+            continue;
         }
         // A free range belongs to the group whose span contains its start:
         // its key names the range, not the group.

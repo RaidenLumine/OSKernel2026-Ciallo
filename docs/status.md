@@ -3968,6 +3968,27 @@ mutations: descending into only the first child leaves one group where three
 belong, and restoring the exact match fails the search test.  Neither change
 touches the write path, which still refuses a tree deeper than one leaf.
 
+**A group's free space is read in both shapes the format stores.**  RFC 0014
+refused a group whose free space is a bitmap, and the refusal was honest: the
+volumes this driver had met stored every group as extents.  Bitmaps are read
+now, decoded into the same range list, and the encoding is measured rather than
+inferred.  A volume `mkfs.btrfs` made was fragmented by creating and deleting
+two hundred files, and its free space tree then held a `FREE_SPACE_INFO` with
+`flags = 1` beside a `FREE_SPACE_BITMAP`: one bit per **sector**,
+least-significant bit first, a set bit meaning **free**.  The group was
+6684672 bytes, which is 1632 sectors, and the payload was 204 bytes, which is
+1632 bits; the eight metadata blocks it held were exactly the eight clear bits,
+and its five runs of set bits are what the decoder answers.
+
+That measurement corrected the entry that asked for it.  RFC 0014 wanted "a
+volume `mkfs.btrfs` makes with small groups", and small groups are not how the
+format decides: no `mkfs.btrfs` option produces a bitmap from an empty volume,
+and a 16 MiB volume's smallest group still stored extents.  Fragmentation is
+what makes the runs numerous enough that one bit per sector beats a list.
+`a_bitmap_group_reads_as_ranges_and_its_arithmetic_holds` is the fixture and
+asserts the same `length - sum(free lengths) == used` every group obeys, with
+the mutation -- restoring the refusal -- failing it.
+
 `xfs` writes into the extents a file already has, and nothing else.  Its own
 module header names what a **full** write path needs -- "allocation,
 transaction, journal commit, the format's hardest third" -- and an in-place

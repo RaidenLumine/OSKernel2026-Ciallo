@@ -354,6 +354,11 @@ the test the section above asked for:
 - **Reading**: `BtrfsVolume::free_space` reads the free space tree, and
   `scripts/check-btrfs-image.sh` asserts the per-group arithmetic
   `length - sum(free lengths) == used` against a volume `mkfs.btrfs` made.
+  Both encodings the format stores a group's free space in are read: extents,
+  and bitmaps decoded to the same range list, one bit per sector with a set
+  bit meaning free.  `a_bitmap_group_reads_as_ranges_and_its_arithmetic_holds`
+  is the fixture, and the encoding behind it was measured on a fragmented
+  volume rather than inferred.
 - **Choosing**: `choose_metadata_block` answers an aligned block inside a
   free range that no extent item names, checked against a real volume, and
   the five constructed-range tests state the rules a real volume cannot show.
@@ -369,16 +374,29 @@ refused a block when any item carried its objectid, and a
 `BLOCK_GROUP_ITEM`'s objectid is its group's start, so first fit refused the
 first block of a group exactly where a volume the formatter builds begins.
 
-**What stays owed** is the list below and nothing else: bitmaps, chunk
-allocation, and a fragmented volume to argue about the policy with.
+**What stays owed** is the list below: chunk allocation, and a policy question
+the fragmented volume now makes arguable.  Bitmaps came off it: they were the
+list's smallest entry, they are read, and the encoding is measured.
 
 ## Unresolved questions
 
-- **Bitmaps.**  A group whose free space is stored as bitmaps is refused.
-  Reading them is a small change to the same tree, and it needs a volume
-  `mkfs.btrfs` makes with small groups to exercise it.
+- **Bitmaps.**  **Answered and implemented.**  A group whose free space is
+  stored as bitmaps is now read: the bitmap is decoded into the same range
+  list an extent-stored group carries, so first fit and the image check's
+  arithmetic see one shape.  The encoding was measured on a volume
+  `mkfs.btrfs` made and then fragmented by creating and deleting two hundred
+  files: one bit per **sector**, least-significant bit first, a set bit means
+  **free**.  The group was 6684672 bytes, which is 1632 sectors, and the
+  payload was 204 bytes, which is 1632 bits; the eight metadata blocks it held
+  were exactly the eight clear bits, and the five runs of set bits are what
+  the decoder answers.  This entry asked for "a volume `mkfs.btrfs` makes with
+  small groups", and that turned out not to be how the format decides:
+  bitmaps appear when **fragmentation** makes the runs numerous, not when the
+  group is small.  No `mkfs.btrfs` option produces one from an empty volume.
 - **Chunk allocation.**  Growing a volume means a chunk item, a device
   extent, and the system chunk array Btrfs's own bootstrap uses.  That is the
   third document this path needs.
 - **Best fit.**  The policy is first fit because the free list is short.  A
-  measured fragmented volume would be the argument for changing it.
+  measured fragmented volume would be the argument for changing it.  One now
+  exists -- the bitmap volume above -- so this question has the measurement it
+  was waiting for, though nothing has answered it.

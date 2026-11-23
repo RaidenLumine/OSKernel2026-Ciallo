@@ -23,9 +23,12 @@ use crypto::crc32c;
 const NODE_HEADER_SIZE_FOR_TEST: usize = 101;
 
 use super::types::EXTENT_TREE_OBJECTID;
+use super::types::FREE_SPACE_TREE_OBJECTID;
 use super::types::KEY_BLOCK_GROUP_ITEM;
 use super::types::KEY_DIR_ITEM;
 use super::types::KEY_EXTENT_DATA;
+use super::types::KEY_FREE_SPACE_BITMAP;
+use super::types::KEY_FREE_SPACE_INFO;
 use super::types::KEY_INODE_ITEM;
 use super::types::KEY_ROOT_ITEM;
 use super::types::SUPERBLOCK_OFFSET;
@@ -2536,4 +2539,224 @@ fn a_search_takes_the_last_key_at_or_below_the_target() {
         found.is_some(),
         "the second leaf's item is reachable through the interior node"
     );
+}
+
+/// A bitmap's bits are one per sector, least-significant bit first, and a set
+/// bit means free.
+///
+/// Measured on a volume `btrfs` wrote after fragmentation: a 1632-sector group
+/// carried eight metadata blocks and exactly those eight bits were clear.  The
+/// order matters as much as the sense -- a byte holds sectors 0 through 7 with
+/// sector 0 in its **low** bit -- because a reader that had it backwards would
+/// report every used block free and hand one out twice.
+#[test]
+fn a_free_space_bitmap_decodes_one_bit_per_sector_with_set_meaning_free() {
+    // Four bytes, 32 sectors: sectors 0 and 1 are free, 2 through 29 are used,
+    // and 30 and 31 are free.  The second run reaches the end of the payload,
+    // which is the case where a run has to stop rather than run past it.
+    let bitmap = super::fs::FreeSpaceBitmap {
+        group: 0x100000,
+        bytes: vec![0b0000_0011, 0, 0, 0b1100_0000],
+    };
+    // Byte 3's bits 6 and 7 are sectors 30 and 31: the run starts at
+    // 0x100000 + 30 * 4096.
+    let ranges = bitmap.ranges(4096);
+    assert_eq!(
+        ranges,
+        vec![
+            super::fs::FreeSpaceExtent {
+                start: 0x100000,
+                length: 2 * 4096,
+            },
+            super::fs::FreeSpaceExtent {
+                start: 0x100000 + 30 * 4096,
+                length: 2 * 4096,
+            },
+        ],
+        "two runs, both sector-aligned, with set bits meaning free"
+    );
+}
+
+/// A group whose whole bitmap is set is one free range, and one with no set bit
+/// is none.
+#[test]
+fn a_bitmap_of_all_ones_is_one_range_and_all_zeros_is_none() {
+    let all_free = super::fs::FreeSpaceBitmap {
+        group: 0,
+        bytes: vec![0xff; 2],
+    };
+    assert_eq!(all_free.ranges(4096).len(), 1);
+    assert_eq!(all_free.ranges(4096)[0].length, 16 * 4096);
+
+    let all_used = super::fs::FreeSpaceBitmap {
+        group: 0,
+        bytes: vec![0x00; 2],
+    };
+    assert!(all_used.ranges(4096).is_empty());
+}
+
+/// A group whose free space is stored as a bitmap reads into the same ranges an
+/// extent-stored group does.
+///
+/// The fixture is the shape a fragmented volume has: a `FREE_SPACE_INFO` whose
+/// flags say bitmaps, and a `FREE_SPACE_BITMAP` whose payload is one bit per
+/// sector.  What the driver must do is decode it, so `free_space` answers
+/// ranges and `used + sum(free lengths) == group length` holds -- the same
+/// arithmetic the image check asserts for every group.
+///
+/// The unit tests above state the bit order and the sense; this states that the
+/// tree reader reaches them, which is the half a decoder-only test cannot show.
+#[test]
+fn a_bitmap_group_reads_as_ranges_and_its_arithmetic_holds() {
+    let image = build_bitmap_volume();
+    let device: Arc<dyn BlockDevice> = MemoryBlockDevice::new("bitmap", image, false);
+    let volume = BtrfsVolume::open(vec![device]).expect("open the bitmap volume");
+
+    let groups = volume.block_groups().expect("groups");
+    let free = volume.free_space().expect("free space");
+    assert_eq!(groups.len(), 1, "one group in this volume");
+    let group = &groups[0];
+    let entry = free
+        .iter()
+        .find(|f| f.info.group == group.start)
+        .expect("the group has a free space entry");
+    assert!(entry.info.using_bitmaps, "the fixture stores bitmaps");
+
+    let free_total: u64 = entry.extents.iter().map(|e| e.length).sum();
+    assert_eq!(
+        group.length - free_total,
+        group.used,
+        "length - sum(free lengths) == used, the same rule every group obeys"
+    );
+    assert!(
+        entry.extents.len() > 1,
+        "fragmentation leaves more than one run: {:?}",
+        entry.extents
+    );
+}
+
+// A volume whose free space tree stores one group as a bitmap
+
+const BITMAP_ROOT_TREE_ADDR: u64 = 0x11000;
+const BITMAP_EXTENT_TREE_ADDR: u64 = 0x12000;
+const BITMAP_FREE_SPACE_ADDR: u64 = 0x13000;
+const BITMAP_GROUP_START: u64 = 0x100000;
+const BITMAP_GROUP_LENGTH: u64 = 32 * 4096;
+
+fn build_bitmap_volume() -> Vec<u8> {
+    let dev_size = 0x14000usize;
+    let mut dev = vec![0u8; dev_size];
+
+    {
+        let off = SUPERBLOCK_OFFSET as usize;
+        let sb = &mut dev[off..off + 4096];
+        sb[0x40..0x48].copy_from_slice(b"_BHRfS_M");
+        put_u64(sb, 0x30, SUPERBLOCK_OFFSET);
+        put_u64(sb, 0x48, 1);
+        put_u64(sb, 0x50, BITMAP_ROOT_TREE_ADDR);
+        put_u64(sb, 0x58, 0);
+        put_u64(sb, 0x70, dev_size as u64);
+        put_u64(sb, 0x80, ROOT_DIR_INO);
+        put_u64(sb, 0x88, 1);
+        put_u32(sb, 0x90, 4096);
+        put_u32(sb, 0x94, NODE_SIZE);
+        put_u32(sb, 0x9C, 4096);
+        put_u64(sb, 0xA4, 1);
+        // Both the tree and the "it is current" bit, which `free_space` asks
+        // for before it reads anything.
+        put_u64(sb, 0xB4, 3);
+    }
+
+    // The root tree names the extent tree, the FS tree and the free space
+    // tree; `open` needs the second, `block_groups` the first, `free_space`
+    // the third.
+    {
+        let off = BITMAP_ROOT_TREE_ADDR as usize;
+        let leaf = &mut dev[off..off + NODE_SIZE as usize];
+        let mut cursor = NODE_SIZE as usize;
+        write_node_header(leaf, BITMAP_ROOT_TREE_ADDR, 1, 3, 0);
+        for (index, (tree, addr)) in [
+            (EXTENT_TREE_OBJECTID, BITMAP_EXTENT_TREE_ADDR),
+            (FS_TREE_OBJECTID, BITMAP_EXTENT_TREE_ADDR),
+            (FREE_SPACE_TREE_OBJECTID, BITMAP_FREE_SPACE_ADDR),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut data = vec![0u8; 439];
+            write_root_item_data(&mut data, ROOT_DIR_INO, addr, 0);
+            write_deep_item(leaf, index, &mut cursor, tree, KEY_ROOT_ITEM, 0, &data);
+        }
+    }
+
+    // The extent tree: one block group, the same one the bitmap describes.
+    // `used` is 4 sectors, which is what the bitmap's four clear bits say.
+    {
+        let off = BITMAP_EXTENT_TREE_ADDR as usize;
+        let leaf = &mut dev[off..off + NODE_SIZE as usize];
+        let mut cursor = NODE_SIZE as usize;
+        write_node_header(leaf, BITMAP_EXTENT_TREE_ADDR, 1, 1, EXTENT_TREE_OBJECTID);
+        write_deep_item(
+            leaf,
+            0,
+            &mut cursor,
+            BITMAP_GROUP_START,
+            KEY_BLOCK_GROUP_ITEM,
+            BITMAP_GROUP_LENGTH,
+            &block_group_payload(8 * 4096, 4),
+        );
+    }
+
+    // The free space tree: the group's info says bitmaps, and one bitmap item
+    // holds a bit per sector.  Sectors 0..=3 are used (four clear bits), then
+    // 4..=7 free, then 8..=11 used, then 12..=31 free: two runs.
+    {
+        let off = BITMAP_FREE_SPACE_ADDR as usize;
+        let leaf = &mut dev[off..off + NODE_SIZE as usize];
+        let mut cursor = NODE_SIZE as usize;
+        write_node_header(leaf, BITMAP_FREE_SPACE_ADDR, 1, 2, FREE_SPACE_TREE_OBJECTID);
+
+        let mut info = vec![0u8; 8];
+        put_u32(&mut info, 0, 1); // one bitmap item
+        put_u32(&mut info, 4, 1); // BTRFS_FREE_SPACE_USING_BITMAPS
+        write_deep_item(
+            leaf,
+            0,
+            &mut cursor,
+            BITMAP_GROUP_START,
+            KEY_FREE_SPACE_INFO,
+            BITMAP_GROUP_LENGTH,
+            &info,
+        );
+
+        // 32 sectors, 4 bytes, set means free and the low bit is sector 0.
+        // Sectors 0..3 and 16..19 are used, so the free space is **two** runs:
+        // 4..15 and 20..31.  Two runs is what a fragmented group looks like and
+        // what one extent cannot express, which is the case this fixture is
+        // here for.  Eight used sectors is the group's `used`, so its
+        // arithmetic closes.
+        let mut bits = vec![0u8; 4];
+        bits[0] = 0b1111_0000; // sectors 0..3 used, 4..7 free
+        bits[1] = 0xff; // sectors 8..15 free
+        bits[2] = 0b0000_1111; // sectors 16..19 used, 20..23 free
+        bits[3] = 0xff; // sectors 24..31 free
+        write_deep_item(
+            leaf,
+            1,
+            &mut cursor,
+            BITMAP_GROUP_START,
+            KEY_FREE_SPACE_BITMAP,
+            BITMAP_GROUP_LENGTH,
+            &bits,
+        );
+    }
+
+    for addr in [
+        BITMAP_ROOT_TREE_ADDR,
+        BITMAP_EXTENT_TREE_ADDR,
+        BITMAP_FREE_SPACE_ADDR,
+    ] {
+        fixup_node_csum(&mut dev, addr as usize, NODE_SIZE as usize);
+    }
+    dev
 }

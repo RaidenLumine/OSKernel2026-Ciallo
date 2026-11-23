@@ -44,9 +44,11 @@
 //!   narrow call that leaves the data checksum stale.
 //! - Compressed inline extents are `Unsupported`: the leaf's bytes would need
 //!   the decompressor, and nothing this tree reads has that shape.
-//! - Block groups whose free space is kept as bitmaps are `Unsupported`, and so
-//!   is a volume whose `compat_ro_flags` does not say its free space tree is
-//!   current: a cached tree that may be stale is one this driver will not
+//! - A block group's free space is read in both shapes the format stores it in,
+//!   extents and bitmaps: a bitmap is decoded into the same range list, one bit
+//!   per sector with a set bit meaning free.  What stays refused is a volume
+//!   whose `compat_ro_flags` does not say its free space tree is current,
+//!   because a cached tree that may be stale is one this driver will not
 //!   allocate from.
 //! - No RAID striping: a chunk whose stripes this device list does not cover is
 //!   skipped rather than read through the wrong one.
@@ -531,7 +533,15 @@ impl BtrfsVolume {
             .ok_or(Error::Unsupported)?
             .root_bytenr;
         let groups = self.block_groups()?;
-        fs::read_free_space(&self.reader(), root, self.sb.node_size, &groups)
+        // A bitmap's resolution is one sector, so a group stored that way
+        // decodes against the volume's own sector size.
+        fs::read_free_space(
+            &self.reader(),
+            root,
+            self.sb.node_size,
+            self.sb.sector_size,
+            &groups,
+        )
     }
 
     /// Every bytenr the volume's extent tree names as in use.
