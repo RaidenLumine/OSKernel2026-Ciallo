@@ -36,6 +36,7 @@ use super::types::KEY_FREE_SPACE_EXTENT;
 use super::types::KEY_FREE_SPACE_INFO;
 use super::types::KEY_INODE_ITEM;
 use super::types::KEY_METADATA_ITEM;
+use super::types::KEY_PTR_SIZE;
 use super::types::KEY_ROOT_ITEM;
 use super::types::KEY_TREE_BLOCK_REF;
 use super::types::Key;
@@ -192,18 +193,49 @@ pub fn read_node(
 
     let nritems = header.nritems as usize;
     let mut items = Vec::with_capacity(nritems);
+    // A leaf and an interior node hold **different** item records, and using
+    // one layout for both was a real defect: a leaf's `btrfs_item` is 25 bytes
+    // and carries `data_offset`/`data_size`, while an interior node's
+    // `btrfs_key_ptr` is **33 bytes** and carries a child address and a
+    // generation where the leaf has those two fields.  Walking an interior
+    // node at 25 bytes read the child's high half as the next item's key and
+    // answered `InvalidArgument` on every tree taller than one leaf.  Measured
+    // on a fragmented volume whose extent tree was three leaves under one
+    // interior node.
+    let (stride, payload) = if header.level == 0 {
+        (ITEM_HEADER_SIZE, 0)
+    } else {
+        (KEY_PTR_SIZE, 8)
+    };
     for i in 0..nritems {
-        let off = NODE_HEADER_SIZE + i * ITEM_HEADER_SIZE;
+        let off = NODE_HEADER_SIZE + i * stride;
         let item = Item::parse(buf.get(off..).ok_or(Error::InvalidArgument)?)
             .ok_or(Error::InvalidArgument)?;
-        // `data_offset` counts from the end of the header, which is where
-        // `btrfs_leaf_data()` points.
-        let data_start = NODE_HEADER_SIZE
-            .checked_add(item.data_offset as usize)
-            .ok_or(Error::InvalidArgument)?;
-        let data_end = data_start
-            .checked_add(item.data_size as usize)
-            .ok_or(Error::InvalidArgument)?;
+        if header.level == 0 {
+            // `data_offset` counts from the end of the header, which is where
+            // `btrfs_leaf_data()` points.
+            let data_start = NODE_HEADER_SIZE
+                .checked_add(item.data_offset as usize)
+                .ok_or(Error::InvalidArgument)?;
+            let data_end = data_start
+                .checked_add(item.data_size as usize)
+                .ok_or(Error::InvalidArgument)?;
+            if data_end > buf.len() {
+                return Err(Error::InvalidArgument);
+            }
+            items.push(ItemAt {
+                item,
+                data_start,
+                data_end,
+            });
+            continue;
+        }
+        // A `key_ptr`'s payload is its child's address, which is at byte 17 of
+        // the record and is what `read_ptr` reads by way of `data_start`.  The
+        // field `Item::parse` read as `data_offset` is that address's low
+        // half, so it is overwritten here rather than trusted.
+        let data_start = off + 17;
+        let data_end = data_start + payload;
         if data_end > buf.len() {
             return Err(Error::InvalidArgument);
         }
@@ -563,37 +595,42 @@ pub struct FreeSpace {
     pub extents: Vec<FreeSpaceExtent>,
 }
 
-/// One group's free space kept as a bitmap, one bit per sector.
+/// One bitmap item's free space: one bit per sector, covering part of a group.
 ///
 /// The payload is decoded into ranges so that a group stored this way and one
 /// stored as extents reach every reader the same way.  Bit `i` of byte `i / 8`
-/// is sector `i`, least-significant bit first, and **a set bit is free** --
-/// measured on a volume that had eight metadata blocks in a 1632-sector group
-/// and exactly eight clear bits.
+/// is sector `i` **of this item**, least-significant bit first, and **a set bit
+/// is free** -- measured on a volume that had eight metadata blocks in a
+/// 1632-sector group and exactly eight clear bits.
+///
+/// A bitmap covers at most 8 MiB, so a larger group carries several: their
+/// keys are the group's start plus the byte offset each covers, and their
+/// lengths are the bytes each covers.  One item, one span; the group's ranges
+/// are the union.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FreeSpaceBitmap {
-    /// The group's start, which is the item's key objectid.
-    pub group: u64,
+    /// The first byte this bitmap covers, which is the item's key objectid.
+    pub start: u64,
+    /// How many bytes it covers, which is the item's key offset.
+    pub length: u64,
     pub bytes: Vec<u8>,
 }
 
 impl FreeSpaceBitmap {
-    /// The free ranges, as byte ranges of the group.
+    /// The free ranges this item names, in the group's own address space.
     ///
     /// Runs of set bits become one range each; a range's length is a whole
-    /// number of sectors, because a bitmap's resolution is one sector.  A
-    /// partial byte at the end is masked, since a group need not hold a
-    /// multiple of eight sectors and a bit past the end names storage the
-    /// group does not have.
+    /// number of sectors, because a bitmap's resolution is one sector.  The
+    /// walk stops at the earlier of the payload's bits and the item's own
+    /// `length`: a payload padded to a byte boundary would otherwise name
+    /// storage the item does not cover.
     pub fn ranges(&self, sector_size: u32) -> Vec<FreeSpaceExtent> {
         let sector = u64::from(sector_size);
-        if sector == 0 || self.bytes.is_empty() {
+        if sector == 0 || self.bytes.is_empty() || self.length == 0 {
             return Vec::new();
         }
-        let total_bits = self.bytes.len() * 8;
-        // A group's length is the info item's key offset, and the bitmap's
-        // payload can be padded to a byte boundary, so the sector count is
-        // what bounds this rather than the bit count.
+        let covered = (self.length / sector) as usize;
+        let total_bits = (self.bytes.len() * 8).min(covered);
         let mut out: Vec<FreeSpaceExtent> = Vec::new();
         let mut run_start: Option<usize> = None;
         for index in 0..total_bits {
@@ -602,7 +639,7 @@ impl FreeSpaceBitmap {
                 (true, None) => run_start = Some(index),
                 (false, Some(start)) => {
                     out.push(FreeSpaceExtent {
-                        start: self.group + start as u64 * sector,
+                        start: self.start + start as u64 * sector,
                         length: (index - start) as u64 * sector,
                     });
                     run_start = None;
@@ -612,7 +649,7 @@ impl FreeSpaceBitmap {
         }
         if let Some(start) = run_start {
             out.push(FreeSpaceExtent {
-                start: self.group + start as u64 * sector,
+                start: self.start + start as u64 * sector,
                 length: (total_bits - start) as u64 * sector,
             });
         }
@@ -711,7 +748,8 @@ pub fn read_free_space(
                     length: held.item.key.offset,
                 }),
                 KEY_FREE_SPACE_BITMAP => bitmaps.push(FreeSpaceBitmap {
-                    group: held.item.key.objectid,
+                    start: held.item.key.objectid,
+                    length: held.item.key.offset,
                     bytes: buf[held.data_start..held.data_end].to_vec(),
                 }),
                 _ => {}
@@ -721,17 +759,32 @@ pub fn read_free_space(
 
     let mut out = Vec::with_capacity(infos.len());
     for info in infos {
-        // A group's ranges come from whichever encoding it named.  The bitmap
-        // is decoded into the same `FreeSpaceExtent` list an extent-stored
-        // group carries, so every reader downstream -- first fit, the image
-        // check's arithmetic -- sees one shape rather than two.
+        // A group's ranges come from whichever encoding it named.  A bitmap is
+        // decoded into the same `FreeSpaceExtent` list an extent-stored group
+        // carries, so every reader downstream -- first fit, the image check's
+        // arithmetic -- sees one shape rather than two.
+        //
+        // **A group may carry more than one bitmap item.**  A bitmap covers at
+        // most 8 MiB of a group, so a 16 MiB group has two, each keyed at the
+        // group's start plus the byte offset it covers.  Looking for the one
+        // item whose objectid equalled the group's start found only the first
+        // and answered `InvalidArgument` for the rest of the group; measured on
+        // a 64 MiB volume, whose 16 MiB group carried two 8 MiB bitmaps.
         if info.using_bitmaps {
-            let Some(bitmap) = bitmaps.iter().find(|b| b.group == info.group) else {
+            let mut ranges: Vec<FreeSpaceExtent> = Vec::new();
+            for bitmap in bitmaps
+                .iter()
+                .filter(|b| b.start >= info.group && b.start < info.group + info.group_length)
+            {
+                ranges.extend(bitmap.ranges(sector_size));
+            }
+            if ranges.is_empty() {
                 return Err(Error::InvalidArgument);
-            };
+            }
+            ranges.sort_unstable_by_key(|range| range.start);
             out.push(FreeSpace {
                 info,
-                extents: bitmap.ranges(sector_size),
+                extents: ranges,
             });
             continue;
         }

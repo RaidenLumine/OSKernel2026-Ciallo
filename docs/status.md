@@ -3989,6 +3989,25 @@ what makes the runs numerous enough that one bit per sector beats a list.
 asserts the same `length - sum(free lengths) == used` every group obeys, with
 the mutation -- restoring the refusal -- failing it.
 
+**That work exposed two more defects, and only a real volume could.**  The
+first was a group larger than 8 MiB: a bitmap item covers at most that much,
+so a 16 MiB group carries **two**, and a reader that looked for the one item
+keyed at the group's start answered `InvalidArgument` for the rest.  The keys
+are the group's start plus the byte offset each covers, and the decoder now
+takes every item whose span lies inside the group.  The second was worse and
+older: `read_node` read an interior node's items at the **leaf's** 25-byte
+stride, while a `btrfs_key_ptr` is **33** bytes with the child address and a
+generation in the bytes a leaf uses for `data_offset` and `data_size`.  Every
+tree taller than one leaf therefore failed to read, and the two-level fixture
+did not catch it because the fixture made the same mistake: the reader and the
+writer agreed with each other and with no real volume.
+
+Measured on a 64 MiB volume fragmented by creating 120 files and deleting
+every other one: four groups, one of them 16 MiB with two bitmap items, and an
+extent tree of three leaves under one interior node.  Every group now reports
+`length - sum(free lengths) == used`, and the two-level test fails if the
+interior stride goes back to 25.
+
 `xfs` writes into the extents a file already has, and nothing else.  Its own
 module header names what a **full** write path needs -- "allocation,
 transaction, journal commit, the format's hardest third" -- and an in-place

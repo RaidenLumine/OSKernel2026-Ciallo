@@ -2327,6 +2327,30 @@ fn write_deep_item(
     );
 }
 
+/// Write one `btrfs_key_ptr` into an interior node.
+///
+/// An interior node's record is **33** bytes and carries the child address and
+/// a generation where a leaf's 25-byte `btrfs_item` carries `data_offset` and
+/// `data_size`.  Writing one at the leaf's stride is what a fixture did
+/// before, and it read back consistently because the reader made the same
+/// mistake; the pair agreed with each other and with no real volume.
+fn write_key_ptr(
+    node: &mut [u8],
+    index: usize,
+    objectid: u64,
+    key_type: u8,
+    key_offset: u64,
+    child: u64,
+    generation: u64,
+) {
+    let at = 101 + index * 33;
+    put_u64(node, at, objectid);
+    node[at + 8] = key_type;
+    put_u64(node, at + 9, key_offset);
+    put_u64(node, at + 17, child);
+    put_u64(node, at + 25, generation);
+}
+
 fn block_group_payload(used: u64, flags: u64) -> Vec<u8> {
     let mut out = vec![0u8; 24];
     put_u64(&mut out, 0, used);
@@ -2403,28 +2427,25 @@ fn build_two_level_volume() -> Vec<u8> {
     {
         let off = DEEP_INTERNAL_ADDR as usize;
         let node = &mut dev[off..off + NODE_SIZE as usize];
-        let mut cursor = NODE_SIZE as usize;
         write_node_header(node, DEEP_INTERNAL_ADDR, 1, 2, EXTENT_TREE_OBJECTID);
         node[100] = 1; // level 1
-        let first = 0x10000u64;
-        let second = 0x20000u64;
-        write_deep_item(
+        write_key_ptr(
             node,
             0,
-            &mut cursor,
-            first,
+            0x10000,
             KEY_BLOCK_GROUP_ITEM,
             0x8000,
-            &DEEP_LEAF_A_ADDR.to_le_bytes(),
+            DEEP_LEAF_A_ADDR,
+            1,
         );
-        write_deep_item(
+        write_key_ptr(
             node,
             1,
-            &mut cursor,
-            second,
+            0x20000,
             KEY_BLOCK_GROUP_ITEM,
             0x8000,
-            &DEEP_LEAF_B_ADDR.to_le_bytes(),
+            DEEP_LEAF_B_ADDR,
+            1,
         );
     }
 
@@ -2555,7 +2576,8 @@ fn a_free_space_bitmap_decodes_one_bit_per_sector_with_set_meaning_free() {
     // and 30 and 31 are free.  The second run reaches the end of the payload,
     // which is the case where a run has to stop rather than run past it.
     let bitmap = super::fs::FreeSpaceBitmap {
-        group: 0x100000,
+        start: 0x100000,
+        length: 32 * 4096,
         bytes: vec![0b0000_0011, 0, 0, 0b1100_0000],
     };
     // Byte 3's bits 6 and 7 are sectors 30 and 31: the run starts at
@@ -2582,14 +2604,16 @@ fn a_free_space_bitmap_decodes_one_bit_per_sector_with_set_meaning_free() {
 #[test]
 fn a_bitmap_of_all_ones_is_one_range_and_all_zeros_is_none() {
     let all_free = super::fs::FreeSpaceBitmap {
-        group: 0,
+        start: 0,
+        length: 16 * 4096,
         bytes: vec![0xff; 2],
     };
     assert_eq!(all_free.ranges(4096).len(), 1);
     assert_eq!(all_free.ranges(4096)[0].length, 16 * 4096);
 
     let all_used = super::fs::FreeSpaceBitmap {
-        group: 0,
+        start: 0,
+        length: 16 * 4096,
         bytes: vec![0x00; 2],
     };
     assert!(all_used.ranges(4096).is_empty());

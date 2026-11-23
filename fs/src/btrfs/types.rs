@@ -214,6 +214,11 @@ pub struct Item {
 }
 
 pub const ITEM_HEADER_SIZE: usize = 25;
+/// An interior node's `btrfs_key_ptr`: a key, a child address and a
+/// generation.  Eight bytes longer than a leaf's `btrfs_item`, and the
+/// difference matters: the two extra fields occupy the bytes a leaf uses for
+/// `data_offset` and `data_size`, so one layout cannot read both.
+pub const KEY_PTR_SIZE: usize = 33;
 
 impl Item {
     pub fn parse(buf: &[u8]) -> Option<Self> {
