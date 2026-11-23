@@ -3859,6 +3859,42 @@ was run: `write` calling `write_unverified` fails that test's first assertion,
 and the volume it leaves is rejected on its own with
 `mirror 1 bytenr 13631488 csum 0x82926142 expected csum 0x9e5059c1`.
 
+**A boot mounts a Btrfs volume it built itself.**  RFC 0015's debt was that no
+boot mounted Btrfs, so a served `write` had no program to reach it; what was
+under that was larger, because a boot has no `mkfs.btrfs` and
+`kernel/src/volume.rs` states that a volume shipped in the tree is one nobody
+rebuilt.  [RFC 0016](rfcs/0016-let-btrfs-build-the-volume-it-boots.md) adds the
+formatter: `BtrfsVolume::format` writes the measured `--mixed` shape -- one
+system chunk, one mixed chunk, every tree one leaf -- and the boot builds one,
+mounts it at `/btrfs`, and reads a file back through the table.  The boot
+prints `protofire: btrfs volume built, 32768 byte(s) used, mounted at /btrfs`
+and `protofire: /btrfs/greeting.txt reads back from the volume the boot built`,
+and both are required lines for all four machines.
+
+Five on-disk facts the formatter has to get right, and each was measured rather
+than assumed: a node's `backref_rev` lives in the header's `flags` high byte
+(`flags >> 56`), not in a byte after `level`; a block group's key offset is the
+chunk's length while its `used` is its trees; a directory's inode size is
+`2 * namelen`; a `ROOT_ITEM` carries an inode in its first 160 bytes even for
+an internal tree; and the superblock's `bytes_used` is the trees where the
+device item's is the chunks' span.  `btrfs check` names each of the five when
+it is wrong, and the volume the formatter writes answers `found 32768 bytes
+used, no error found`.
+
+The boot's volume is 1.5 MiB, not the 32 MiB the tests use: the formatter
+writes eight 4 KiB nodes and no data blocks, so the volume only has to hold its
+two chunks.  The first attempt allocated 12 MiB in `mount_everything` and
+perturbed a timing-sensitive boot line that has nothing to do with Btrfs --
+riscv64's gate fell from 10 of 10 to 8 of 10 -- and shrinking the buffer to the
+formatter's own floor took it back to 10 of 10.
+
+The volume carries **no free space tree**, which is what a read needs and what
+a write needs it for: measured, a volume without one opens and reads and
+`btrfs check` accepts it, and RFC 0014's allocator is the tree a commit reads.
+So a `write` on the boot's Btrfs volume answers the refusal any volume without
+a current free space tree answers here -- the mount proves the read path, and
+the commit path is the next document.
+
 `xfs` writes into the extents a file already has, and nothing else.  Its own
 module header names what a **full** write path needs -- "allocation,
 transaction, journal commit, the format's hardest third" -- and an in-place

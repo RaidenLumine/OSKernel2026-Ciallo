@@ -2175,3 +2175,47 @@ fn a_write_through_the_vnode_trait_passes_btrfs_check() {
     assert_eq!(&back[..sector], &first[..], "the first sector");
     assert_eq!(&back[sector..], &second[..], "the second sector");
 }
+
+/// The volume this driver builds, judged by the same tool that judges
+/// `mkfs.btrfs`'s.
+///
+/// [RFC 0016](../../../docs/rfcs/0016-let-btrfs-build-the-volume-it-boots.md)'s
+/// decision: a boot has no `mkfs.btrfs`, so the formatter writes the volume.
+/// Two judges, and neither alone is the contract.  `btrfs check --readonly`
+/// accepts the bytes the formatter wrote -- a leaf laid out wrong, a block
+/// group whose key names its used bytes instead of its length, or a node whose
+/// flags lack the backref revision are all things it reports.  And the driver
+/// reads the same volume back, so a formatter and a reader that disagree fail
+/// here rather than at a boot.
+#[test]
+#[ignore = "needs btrfs-progs; scripts/check-btrfs-image.sh drives it"]
+fn a_volume_the_driver_builds_is_a_volume_btrfs_check_accepts() {
+    let out = std::env::var("PROTOFIRE_BTRFS_OUT_FORMAT").expect("where to leave the built volume");
+    let content: &[u8] = b"the quick brown pyrofox\n";
+
+    let mut buf = vec![0u8; 32 * 1024 * 1024];
+    let used = BtrfsVolume::format(
+        &mut buf,
+        [0x11; 16],
+        [0x22; 16],
+        [0x33; 16],
+        &[crate::btrfs::FormatFile {
+            path: "/greeting.txt",
+            data: content,
+        }],
+    )
+    .expect("the formatter writes a volume");
+    assert_eq!(used, 32768, "a volume this shape uses eight 4 KiB nodes");
+
+    std::fs::write(&out, &buf).expect("leave the built volume for btrfs check");
+
+    // The driver's own reader, on the bytes the formatter just wrote.
+    let device: Arc<dyn BlockDevice> = MemoryBlockDevice::new("built", buf, true);
+    let volume = BtrfsVolume::open(vec![device]).expect("open the volume this driver built");
+    let node = volume
+        .lookup("/greeting.txt")
+        .expect("the file the formatter wrote");
+    let mut back = vec![0u8; node.size()];
+    assert_eq!(node.read(0, &mut back).expect("read"), content.len());
+    assert_eq!(&back[..], content, "the driver reads back what it built");
+}

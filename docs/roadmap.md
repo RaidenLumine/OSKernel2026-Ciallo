@@ -202,9 +202,12 @@ Two items, and each names where it is written down rather than restating it.
   rather than rebuilding it, and a change is three tree updates rather than
   one), and the four-leaf transaction that joins them.  RFC 0015 made `write`
   serve it, so the VFS's `write` keeps a Btrfs file's checksums current and
-  `btrfs check --check-data-csum` accepts the volume it leaves.  What is
-  **not** done is mounting Btrfs at boot, so this is a library's write and no
-  program reaches it yet.
+  `btrfs check --check-data-csum` accepts the volume it leaves.  RFC 0016
+  added the formatter and the boot mount, so a boot now builds a Btrfs volume,
+  mounts it at `/btrfs` and reads a file back through the table.  What is
+  **not** done is a volume that takes a commit: the formatter writes none of
+  the free space tree RFC 0014's allocator reads, so the boot's volume is read
+  and not written, and that is the next document's work.
 - **Threads.**  One task is one process.  Nothing needs a second thread today,
   which is why the row is a capability and not a syscall: a thread is a shape
   the scheduler, the address space and the signal record would each have to
@@ -393,9 +396,10 @@ own structure forces:
 The other six answer creates, removals and renames as the old tree's did.
 **Btrfs's checksum tree is built**, which is the COW tree update RFC 0012
 declined to call a paragraph: RFC 0013's checksum update, RFC 0014's allocator
-and the four-leaf transaction that joins them.  What it does not yet have is a
-boot that mounts Btrfs, so `write` serves a program's call and only a
-library's, because no mount hands it one.
+and the four-leaf transaction that joins them.  RFC 0016 gave it a formatter
+and a boot mount, so a boot builds a Btrfs volume and reads it through `/btrfs`;
+what it cannot yet do is commit to that volume, because the formatter writes no
+free space tree.
 
 ### Level 7, the drivers, and Level 7.5, the defects
 

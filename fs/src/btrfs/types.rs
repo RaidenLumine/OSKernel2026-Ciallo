@@ -245,6 +245,23 @@ pub struct NodeHeader {
 /// what the driver did before this was measured against the header.
 pub const NODE_HEADER_SIZE: usize = 101;
 
+/// `BTRFS_MIXED_BACKREF_REV`, and the shift that carries it in a node's flags.
+///
+/// The node header has **no** `backref_rev` field: the revision is
+/// `header.flags >> 56`, measured as `flags 0x0100000000000001` on every node
+/// of a volume `mkfs.btrfs` made -- `WRITTEN` in bit 0 and `1` in the top
+/// byte.  It is load-bearing: `btrfs check` treats a block whose revision is
+/// below this number as a pre-mixed-backref block and looks for a **parent**
+/// ref where this format writes a **root** ref, which it reports as
+/// `parent <bytenr> has no backref item` for every tree block in the volume.
+pub const BTRFS_MIXED_BACKREF_REV: u64 = 1;
+pub const BTRFS_BACKREF_REV_SHIFT: u32 = 56;
+
+/// The `flags` a node on the device carries: `WRITTEN`, and the backref
+/// revision in the top byte.
+pub const NODE_FLAGS_WRITTEN_MIXED_BACKREF: u64 =
+    (BTRFS_MIXED_BACKREF_REV << BTRFS_BACKREF_REV_SHIFT) | 1;
+
 impl NodeHeader {
     pub fn parse(buf: &[u8]) -> Option<Self> {
         if buf.len() < NODE_HEADER_SIZE {

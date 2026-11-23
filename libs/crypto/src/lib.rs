@@ -69,6 +69,7 @@ pub use chacha20::chacha20_keystream;
 pub use constant_time::constant_time_eq;
 pub use crc::crc32;
 pub use crc::crc32c;
+pub use crc::crc32c_table_entry;
 pub use ecdsa::ecdsa_p256_verify;
 pub use ecdsa::parse_ecdsa_der_signature;
 pub use gcm::aes128_gcm_decrypt;

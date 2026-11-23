@@ -133,6 +133,7 @@ its status says which of the two happened.
 | [0013](0013-let-btrfs-update-the-checksum-tree.md) | Proposed | Let Btrfs update the checksum tree a data write invalidates |
 | [0014](0014-let-btrfs-allocate-a-metadata-block.md) | Proposed | Let Btrfs allocate a metadata block, and give one back |
 | [0015](0015-let-a-btrfs-write-answer-through-write.md) | Implemented | Let a Btrfs write answer through `write` |
+| [0016](0016-let-btrfs-build-the-volume-it-boots.md) | Implemented | Let Btrfs build the volume it boots from |
 <!-- rfcs-table:end -->
 
 The table is generated from the documents between the two markers above.  Each

@@ -50,6 +50,29 @@ const SOURCE_VIRTIO: &str = "virtio-blk on pci";
 /// with a path.
 const TMPFS_BYTES: usize = 1024 * 1024;
 
+/// The label the boot's Btrfs volume carries.
+const BTRFS_LABEL: &str = "protofire-btrfs";
+
+/// What the boot writes into its Btrfs volume and reads back.
+///
+/// A string no other file in the tree contains, for the same reason every
+/// other content constant here is: a check that compared a constant against
+/// itself would pass on a volume that was never written.
+const BTRFS_CONTENT: &[u8] = b"the quick brown pyrofox, from btrfs";
+
+/// The path the boot reads out of its Btrfs volume, through the mount table.
+const BTRFS_PATH: &str = "/btrfs/greeting.txt";
+
+/// A Btrfs volume's size: the formatter's own floor, and no more.
+///
+/// The formatter writes eight 4 KiB nodes and no data blocks, so the volume
+/// only has to hold its two chunks; `MIN_VOLUME_BYTES` is where that arithmetic
+/// lands, and a boot that allocated more would be spending startup memory on a
+/// proof.  A device this short has no superblock mirror at 64 MiB, which the
+/// format allows: measured, `btrfs check` accepts a volume this size and this
+/// driver reads it.
+const BTRFS_VOLUME_BYTES: usize = fs::btrfs::MIN_VOLUME_BYTES as usize + 0x20000;
+
 /// The sector the driver's probe writes and reads back.
 ///
 /// The disk's **far end**, the boot's volume is built at block 0 and a
@@ -141,6 +164,7 @@ pub fn mount_everything() -> fs::MountTable {
         .unwrap_or_else(|_| halt());
     mount_disc(&mut namespace);
     mount_nvme(&mut namespace);
+    mount_btrfs(&mut namespace);
 
     arch::serial::write_str("protofire: namespace: ");
     arch::serial::write_str(&fs::mount::describe(&namespace));
@@ -148,6 +172,7 @@ pub fn mount_everything() -> fs::MountTable {
 
     read_the_disc(&namespace);
     read_the_nvme(&namespace);
+    read_the_btrfs(&namespace);
     namespace
 }
 
@@ -296,6 +321,118 @@ fn open_volume(device: alloc::sync::Arc<dyn block::QueuedBlockDevice>) -> fs::py
             arch::serial::write_str("\n");
             halt()
         }
+    }
+}
+
+/// Build a Btrfs volume, mount it, and read a file back through the table.
+///
+/// The volume is **built**, not shipped: [RFC
+/// 0016](../../docs/rfcs/0016-let-btrfs-build-the-volume-it-boots.md) makes a
+/// boot construct the Btrfs volume the way it constructs the PyroFS one, and
+/// the formatter is the half that lets it.  Three uuids are derived from the
+/// label rather than drawn: this crate has no entropy source at this point in
+/// the boot, and the format only asks that they be consistent, so folding the
+/// label is the honest way to say where they came from.
+///
+/// A volume that does not open is **skipped rather than fatal**, for the
+/// reason the NVMe namespace is: the boot's own volume is the one a machine
+/// cannot boot without, and a Btrfs volume built here is a second filesystem
+/// proving a second driver.  A boot that halted because the formatter refused
+/// would be one where a filesystem nobody asked for stopped the power button.
+fn mount_btrfs(namespace: &mut fs::MountTable) {
+    let mut image = alloc::vec![0u8; BTRFS_VOLUME_BYTES];
+    let (fsid, chunk_uuid, dev_uuid) = btrfs_uuids();
+    let files = [fs::btrfs::FormatFile {
+        path: "/greeting.txt",
+        data: BTRFS_CONTENT,
+    }];
+    let used = match fs::btrfs::BtrfsVolume::format(&mut image, fsid, chunk_uuid, dev_uuid, &files)
+    {
+        Ok(used) => used,
+        Err(error) => {
+            arch::serial::write_str("protofire: btrfs format FAILED: ");
+            arch::serial::write_str(error.as_str());
+            arch::serial::write_str("\n");
+            return;
+        }
+    };
+
+    let device: alloc::sync::Arc<dyn block::QueuedBlockDevice> =
+        block::MemoryBlockDevice::new(BTRFS_LABEL, image, false);
+    match fs::btrfs::BtrfsVolume::open(alloc::vec![device]) {
+        Ok(volume) => match namespace.mount("/btrfs", "btrfs", BTRFS_LABEL, volume) {
+            Ok(_) => {
+                arch::serial::write_str("protofire: btrfs volume built, ");
+                arch::serial::write_u32(used as u32);
+                arch::serial::write_str(" byte(s) used, mounted at /btrfs\n");
+            }
+            Err(error) => {
+                arch::serial::write_str("protofire: btrfs mount FAILED: ");
+                arch::serial::write_str(error.as_str());
+                arch::serial::write_str("\n");
+            }
+        },
+        Err(error) => {
+            arch::serial::write_str("protofire: the volume the boot built does not open: ");
+            arch::serial::write_str(error.as_str());
+            arch::serial::write_str("\n");
+        }
+    }
+}
+
+/// Three uuids for the boot's Btrfs volume, folded from the label.
+///
+/// The format only needs them consistent with each other and with its own
+/// items; it never needs them unguessable.  Folding the label through FNV-1a
+/// and stepping it per uuid says exactly where they came from, which a random
+/// draw could not without an entropy source this boot does not have here.
+fn btrfs_uuids() -> ([u8; 16], [u8; 16], [u8; 16]) {
+    let label = BTRFS_LABEL.as_bytes();
+    let fold = |salt: u8| {
+        let mut state: u64 = 0xcbf2_9ce4_8422_2325 ^ salt as u64;
+        for &byte in label {
+            state ^= byte as u64;
+            state = state.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        let mut uuid = [0u8; 16];
+        for (i, chunk) in uuid.chunks_mut(8).enumerate() {
+            let value = state ^ (i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            chunk.copy_from_slice(&value.to_le_bytes());
+        }
+        uuid
+    };
+    (fold(1), fold(2), fold(3))
+}
+
+/// Read the Btrfs volume's file through the mount table.
+///
+/// The same doubt every other read in this file answers: the bytes were put
+/// there by the formatter this boot ran, so a read that returns them came off
+/// the volume through the mount table, and the mount is what proved the path.
+fn read_the_btrfs(namespace: &fs::MountTable) {
+    arch::serial::write_str("protofire: ");
+    arch::serial::write_str(BTRFS_PATH);
+    arch::serial::write_str(" ");
+    match namespace.lookup(BTRFS_PATH) {
+        Ok(node) => {
+            let mut buffer = [0u8; 64];
+            match node.read(0, &mut buffer) {
+                Ok(count) if count == BTRFS_CONTENT.len() && buffer[..count] == *BTRFS_CONTENT => {
+                    arch::serial::write_str("reads back from the volume the boot built\n")
+                }
+                Ok(count) => {
+                    arch::serial::write_str("read ");
+                    arch::serial::write_u32(count as u32);
+                    arch::serial::write_str(" bytes that are not the volume's\n")
+                }
+                Err(error) => {
+                    arch::serial::write_str("FAILED to read: ");
+                    arch::serial::write_str(error.as_str());
+                    arch::serial::write_str("\n")
+                }
+            }
+        }
+        Err(_) => arch::serial::write_str("FAILED to find\n"),
     }
 }
 

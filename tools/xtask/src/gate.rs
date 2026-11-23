@@ -948,7 +948,15 @@ impl Machine {
                 ("protofire: process 1 wrote 9 byte(s) to a stream", true),
                 ("protofire: process 8 read 9 byte(s) from a stream", true),
                 (
-                    "protofire: namespace: pyrofs on / (protofire), tmpfs on /tmp (memory), iso9660 on /cdrom (bootdisc), pyrofs on /data (nvme0n1)",
+                    "protofire: namespace: pyrofs on / (protofire), tmpfs on /tmp (memory), iso9660 on /cdrom (bootdisc), pyrofs on /data (nvme0n1), btrfs on /btrfs (protofire-btrfs)",
+                    true,
+                ),
+                // The volume the boot **built**, mounted and read through the
+                // table.  RFC 0016: a boot has no mkfs, so the formatter is
+                // what makes a Btrfs mount possible, and this line is the
+                // evidence that the mount and its read both happened.
+                (
+                    "protofire: /btrfs/greeting.txt reads back from the volume the boot built",
                     true,
                 ),
                 (
@@ -2435,7 +2443,11 @@ impl Machine {
                     // what turns "the driver asked" into "the device answered".
                     ("protofire: virtio-blk negotiated flush=", false),
                     (
-                        "protofire: namespace: pyrofs on / (protofire), tmpfs on /tmp (memory), iso9660 on /cdrom (bootdisc)",
+                        "protofire: namespace: pyrofs on / (protofire), tmpfs on /tmp (memory), iso9660 on /cdrom (bootdisc), btrfs on /btrfs (protofire-btrfs)",
+                        true,
+                    ),
+                    (
+                        "protofire: /btrfs/greeting.txt reads back from the volume the boot built",
                         true,
                     ),
                     (
@@ -2994,7 +3006,11 @@ impl Machine {
                 // other's.
                 ("protofire: network message(s) taken = ", false),
                 (
-                    "protofire: namespace: pyrofs on / (protofire), tmpfs on /tmp (memory), iso9660 on /cdrom (bootdisc)",
+                    "protofire: namespace: pyrofs on / (protofire), tmpfs on /tmp (memory), iso9660 on /cdrom (bootdisc), btrfs on /btrfs (protofire-btrfs)",
+                    true,
+                ),
+                (
+                    "protofire: /btrfs/greeting.txt reads back from the volume the boot built",
                     true,
                 ),
                 (

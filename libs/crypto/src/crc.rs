@@ -51,10 +51,21 @@ const CRC32C_TABLE: [u32; 256] = [
 pub fn crc32c(data: &[u8]) -> u32 {
     let mut crc: u32 = !0u32;
     for &byte in data {
-        let idx = ((crc & 0xFF) as u8) ^ byte;
-        crc = CRC32C_TABLE[idx as usize] ^ (crc >> 8);
+        crc = crc32c_table_entry(((crc & 0xFF) as u8) ^ byte) ^ (crc >> 8);
     }
     !crc
+}
+
+/// One step of the CRC32C recurrence, by the table's index.
+///
+/// Exported because a format can want the same polynomial with a different
+/// seed and a different tail: Btrfs hashes a directory entry's name with
+/// **seed `!1` and no final inversion**, which is `btrfs_name_hash` and is
+/// not [`crc32c`].  A caller with that rule steps this itself; the table is
+/// here and nowhere else, so a second copy of the polynomial is what the
+/// alternative would cost.
+pub fn crc32c_table_entry(index: u8) -> u32 {
+    CRC32C_TABLE[index as usize]
 }
 
 /// Standard CRC32 (IEEE 802.3 polynomial 0xEDB88320, reflected).

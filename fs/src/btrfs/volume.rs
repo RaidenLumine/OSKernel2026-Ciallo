@@ -30,6 +30,10 @@
 //! - `write` serves that write through the VFS, and a node holds its volume so
 //!   it can: `open` answers an `Arc`, the volume keeps a weak handle to itself,
 //!   and every commit advances the fields the next one plans against.
+//! - Building a volume rather than only reading one: `BtrfsVolume::format`
+//!   writes the measured `--mixed` shape, which is what a boot needs because a
+//!   machine has no `mkfs.btrfs`.  The volume it writes carries no free space
+//!   tree, so it reads and does not commit.
 //!
 //! ## Limitations
 //!
@@ -215,6 +219,32 @@ impl BtrfsVolume {
     /// A reader for this volume's trees.
     fn reader(&self) -> fs::NodeReader<'_> {
         fs::NodeReader::new(&self.devices, &self.chunk_map)
+    }
+
+    /// Build a Btrfs volume in `buf`, holding exactly `files`.
+    ///
+    /// The formatter is [RFC
+    /// 0016](../../../docs/rfcs/0016-let-btrfs-build-the-volume-it-boots.md)'s
+    /// half that a boot needs: `mkfs.btrfs` is what every test in this file
+    /// reads, and a machine has no `mkfs.btrfs`.  The volume it writes is the
+    /// measured `--mixed` shape -- one system chunk, one mixed chunk, every
+    /// tree one leaf -- and the three uuids are arguments because this crate
+    /// has no entropy source.
+    ///
+    /// **No free space tree.**  Measured: a volume built without one opens and
+    /// reads through this driver and `btrfs check` accepts it, and the tree
+    /// RFC 0014's allocator reads is what a *write* needs and a *read* does
+    /// not.  So a volume built here is readable and not committable: a commit
+    /// on it answers the same refusal a volume without a current free space
+    /// tree answers everywhere else in this driver.
+    pub fn format(
+        buf: &mut [u8],
+        fsid: [u8; 16],
+        chunk_uuid: [u8; 16],
+        dev_uuid: [u8; 16],
+        files: &[super::format::FormatFile<'_>],
+    ) -> Result<u64> {
+        super::format::format_with(buf, fsid, chunk_uuid, dev_uuid, files)
     }
 
     /// Where the root tree is now: its address, its level and the

@@ -90,6 +90,7 @@ PROTOFIRE_BTRFS_SMALL="$small" \
 PROTOFIRE_BTRFS_LARGE="$large" \
 PROTOFIRE_BTRFS_OUT="$work/written.btrfs" \
 PROTOFIRE_BTRFS_OUT_WRITE="$work/written-write.btrfs" \
+PROTOFIRE_BTRFS_OUT_FORMAT="$work/formatted.btrfs" \
     "$CARGO" test --offline -p fs --lib -- --ignored btrfs:: ||
     fail "a check against the volume mkfs.btrfs made failed"
 
@@ -107,8 +108,11 @@ if command -v btrfs >/dev/null 2>&1; then
     btrfs check --readonly --check-data-csum "$work/written-write.btrfs" >"$work/check-write.log" 2>&1 ||
         { cat "$work/check-write.log" >&2; fail "btrfs check does not accept the volume the served write left"; }
     printf 'btrfs check accepted the volume the served write left, data checksums included\n'
+    btrfs check --readonly "$work/formatted.btrfs" >"$work/check-format.log" 2>&1 ||
+        { cat "$work/check-format.log" >&2; fail "btrfs check does not accept the volume the driver built"; }
+    printf 'btrfs check accepted the volume the driver built\n'
 else
     fail "btrfs is not installed (btrfs-progs); the foreign judge cannot run"
 fi
 
-printf 'btrfs image check passed: opened a volume mkfs.btrfs made, read its inline and extent files, rebuilt a leaf from its own items, committed a claim, and served a write -- both volumes btrfs check accepts, data checksums included\n'
+printf 'btrfs image check passed: opened a volume mkfs.btrfs made, read its inline and extent files, rebuilt a leaf from its own items, committed a claim, served a write, and built a volume of its own -- every volume btrfs check accepts, and the served write also with data checksums\n'

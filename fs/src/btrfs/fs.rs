@@ -1890,18 +1890,10 @@ pub fn write_node(
     generation: u64,
     node: &mut [u8],
 ) -> Result<(), Error> {
-    if node.len() != node_size as usize || node.len() < NODE_HEADER_SIZE {
+    stamp_node(node, logical, generation)?;
+    if node.len() != node_size as usize {
         return Err(Error::InvalidArgument);
     }
-    // Header fields, at the offsets `struct btrfs_header` has: bytenr at 48,
-    // generation at 80.  owner, nritems and level are the caller's, because
-    // they describe the tree the node belongs to and not the write.
-    node[48..56].copy_from_slice(&logical.to_le_bytes());
-    node[80..88].copy_from_slice(&generation.to_le_bytes());
-    // The checksum covers byte 32 on; the 32-byte csum field is excluded.
-    let computed = crc32c(&node[32..]);
-    node[0..4].copy_from_slice(&computed.to_le_bytes());
-    node[4..32].fill(0);
 
     let copies = map.translate_all(logical);
     if copies.is_empty() {
@@ -1911,6 +1903,30 @@ pub fn write_node(
         let device = devices.get(dev_index).ok_or(Error::InvalidArgument)?;
         write_device_bytes(device, physical, node)?;
     }
+    Ok(())
+}
+
+/// Stamp a node's header for the address and transaction it belongs to.
+///
+/// Split from [`write_node`] because a **formatter** has no device to write
+/// through yet: it builds a whole volume in a buffer, and what it needs from
+/// this half is exactly the three fields a copy-on-write update exists to
+/// change -- `bytenr`, `generation`, and the checksum over the result.  A
+/// `.write`-shaped wrapper around the two would be the same split with a
+/// second function name.
+pub fn stamp_node(node: &mut [u8], bytenr: u64, generation: u64) -> Result<(), Error> {
+    if node.len() < NODE_HEADER_SIZE {
+        return Err(Error::InvalidArgument);
+    }
+    // Header fields, at the offsets `struct btrfs_header` has: bytenr at 48,
+    // generation at 80.  owner, nritems and level are the caller's, because
+    // they describe the tree the node belongs to and not the write.
+    node[48..56].copy_from_slice(&bytenr.to_le_bytes());
+    node[80..88].copy_from_slice(&generation.to_le_bytes());
+    // The checksum covers byte 32 on; the 32-byte csum field is excluded.
+    let computed = crc32c(&node[32..]);
+    node[0..4].copy_from_slice(&computed.to_le_bytes());
+    node[4..32].fill(0);
     Ok(())
 }
 

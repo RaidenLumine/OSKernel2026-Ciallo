@@ -199,9 +199,12 @@ lands and the checksums do not, and `btrfs check` reports it.  That is the
 defect this document exists to prevent, and the judge that caught it three
 times already.
 
-**What is not proven**: a program writing through a mount.  No boot mounts
-Btrfs, so this is a library-level `write` and the mount path is the change
-after it.
+**What is not proven**: a program writing through a mount.  No boot mounted
+Btrfs when this was written, so it was a library-level `write`.  A boot mounts
+one now -- [RFC 0016](0016-let-btrfs-build-the-volume-it-boots.md) builds the
+volume the boot mounts at `/btrfs` -- but that volume carries no free space
+tree, so it reads and does not commit.  A program's `write` reaching this path
+still waits on a formatter that writes one.
 
 ## Where this stands
 
