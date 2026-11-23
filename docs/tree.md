@@ -123,9 +123,11 @@ device to get behind it.
 ### The subsystems, fs, net, power, security, sound, virt
 
 The large things a kernel exists to do, one directory each.  `fs` holds
-the VFS, PyroFS and tmpfs, and the ten Level 6 formats, six writing and
-four (`xfs`, `squashfs`, `erofs` and `btrfs`) reading, with `fuse` a protocol
-whose writes are its server's.  `net` is the protocol stack
+the VFS, PyroFS and tmpfs, and the ten Level 6 formats, all ten writing
+within the scope their own structure allows, with `fuse` a protocol whose
+writes are its server's.  `btrfs` is the largest of them: a reader, a write
+that keeps the checksums current, and a formatter that builds the volume a
+boot mounts and writes through.  `net` is the protocol stack
 Ethernet, ARP, IPv4, IPv6, ICMP, ICMPv6, neighbour discovery, UDP, TCP
 and the connection table, sent through the trait in `devices/netdev`.
 Its files sit in three directories by the layer of the frame each reads,

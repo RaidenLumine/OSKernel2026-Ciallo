@@ -3804,7 +3804,8 @@ one generation -- the extent tree's, the free space tree's, the root tree's
 and the checksum tree's -- with the replaced blocks released and the
 superblock written last.  `scripts/check-btrfs-image.sh` hands the volume it
 left to `btrfs-progs` and reads `btrfs check accepted the volume the served
-write left`, and a fresh mount of the same bytes returns the bytes written.
+write left, data checksums included`, and a fresh mount of the same bytes
+returns the bytes written.
 
 Generalising the plan to N leaves is what this cost, and it found a defect
 that a three-leaf claim could not: the superblock named the **last** block the
@@ -3970,7 +3971,7 @@ and mount it, so no test depends on an image nobody rebuilt:
   write path touches; two more are `#[ignore]`d and driven by the harness
   below.
 - `cargo test -p fs xfs`, `squashfs`, `erofs`, `btrfs`, 16, 46, 26 and 37, and
-  Btrfs has seven more `#[ignore]`d that the image check below drives.
+  Btrfs has nine more `#[ignore]`d that the image check below drives.
 
 **Two foreign judges.**  `sh scripts/check-ntfs-image.sh` makes a volume
 with `mkntfs`, injects a file with `ntfscp`, a name and bytes this tree never
@@ -3991,7 +3992,7 @@ it, and the test fails unless the driver lists both names and reads both
 files' bytes.  Run here:
 
 ```
-btrfs image check passed: opened a volume mkfs.btrfs made, read its inline file and its extent-mapped file
+btrfs image check passed: opened a volume mkfs.btrfs made, read its inline and extent files, rebuilt a leaf from its own items, committed a claim, served a write, and built a volume of its own -- every volume btrfs check accepts, and the served write also with data checksums
 ```
 
 The two shapes are the point.  A small file is an inline extent in the tree
@@ -3999,6 +4000,13 @@ leaf, and a larger one is reached through the chunk map, which on a real
 volume is not the identity.  The check fails on the parser as it was, and on
 either half reverted independently, which is what gives it the standing the
 fixtures did not have.
+
+It has since grown the steps the Btrfs project added: a claim committed and
+released, a served write, and -- RFC 0016 and RFC 0017 -- a volume the driver
+**builds** itself, one read-only and one written twice.  Every one of them is
+judged by `btrfs check`, the served write's and the written volume's with
+`--check-data-csum`, which is the half that reads the data and compares it with
+the checksum tree.
 
 A punch through the interface, the old tree's third section, needs a userspace
 harness this tree does not have yet, and the script says so rather than

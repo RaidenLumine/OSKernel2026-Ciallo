@@ -1,7 +1,8 @@
 //! fs/src/btrfs/volume.rs
 //!
-//! Btrfs filesystem driver: superblock, trees, file/dir I/O, and one named
-//! write into an uncompressed extent.
+//! Btrfs filesystem driver: superblock, trees, file/dir I/O, a write into an
+//! uncompressed extent that keeps its checksums current, and a formatter that
+//! builds the volume a boot mounts.
 //!
 //! ## Supported features
 //!
@@ -30,10 +31,11 @@
 //! - `write` serves that write through the VFS, and a node holds its volume so
 //!   it can: `open` answers an `Arc`, the volume keeps a weak handle to itself,
 //!   and every commit advances the fields the next one plans against.
-//! - Building a volume rather than only reading one: `BtrfsVolume::format`
-//!   writes the measured `--mixed` shape, which is what a boot needs because a
-//!   machine has no `mkfs.btrfs`.  The volume it writes carries no free space
-//!   tree, so it reads and does not commit.
+//! - Building a volume rather than only reading one, because a machine has no
+//!   `mkfs.btrfs`: `BtrfsVolume::format` writes a read-only shape, and
+//!   `BtrfsVolume::format_writable` writes the one a boot mounts -- a regular
+//!   extent, its `EXTENT_CSUM`, and the free space tree a commit reads.  The
+//!   boot mounts the writable one and writes through it.
 //!
 //! ## Limitations
 //!

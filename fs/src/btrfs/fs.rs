@@ -2047,18 +2047,21 @@ fn read_device_bytes(
 }
 
 // The write path.  RFC 0012's scope, and it is the narrowest of the four:
-// the address is reachable through the chunk map, and the data checksum is
-// not, because this driver verifies B-tree nodes and never verifies file data.
+// the address is reachable through the chunk map, and this function moves
+// only the bytes.  Keeping the checksum current is a separate step -- see
+// [`apply_csum_update`] and the transaction in `volume.rs` -- and a caller
+// that uses this one alone leaves the volume's checksums stale.
 
 /// Write `buffer` into a file's existing uncompressed extent, at `offset`.
 ///
 /// The mirror of [`read_file`]'s arithmetic: the same extent walk, the same
-/// chunk-map translation, the bytes put back where they came from.  The name
-/// says what the call costs -- Btrfs checksums every data block, and the
-/// checksum lives in a tree this driver never parses, so the write leaves it
-/// stale.  A volume written this way reads here and fails a scrub, which is
-/// why `write` still refuses and only a caller that names the gap reaches
-/// this.
+/// chunk-map translation, the bytes put back where they came from.  Btrfs
+/// checksums every data block in a tree of its own, so this call moves the
+/// data and **not** the checksum: a volume written this way reads here and
+/// fails a scrub.  That is why it is the raw step rather than the served
+/// write -- [`BtrfsVNode::write`](super::BtrfsVNode) runs this and then the
+/// checksum update and the transaction that commits it, and
+/// `write_unverified` is the name for a caller that wants this step alone.
 pub fn write_extent(
     devices: &[Arc<dyn BlockDevice>],
     chunk_map: &ChunkMap,

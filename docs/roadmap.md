@@ -20,22 +20,31 @@ and the decision the level turned on.
 | 3 | the process model | **done** |
 | 4 | time and randomness | **done** |
 | 5 | the network | **done** |
-| 6 | the filesystems | **done**: all ten formats moved, all ten write; the four that were readers write in the scopes [RFC 0009](rfcs/0009-let-erofs-write-on-the-volumes-it-can-read.md) through [RFC 0012](rfcs/0012-let-btrfs-write-into-an-uncompressed-extent.md) decided |
+| 6 | the filesystems | **done**: all ten formats moved, all ten write; the four that were readers write in the scopes [RFC 0009](rfcs/0009-let-erofs-write-on-the-volumes-it-can-read.md) through [RFC 0017](rfcs/0017-let-the-volume-a-boot-builds-take-a-write.md) decided, and Btrfs's whole project closed |
 | 7 | the drivers | **done but for two placeholders** (VIRGL has no machine to prove; `e1000` and `sound` are reserved, not blocked) |
 | 7.5 | the defects a contributor found | **done**, every one closed with a test that fails without the fix |
-| 8 | the mechanisms the numbers name | **done but for three rows**: introspection seven of nine per [RFC 0007](rfcs/0007-give-the-kernel-a-log-ring-and-a-call-that-reads-it.md), io_uring refused, power, audit and policy five of eleven |
+| 8 | the mechanisms the numbers name | **done but for two rows**: introspection seven of nine per [RFC 0007](rfcs/0007-give-the-kernel-a-log-ring-and-a-call-that-reads-it.md), io_uring refused; the remaining refusals are named under "Decisions not to" |
 | 9 | the programs | **done** |
 | 10 | the device model | **done for this tree**: a handle opens, submits and moves per [RFC 0005](rfcs/0005-let-a-program-give-a-handle-to-another-process.md), the boot's block device is behind the trait per [RFC 0006](rfcs/0006-put-a-device-behind-the-service-trait.md), and the narrowing both named is [RFC 0008](rfcs/0008-narrow-a-handle-before-it-is-given-away.md) |
 
-The one line to read if reading one line: **nothing on these levels is left to
-build, and the three rows Level 8 still shows are each a decision not to**:
-`Ptrace` needs a debugger interface, `Seccomp` a filter, and io_uring a second
-way to do what every call above already does; power, audit and the policy's
-row refuses a hardware interface and a package format this tree does not have.
-Every piece of work the levels named as outstanding is built: Btrfs's checksum
-tree landed through RFC 0012, RFC 0013, RFC 0014 and RFC 0015, and mounting it
-at boot is the step after them rather than a gap in these levels.  Everything
-else on this page is history that says why the state above is the state.
+The one line to read if reading one line: **every level is done, nothing in
+them is left to build, and the two rows Level 8 still shows are decisions not
+to**.  `Ptrace` needs a debugger interface, `Seccomp` a filter, and io_uring a
+second way to do what every call above already does; the rest of the refusals
+are a hardware interface this tree has no machine for and a package format it
+does not have.  The last piece of work these levels named -- Btrfs's checksum
+tree -- closed through RFC 0013 to RFC 0017: the update, the allocator, the
+four-leaf transaction, a `write` that serves it, and a boot that builds a
+writable volume, mounts it at `/btrfs`, writes through it and reads the write
+back.
+
+**That is the levels, and it is not the whole of the old tree.**  What this
+tree does not have is a second question with a different answer, and it is
+answered in [Not in this tree](#not-in-this-tree): about forty modules the
+old kernel carried that this one has no counterpart for, grouped by what they
+do, sized, and each with the reason it is absent rather than owed.  A reader
+who takes "every level is done" for "the old kernel is fully migrated" has
+read one sentence too few, which is why the two answers are stated apart.
 
 ## The measurement, and when it was taken
 
@@ -112,7 +121,7 @@ sh scripts/check-crate-tests.sh            # every crate, its lines, its tests
 sh scripts/check-layering.sh               # the crates and their layers
 ```
 
-The tree is 212,520 lines of Rust across 47 crates, which is
+The tree is 222,514 lines of Rust across 47 crates, which is
 `find . -name '*.rs' -not -path './target/*' -not -path './vendor/*' | xargs cat | wc -l`
 and not the census's sum: that one walks each crate's directory and so counts
 the three machine crates twice, inside `arch/` and on their own.
@@ -159,7 +168,7 @@ the three machine crates twice, inside `arch/` and on their own.
 | `syscall` | numbering, the call context, the validators |
 | `security` | the MAC policy: rules, types, denials |
 | `virtio_core` | queue, feature negotiation, the PCI modern transport |
-| `fs` | the VFS, PyroFS, tmpfs, and the ten Level 6 formats |
+| `fs` | the VFS, PyroFS, tmpfs, the ten Level 6 formats, and the Btrfs formatter a boot builds its `/btrfs` volume with |
 | `virtio_block` | the block driver |
 | `virtio_net` | the network card: two queues, ARP in and out |
 | `net` | the protocol stack: Ethernet, ARP, IPv4 and IPv6, ICMP, UDP, TCP, DNS, TLS, X.509, IPsec, DCCP, the packet filter and multicast forwarding |
@@ -192,26 +201,22 @@ before assuming the tree is complete.
 
 ### Work owed
 
-Two items, and each names where it is written down rather than restating it.
+One item, and it names where it is written down rather than restating it.
 
-- **Btrfs's checksum tree.**  *Done.*  Btrfs checksums every data block in a
-  `KEY_EXTENT_CSUM` item, and the driver once left that tree unparsed, so
-  `write_unverified` wrote bytes whose checksum the volume still had wrong.
-  The copy-on-write update is built: RFC 0013's checksum update, RFC 0014's
-  allocator (the volume carries a free space tree, so the allocator reads one
-  rather than rebuilding it, and a change is three tree updates rather than
-  one), and the four-leaf transaction that joins them.  RFC 0015 made `write`
-  serve it, so the VFS's `write` keeps a Btrfs file's checksums current and
-  `btrfs check --check-data-csum` accepts the volume it leaves.  RFC 0016
-  added the formatter and the boot mount, so a boot now builds a Btrfs volume,
-  mounts it at `/btrfs` and reads a file back through the table.  RFC 0017 made the
-  volume it mounts writable -- a regular extent, its checksum and the free
-  space tree -- so a boot writes through `/btrfs` and reads its own write back.
 - **Threads.**  One task is one process.  Nothing needs a second thread today,
   which is why the row is a capability and not a syscall: a thread is a shape
   the scheduler, the address space and the signal record would each have to
   learn, and a program that wanted one would be the first to say what it needs
-  from the others.
+  from the others.  It is the only item left here, and it is a capability the
+  levels never asked for rather than a piece of one.
+
+**The list that used to sit beside it is closed.**  Btrfs's checksum tree was
+the one subsystem this page called outstanding, and it closed across five
+RFCs: 0013's checksum update, 0014's allocator, the four-leaf transaction,
+0015's `write` that serves it, and 0016's formatter, with 0017 making the
+volume a boot mounts writable. Its record is
+`docs/status.md`'s now, and this page keeps the sentence that says so rather
+than the story.
 
 ### Decisions not to
 
@@ -238,45 +243,58 @@ against the record -- not a commit that serves the number.
 
 ### Not in this tree
 
-The old tree carried subsystems this one has no module for.  None is a level
-on this page and none is blocked on anything above; they are listed because a
-reader who assumes the tree is complete has no other way to find out.
+The old tree carried modules this one has no counterpart for.  None is a level
+on this page and none is blocked on anything above; they are listed here
+because a reader who takes the levels for the whole of the migration has no
+other way to find out that it is not.
 
-The groupings below are by what the code does, and the command that finds
-candidates is at the end of them.
+Every entry was measured against `../protofire` and re-checked here: the size
+is the old module's, and "absent" means a search of this tree finds no
+implementation, not that the name is spelled differently.  The command that
+finds candidates is at the end of the section.
 
-**Storage-adjacent machinery**, in `fs/` of the old tree and absent here:
-partition-table parsing, an installer, LUKS2 and the crypto device it opens,
-a device filesystem, and the image-layout and write-location arithmetic the
-installer used.  What this tree has instead is one volume the boot builds and
-formats through PyroFS; what it does not have is anything that would manage a
-disk an installer had laid out.
+**Storage-adjacent machinery** (old `fs/`): partition tables (68K), an
+installer (52K), LUKS2 (32K) and the crypto device it opens (8K), a device
+filesystem (20K), and the two arithmetic modules the installer used -- the
+image layout and the write locations.  This tree has one volume the boot
+builds and formats through PyroFS, and nothing that would manage a disk an
+installer had laid out.  None of these is a level, and each would need a
+device model this tree has not decided it wants.
 
-**Network protocols**, in `network/` and absent here: SCTP, multipath routing,
-WireGuard, PPP and PPPoE, mDNS, NTP, and the network profiler.  What this tree
-has is Ethernet through TCP and UDP, TLS and X.509, IPsec, DCCP, DHCP, DNS and
-the filter, which is the set its levels needed; what it does not have is the
-long tail of protocols the old tree carried.
+**Network protocols** (old `network/`): SCTP (32K), multipath routing (56K),
+WireGuard (56K), PPP (48K) and PPPoE (24K), mDNS (12K), NTP (8K) and the
+network profiler (16K).  This tree has Ethernet through TCP and UDP, TLS and
+X.509, IPsec, DCCP, DHCP, DNS and the packet filter, which is the set the
+network level needed.  The long tail is absent, and the absence is the
+decision the level made rather than a gap it left.
 
-**Kernel services**, in `kernel/` and absent here: `procfs` and `servicefs`
-(the two synthetic filesystems the old tree exposed state through), an OOM
-handler, a maintenance loop, NMI handling, softirqs, CPU topology, a heartbeat,
-a workload generator and a performance baseline harness.  What this tree does
-instead of the synthetic filesystems is `ListProcesses`, `ListThreads`,
-`ListProcessFaults` and `KernelLog` as calls; what it does not have is a
-`/proc`-shaped namespace.
+**Kernel services** (old `kernel/`): `procfs` (32K) and `servicefs` (24K), the
+two synthetic filesystems the old tree exposed state through; an OOM handler
+(8K); a maintenance loop; NMI handling (4K); softirqs (4K); CPU topology (4K);
+a heartbeat (4K); a workload generator (12K); and the performance-baseline
+harness (16K).  This tree exposes the same state as calls instead --
+`ListProcesses`, `ListThreads`, `ListProcessFaults` and `KernelLog` -- so what
+is missing is a `/proc`-shaped namespace, not the ability to ask.
 
-**Drivers**, in `drivers/` and absent here: Intel HDA audio, and the separate
-keyboard and mouse drivers the old tree had before its USB input path.  The
-`e1000` and `sound` crates here are placeholders with no device to drive, which
-`docs/status.md` records.
+**Drivers** (old `drivers/`): Intel HDA audio, and the separate keyboard and
+mouse drivers the old tree had before its USB input path.  The `sound` and
+`e1000` crates here are placeholders with no device to drive, which is a
+different thing from this list: a placeholder is a name reserved for work this
+tree may do, and an absence is work it decided not to.
+
+**What none of this is.**  Not owed: no level names any of them, no RFC
+decides one, and nothing above blocks on one.  Not refused either: a refusal
+is a syscall number answering `NotImplemented` with a reason, and these are
+modules that were never brought over rather than calls that declined.  They
+are absences, which is the third thing the rule at the top of this section
+keeps apart from the other two.
 
 **How to re-take this list.**  The old tree is at a fixed path and its modules
 are named; the comparison is a `comm` of the two listings, and the absences are
 the old side's names that nothing in this tree matches after the reorganisation
 (`tcp`/`udp` moved into `net/src/transport/`, `virtio_net` into
 `drivers/virtio/net/`, and so on, which is why a name match alone reports false
-misses and the list above was read rather than diffed):
+misses and this list was read rather than diffed):
 
 ```sh
 # Names the old tree had under fs/, network/ and kernel/.
@@ -294,10 +312,13 @@ answers garbage.
 
 The output is a starting point and **not** a verdict.  Run on the tree as it
 stands, it names sixty old modules, and most are false misses: `btrfs`, `ext4`
-and `xfs` are here under `fs/src/`, `tls` and `sctp`-era names moved into
-`net/src/`, and `scheduler` is a directory.  That is why the five groups above
-were read by hand rather than taken from the command's output: the command
-finds the candidates, and the reading is what says which are gone.
+and `xfs` are here under `fs/src/`, `tls` moved into `net/src/`, and
+`scheduler` is a directory.  That is why the four groups above were read by
+hand rather than taken from the command's output: the command finds the
+candidates, and the reading is what says which are gone.  A name that still
+appears somewhere in this tree is not evidence by itself either -- `ntp` once
+matched a word in an unrelated file -- so each absence above was confirmed by
+looking for an implementation and finding none.
 
 ### The syscall census, by family
 
@@ -390,14 +411,19 @@ own structure forces:
   ([RFC 0011](rfcs/0011-let-xfs-write-into-the-extents-a-file-already-has.md)).
 - `btrfs`: an uncompressed extent, with its data checksums kept current
   ([RFC 0012](rfcs/0012-let-btrfs-write-into-an-uncompressed-extent.md),
-  [RFC 0015](rfcs/0015-let-a-btrfs-write-answer-through-write.md)).
+  [RFC 0015](rfcs/0015-let-a-btrfs-write-answer-through-write.md)) and the
+  formatter that builds the volume a boot writes to
+  ([RFC 0016](rfcs/0016-let-btrfs-build-the-volume-it-boots.md),
+  [RFC 0017](rfcs/0017-let-the-volume-a-boot-builds-take-a-write.md)).
 
 The other six answer creates, removals and renames as the old tree's did.
-**Btrfs's checksum tree is built**, which is the COW tree update RFC 0012
-declined to call a paragraph: RFC 0013's checksum update, RFC 0014's allocator
-and the four-leaf transaction that joins them.  RFC 0016 gave it a formatter
-and a boot mount, and RFC 0017 made the volume it mounts writable, so a boot
-builds a Btrfs volume, writes through `/btrfs` and reads the write back.
+**Btrfs's whole project is closed**, which is the COW tree update RFC 0012
+declined to call a paragraph: RFC 0013's checksum update, RFC 0014's
+allocator, the four-leaf transaction that joins them, RFC 0015's `write` that
+serves it, and RFC 0016's formatter.  RFC 0017 made the volume a boot mounts
+writable, so a boot builds a Btrfs volume, writes through `/btrfs` and reads
+the write back -- the last of these levels' work, and the one that had been
+outstanding longest.
 
 ### Level 7, the drivers, and Level 7.5, the defects
 
@@ -413,17 +439,17 @@ in that class survives a green gate.  The five defects and their fixes are in
 
 ### Level 8, the mechanisms the numbers name
 
-The level is done except for three rows, and **each of the three is a
-decision not to**, not missing work:
+The level is done except for two rows, and **each is a decision not to**, not
+missing work:
 
 - `Ptrace` and `Seccomp` need a debugger interface and a syscall filter.
   Neither exists, and a call that answered success would tell a program it had
   been given something it had not.
 - io_uring is a second way to do what every call above already does.
-- Power, audit and the policy's row refuses the two frequency setters and
-  `CpufreqGetTemp` because no architecture here sets a frequency and none
-  reads a temperature, and `InstallPackage` because it names a package format
-  this tree does not have.
+Power, audit and the policy's row, and the rest of the refusals, are the
+"Decisions not to" list above: no architecture here sets a frequency or reads
+a temperature, and `InstallPackage` names a package format this tree does not
+have.
 
 `RFC 0007` served the last mechanism that was missing rather than refused: the
 kernel's log in a ring, read by `KernelLog`.  The seven 3D `Gpu*` calls are

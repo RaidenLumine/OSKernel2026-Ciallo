@@ -89,7 +89,9 @@ All ten are here now, and the four that were readers became writers in the
 scopes their formats allow, which is RFC 0009 through RFC 0012's decision
 rather than a port finishing: `erofs` writes a flat volume, `squashfs` one
 block in place, `xfs` the extents a file already has, and `btrfs` an
-uncompressed extent through a call named for the checksum it leaves stale.
+uncompressed extent whose data checksums it recomputes and commits, with RFC
+0015 to RFC 0017 building the format's own tree update, its allocator, and the
+formatter a boot builds its `/btrfs` volume with.
 What none of them does is a length change, because each format stores a
 length somewhere that every later byte's position is computed from.
 
