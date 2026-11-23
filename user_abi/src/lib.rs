@@ -356,7 +356,9 @@ pub const SYS_SCHED_GET_AFFINITY: usize = SyscallNumber::SchedGetAffinity as usi
 pub const SYS_GET_PID: usize = SyscallNumber::GetPid as usize;
 /// `ListProcesses`, the machine's processes as records.
 pub const SYS_LIST_PROCESSES: usize = SyscallNumber::ListProcesses as usize;
-/// `ListThreads`, one record per process's single thread.
+/// `ThreadSpawn`, a second thread in the caller's process.
+pub const SYS_THREAD_SPAWN: usize = SyscallNumber::ThreadSpawn as usize;
+/// `ListThreads`, one record per thread of every process.
 pub const SYS_LIST_THREADS: usize = SyscallNumber::ListThreads as usize;
 /// `ListProcessFaults`, the faults the kernel has reported.
 pub const SYS_LIST_PROCESS_FAULTS: usize = SyscallNumber::ListProcessFaults as usize;
@@ -1700,7 +1702,7 @@ pub fn sys_list_processes(record: &mut [u8]) -> usize {
     )
 }
 
-/// `list_threads(record, length)`: one record per process's single thread.
+/// `list_threads(record, length)`: one record per thread of every process.
 #[cfg(target_os = "none")]
 pub fn sys_list_threads(record: &mut [u8]) -> usize {
     syscall6(
@@ -1708,6 +1710,28 @@ pub fn sys_list_threads(record: &mut [u8]) -> usize {
         record.as_mut_ptr() as usize,
         record.len(),
         0,
+        0,
+        0,
+        0,
+    )
+}
+
+/// `thread_spawn(entry, argument, stack_top)`: a second thread in this process.
+///
+/// Answers the thread's id, or an error.  The stack is the caller's, and its
+/// **top** is what this takes: a thread starts with its stack pointer there and
+/// grows down, the same convention a program's first instruction sees.
+#[cfg(target_os = "none")]
+pub fn sys_thread_spawn(
+    entry: extern "C" fn(usize) -> !,
+    argument: usize,
+    stack_top: usize,
+) -> usize {
+    syscall6(
+        SYS_THREAD_SPAWN,
+        entry as *const () as usize,
+        argument,
+        stack_top,
         0,
         0,
         0,

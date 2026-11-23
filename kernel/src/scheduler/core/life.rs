@@ -47,14 +47,22 @@ impl Scheduler {
         let parent_pid = self.tasks.get(parent)?.pid();
         let parent_context = *frame;
 
-        // The parent's space, shared frame by frame.  A task with no space is
-        // one sharing the kernel's, which a program never has: a fork of it
-        // would be a fork of nothing.
+        // The parent's **process** space, shared frame by frame.  Read through
+        // the pid rather than off this task: a spawned thread holds none of its
+        // own, and a fork from one has to fork the space its process runs in.
+        // A process with no space at all shares the kernel's, which a program
+        // never has, and a fork of it would be a fork of nothing.
+        //
+        // The child gets a space of its own -- a copy -- and therefore becomes
+        // a **new process** with one thread, which is what POSIX says a fork of
+        // a threaded process does.
+        //
         // Borrowed, not copied: a space owns a growable frame list, and the
         // fork reads it to decide what to share.  A copy would be a second
         // ownership of the same frames, which the pool's co-owner count would
         // then believe was two spaces when there was one.
-        let parent_space = self.tasks.get(parent)?.space.as_ref()?;
+        let holder = self.space_holder(parent_pid)?;
+        let parent_space = self.tasks.get(holder)?.space.as_ref()?;
 
         // The pages this fork is about, read back out of the **parent's** table
         // before it is demoted.
@@ -528,6 +536,80 @@ impl Scheduler {
         Some(pid)
     }
 
+    /// Start a second thread in the calling task's process.
+    ///
+    /// The design RFC 0018 chose, in its smallest form: **the space does not
+    /// move.**  It stays in the task that already holds it and the new task
+    /// runs in the same one, which is why nothing here touches `exec` or the
+    /// page tables.  The two tasks are the same process -- same pid, same
+    /// signal ring, same space -- and differ in the three things a thread
+    /// really is: a context, a state, and a stack.
+    ///
+    /// `entry` and `stack_top` are the caller's, because a kernel that picked
+    /// a stack would be deciding a program's memory layout.  `argument` goes
+    /// into the thread's **first argument register**, and that is not a
+    /// detail: `starting_context` builds a program-entry frame and leaves the
+    /// argument registers zero, so the first version of this had every thread
+    /// write address zero and fault on its first instruction.  Measured as
+    /// `fault at 0x0, write`.
+    ///
+    /// The caller's pid is the process's, and it is what the thread id's
+    /// difference is measured against: `GetPid` in the thread answers the
+    /// process, `ListThreads` names the thread, and a parent waits on the
+    /// process.
+    #[cfg(target_os = "none")]
+    pub fn spawn_thread(
+        &mut self,
+        cpu: usize,
+        entry: usize,
+        argument: usize,
+        stack_top: usize,
+    ) -> Option<u32> {
+        let caller = self.running.get(cpu).copied().flatten()?;
+        let (pid, parent) = {
+            let task = self.tasks.get(caller)?;
+            (task.pid, task.parent)
+        };
+        // A thread of a process that already has one: the pid names the
+        // process, and the tid is a fresh number from the same counter, so a
+        // tid can never equal a live pid that means something else.
+        let tid = self.next_pid;
+        self.next_pid += 1;
+
+        // The spawner's own task, used for everything a thread inherits.  Read
+        // before the new one is built so a lookup that failed cannot leave a
+        // half-copied thread behind.
+        let template = self.tasks.get(caller)?;
+        let identity = (template.user_id, template.group_id);
+        let affinity = template.cpu_affinity;
+        let path = (template.image_path, template.image_path_len);
+        let arguments = (template.arguments, template.arguments_len);
+        let directory = (template.current_dir, template.current_dir_len);
+        let name = (template.process_name, template.process_name_len);
+
+        // A task whose **space is `None`** and whose process holds one: the
+        // space stays where it is, and this task reaches it through the pid.
+        let mut thread = Task::new_without_space("thread", entry, stack_top);
+        thread.name_thread(tid, pid, parent);
+        // The argument, in the register the machine's call convention puts the
+        // first one in.  `arch::set_argument` is the same call the signal
+        // delivery path makes, so a thread entry reads its argument exactly
+        // where a signal handler reads the signal number.
+        arch::set_argument(thread.context_mut(), 0, argument);
+        thread.inherit_identity(identity);
+        thread.inherit_affinity(affinity);
+        thread.image_path = path.0;
+        thread.image_path_len = path.1;
+        thread.arguments = arguments.0;
+        thread.arguments_len = arguments.1;
+        thread.current_dir = directory.0;
+        thread.current_dir_len = directory.1;
+        thread.process_name = name.0;
+        thread.process_name_len = name.1;
+        self.admit_task(thread);
+        Some(tid)
+    }
+
     #[cfg(target_os = "none")]
     pub fn exec_current(
         &mut self,
@@ -565,6 +647,23 @@ impl Scheduler {
             unsafe { space.release() };
             return None;
         };
+        // A spawned thread holds none of its process's space, and an `exec`
+        // from one would make this task a **second** holder of that process's
+        // pages while its sibling still ran the old image in them.  POSIX
+        // answers this by ending every other thread of the process; this
+        // kernel does not do that yet, and a refusal the program can see is
+        // the honest answer until it does.
+        //
+        // Measured to matter: without this, `task.space.replace` would leave
+        // the sibling's pages owned by two tasks, and whichever exited first
+        // would free what the other was still running.
+        if task.space.is_none() {
+            // SAFETY: this space was built by the call chain above and no
+            // instruction since could have installed it, which is
+            // `release`'s contract.
+            unsafe { space.release() };
+            return None;
+        }
         // The space the task ran in before this call, if it had one of its own.
         // `None` means it ran on the kernel's table, which no ring-3 task does;
         // the arm exists so the possibility is stated, and it carries on rather

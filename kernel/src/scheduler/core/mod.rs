@@ -56,6 +56,11 @@ pub const EXIT_HISTORY_LIMIT: usize = 256;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProcessSnapshot {
     pub pid: u32,
+    /// The thread this record describes, which equals `pid` for a process with
+    /// one thread.  `ListThreads` writes it where it used to write the pid, so
+    /// the call's contract -- a record per thread -- is now true rather than
+    /// nearly true.
+    pub tid: u32,
     pub parent: u32,
     /// One of `abi::introspect::PROCESS_STATE_*`.
     pub state: usize,
@@ -309,7 +314,85 @@ impl Scheduler {
     /// The root the task `cpu` runs through, if it has one of its own.
     #[cfg(target_os = "none")]
     pub fn current_root(&self, cpu: usize) -> Option<usize> {
-        self.current(cpu).and_then(Task::root)
+        let index = self.running.get(cpu).copied().flatten()?;
+        self.root_of(index)
+    }
+
+    /// The address space's root for the process `task` belongs to.
+    ///
+    /// A process's space is held by **exactly one** of its tasks, and a
+    /// spawned thread is not the one holding it: this resolves through the
+    /// pid, which is the process's identity, rather than reading the task's
+    /// own field.  A thread that read its own field would answer `None` and
+    /// the switch would install the kernel root under it.
+    ///
+    /// A task with no space at all, which is the host's and the boot's own
+    /// machine-code programs', answers `None`, and the switch installs the
+    /// kernel root for it.
+    #[cfg(target_os = "none")]
+    pub fn root_of(&self, task: usize) -> Option<usize> {
+        let pid = self.tasks.get(task)?.pid;
+        self.space_holder(pid)
+            .and_then(|holder| self.tasks.get(holder))
+            .and_then(Task::root)
+    }
+
+    /// The task of process `pid` that holds the space, if one does.
+    ///
+    /// Exactly one at a time: creating a process gives its first task the
+    /// space, and a thread leaves it where it is.  A holder that exits hands
+    /// it to a sibling, so a lookup that ran between the two would find none
+    /// only for a process that has finished entirely.
+    #[cfg(target_os = "none")]
+    pub(crate) fn space_holder(&self, pid: u32) -> Option<usize> {
+        self.tasks
+            .iter()
+            .position(|held| held.pid == pid && held.space.is_some())
+    }
+
+    /// A surviving task of process `pid`, other than `leaving`.
+    ///
+    /// The task an exiting holder hands its space to.  `None` when this was
+    /// the process's last task, which is the ordinary one-thread case and the
+    /// one where the space really does go back to the pool.
+    ///
+    /// A finished sibling is not a survivor: its own exit already ran, and
+    /// handing a space to a task nothing will run would leak it.
+    ///
+    /// A sibling another CPU is **running** is a survivor, and the first
+    /// version of this line excluded it, which was the whole defect this
+    /// function exists to avoid: the leaving thread would have released its
+    /// process's pages while a sibling was executing out of them.  Handing a
+    /// space to a task mid-flight is safe because the transfer and the
+    /// sibling's own space lookups both happen under the scheduler's lock, so
+    /// the sibling never reads the field this writes.
+    #[cfg(target_os = "none")]
+    pub(crate) fn surviving_thread(&self, leaving: usize, pid: u32) -> Option<usize> {
+        self.tasks.iter().enumerate().find_map(|(index, held)| {
+            (index != leaving && held.pid == pid && held.state != State::Finished).then_some(index)
+        })
+    }
+
+    /// The address space of the process the task `task` belongs to.
+    ///
+    /// The mutable counterpart of [`Self::root_of`], and the same rule: the
+    /// space belongs to the **process**, so it is found through the pid and
+    /// not read off the task.  A thread that mapped a page through its own
+    /// (absent) field would fault the first time it used the mapping, and the
+    /// fault's address would be the page it had just asked for.
+    ///
+    /// This walks a small vector to find the holder.  Every caller here is a
+    /// syscall or a fault, none is a hot path, and the alternative -- an index
+    /// kept beside the pid -- is a second fact that can disagree with the
+    /// first.
+    #[cfg(target_os = "none")]
+    pub(crate) fn space_of(
+        &mut self,
+        task: usize,
+    ) -> Option<&mut crate::address_space::AddressSpace> {
+        let pid = self.tasks.get(task)?.pid;
+        let holder = self.space_holder(pid)?;
+        self.tasks.get_mut(holder)?.space.as_mut()
     }
 
     /// Record that `cpu` is running `task`.
@@ -389,10 +472,14 @@ impl Scheduler {
     }
 
     /// The status a process exited with, if a task with that id exists.
+    ///
+    /// The main thread's, for the reason `consume_exit_status` gives: a
+    /// spawned thread's exit is its own and never answers a question about the
+    /// process.
     pub fn exit_status(&self, pid: u32) -> Option<Option<usize>> {
         self.tasks
             .iter()
-            .find(|task| task.pid == pid && !task.status_reported)
+            .find(|task| task.pid == pid && task.tid == task.pid && !task.status_reported)
             .map(Task::status)
     }
 
@@ -438,6 +525,7 @@ impl Scheduler {
             .iter()
             .map(|task| ProcessSnapshot {
                 pid: task.pid,
+                tid: task.tid,
                 parent: task.parent,
                 state: match task.state {
                     State::Runnable => abi::introspect::PROCESS_STATE_RUNNABLE,
@@ -617,6 +705,10 @@ impl Scheduler {
     }
 
     /// The CPUs `pid` may run on, or `None` when no task has that pid.
+    ///
+    /// Any task of the process answers: a spawned thread inherits the mask its
+    /// process had, and a pin is the process's, so a caller that read a
+    /// sibling's copy would get the same number.
     pub fn affinity_of(&self, pid: u32) -> Option<u64> {
         self.tasks
             .iter()
@@ -630,10 +722,20 @@ impl Scheduler {
     /// contract is "store what you are given", and a task that could run
     /// nowhere would be a task the scheduler never selects, which is a
     /// livelock dressed as a pin.
+    ///
+    /// **Every** task of the process is pinned, not just the first found: the
+    /// pin is the process's, and leaving a spawned thread on the old mask would
+    /// be a process that answered one affinity and ran on another.  The answer
+    /// is the mask the process had, read from the first task.
     pub fn set_affinity_of(&mut self, pid: u32, mask: u64) -> Option<u64> {
-        let task = self.tasks.iter_mut().find(|task| task.pid == pid)?;
-        let previous = task.cpu_affinity;
-        task.cpu_affinity = mask;
+        let previous = self
+            .tasks
+            .iter()
+            .find(|task| task.pid == pid)
+            .map(|task| task.cpu_affinity)?;
+        for task in self.tasks.iter_mut().filter(|task| task.pid == pid) {
+            task.cpu_affinity = mask;
+        }
         Some(previous)
     }
 
@@ -641,7 +743,8 @@ impl Scheduler {
     ///
     /// The walk is the ring's own: a delivery to a handler is not here, and
     /// it should not be, because a signal a handler owns is not one a
-    /// descriptor's reader takes.
+    /// descriptor's reader takes.  The ring is the process's, so any task of
+    /// it answers.
     pub fn pending_signal_in(&self, pid: u32, mask: u32) -> bool {
         self.tasks
             .iter()

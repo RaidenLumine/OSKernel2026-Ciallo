@@ -1558,6 +1558,16 @@ impl Machine {
                     true,
                 ),
                 ("protofire: a narrowed handle refused a write", true),
+                // RFC 0018's proof, as a line only a real second task could
+                // print: a thread the kernel spawned wrote a byte into a page
+                // this process mapped, and the process read it back **after**
+                // the thread exited.  A design that shared nothing reads the
+                // greeting's byte instead, and one that freed the process's
+                // pages at a thread's exit faults before reaching this line.
+                (
+                    "protofire: a thread outlived its process's main thread",
+                    true,
+                ),
                 // The affinity exercise: the pin stored, read back, and
                 // inherited by a fork.  The line is the whole of the three,
                 // and the child's exit is pinned below: a scheduler that
@@ -1894,6 +1904,17 @@ impl Machine {
                         true,
                     ),
                     ("protofire: a narrowed handle refused a write", true),
+                    // RFC 0018's proof, as a line only a real second task could
+                    // print: a thread the kernel spawned wrote a byte into a
+                    // page this process mapped, and the process read it back
+                    // **after** the thread exited.  A design that shared
+                    // nothing reads the greeting's byte instead, and one that
+                    // freed the process's pages at a thread's exit faults
+                    // before reaching this line.
+                    (
+                        "protofire: a thread outlived its process's main thread",
+                        true,
+                    ),
                     // The affinity exercise, for the reason the first list's
                     // comment gives.
                     ("protofire: pinned a process and read its mask back", true),
@@ -3199,6 +3220,16 @@ impl Machine {
                     true,
                 ),
                 ("protofire: a narrowed handle refused a write", true),
+                // RFC 0018's proof, as a line only a real second task could
+                // print: a thread the kernel spawned wrote a byte into a page
+                // this process mapped, and the process read it back **after**
+                // the thread exited.  A design that shared nothing reads the
+                // greeting's byte instead, and one that freed the process's
+                // pages at a thread's exit faults before reaching this line.
+                (
+                    "protofire: a thread outlived its process's main thread",
+                    true,
+                ),
                 // The affinity exercise: the pin stored, read back, and
                 // inherited by a fork.  The line is the whole of the three,
                 // and the child's exit is pinned below: a scheduler that

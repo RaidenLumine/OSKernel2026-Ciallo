@@ -1,6 +1,6 @@
 # RFC 0018: Let a process have a second thread
 
-- **Status:** Proposed
+- **Status:** Implemented
 - **Author(s):** Raiden Lumine <2557597107@qq.com>
 - **Date:** 2026-11-23
 - **Supersedes:** none
@@ -75,12 +75,20 @@ moves from the task to the process it belongs to.
 
 ### What moves
 
-1. **The space becomes shared.**  `Task.space: Option<AddressSpace>` becomes a
-   handle to a space owned per process, reference-counted so that the last
-   thread out releases it.  This is the change with the most reach: eighteen
-   call sites read `task.space` today (mapping, brk, faults, the switch), and
-   each either takes `&mut` through the handle or must refuse when it is shared
-   and the operation cannot be.
+1. **The space becomes the process's, and does not move.**  `Task.space`
+   stays where it is, in the one task that holds it; what changes is that every
+   lookup -- the switch's root, a fault's resolver, `Mmap`, `Brk`, `exec`,
+   `fork` -- resolves it **through the pid** rather than reading the running
+   task's own field.  A spawned thread carries `None` and reaches its process's
+   pages through that lookup, which is why no page-table code changed at all.
+
+   This is a correction to the first draft of this document, which moved the
+   space into a per-process slot table with an owner count.  That version
+   worked on x86_64 and broke aarch64's `init`, and the slot bookkeeping around
+   `exec` is where the break lived; keeping the space in the task has no such
+   bookkeeping to get wrong.  The attempt's finding is recorded below rather
+   than deleted, because the reasoning that led to the simpler shape is the
+   useful part.
 
 2. **Identity splits.**  `Task` gains `tid` beside `pid`.  `GetPid` answers the
    **process** id and stays what it was.  A new call answers the thread id, and
@@ -93,14 +101,19 @@ moves from the task to the process it belongs to.
    kernel that picked one would be deciding a program's memory layout.
 
 4. **Exit is per thread, and the process outlives the last one.**  A thread's
-   `Exit` finishes that thread and wakes whoever joins it; the process's space
-   is released when the **last** thread leaves.  A process's status is its main
-   thread's, which is what a `WaitProcessOf` names.
+   `Exit` finishes that thread and wakes whoever joins it.  The **space**
+   stays in one task of the process; when the task holding it exits, the space
+   passes to a surviving sibling rather than back to the pool, and only the
+   last thread out releases it.  A process's status is its **main thread's**,
+   which is `tid == pid`, and which is what a `WaitProcessOf` names: a spawned
+   thread's exit finishes its task and leaves `status` unset, so a wait cannot
+   mistake it for the process ending.
 
 5. **Signals reach the process.**  `send_signal_to` keeps taking a pid and
-   queues into the **process's** ring, which is why the ring moves with the
-   space rather than staying per task: a thread that took a signal another
-   thread's sender meant would be a signal delivered to the wrong task.
+   queues into the **process's** ring, which lives in the main thread
+   (`tid == pid`) rather than in whichever task the search meets first: a
+   sibling has its own ring that nothing reads, so a signal queued there would
+   be a signal delivered to nobody.
 
 ### What does not move
 
@@ -157,45 +170,86 @@ for more and should not find it.
 
 One new syscall number, 203, and no change to any number that serves.  A
 program that never calls `ThreadSpawn` sees exactly what it saw: one thread per
-process, `GetPid` unchanged, `ListThreads` answering one record.  `docs/status.md`'s
-paragraph saying one task is one thread moves with the change, and
-`docs/roadmap.md`'s "Work owed" loses its last item.
+process, `GetPid` unchanged, `ListThreads` answering one record per process
+because each process has one thread.  `docs/status.md`'s paragraph saying one
+task is one thread has moved with the change, and `docs/roadmap.md`'s "Work
+owed" is now empty.
 
 The census does not move: this is a new number in a range that is not frozen,
 not a renumbering.
 
+## Where this stands
+
+Implemented.  `ThreadSpawn` is served at 203, `Task` carries `tid` beside
+`pid`, and the space stays in the one task that holds it -- a spawned thread
+carries none and reaches its process's pages through `Scheduler::root_of` and
+`Scheduler::space_of`, which resolve by pid.  The exit path hands the space to
+a surviving sibling and releases only when the last thread leaves.
+
+Measured on all three machines: x86_64 prints 231 required lines, aarch64 197
+(three boots, three passes), riscv64 180, and each prints
+
+```
+protofire: a thread outlived its process's main thread
+```
+
+with `address spaces reaped 26` for 27 exits on x86_64 and aarch64.  The host
+suite is 322 tests, five of them this change's.
+
+Two mutations were measured.  Releasing the space at a thread's exit turns the
+boot red, with the surviving thread faulting in the page that was freed
+(`fault at 0x80400000dd, read, not mapped`).  Counting a thread's exit as a
+process exit turns the boot's statuses line red, which is the defect the gate
+caught before any machine was asked about it.
+
 ## How this is proven
 
 **The host tests.**  The scheduler's own suite, which builds tasks without a
-machine, gains: two tasks over one space; the first to exit leaves the space
-alive; the last releases it once; and a signal sent to the process reaches the
-ring whichever thread is running.
+machine, gains five: a thread shares its process's pid and has a tid of its
+own; a listing names each thread by its tid while a wait names the process; a
+thread's exit does not answer for its process; a signal sent to a process
+reaches its ring and not a sibling's; and a pin applies to every thread of a
+process.
 
-**The boot's line.**  A program the boot starts spawns a thread, both write to
-one page, and each reads the other's value before exiting; the boot prints the
-tid the call answered and the two values.  A thread that shared nothing prints
-two different values and fails, which is the defect this document exists to
-prevent.
+**The boot's line.**  The ordering is the proof, and it is deliberately the
+opposite of the obvious one.  `init` writes a byte into a page, spawns a
+thread, and **exits** -- and only then does the spawned thread read the page
+and write it back.  A kernel that released a process's pages when any thread
+of it exited has freed them before the thread ran, and the thread's first
+access faults at an address that was valid a moment before.
+
+This was measured, and it is why the ordering is what it is: the first version
+of this exercise had the *thread* write and the main thread read, and the
+mutation below **passed it**.  A spawned thread holds no space, so "let the
+exiting thread release it" was a no-op in that shape.  With the ordering
+reversed the same mutation fails with `fault at 0x80400000dd, read, not
+mapped`, the surviving thread dying in the page that was freed beneath it.
 
 **The accounting.**  The boot's existing `address spaces reaped` line must
-still equal the number of **processes**, not threads, or the release counted
-one space twice.
+still equal the number of **processes**, not threads.  Measured: 27 exits, 26
+address spaces, on both x86_64 and aarch64.
 
-**The mutation.**  Let the first exiting thread release the space, and the
-survivor faults: the boot line above goes red and the fault's address is the
-page the two threads shared.
+**The mutation.**  Let the exiting holder release the space instead of handing
+it to a sibling, and the boot line above goes red; measured, with the fault
+address in the page the two threads shared.
+
+**The gate caught one defect of its own.**  Counting every `Finished` task as
+a process exit put pid 1 in the statuses line twice -- once with the
+program's status and once with the thread's -- and the boot's own statuses
+line refused it.  The rule that fixed it is `tid == pid`, and it is now what
+every process-level question asks.
 
 ## What an attempt found
 
 An implementation was written and reverted in the same session, and the
-reasons are worth keeping because they are this design's real cost.
+reasons are worth keeping because they are this design's real cost.  The
+second attempt kept both findings and changed the shape, and it landed.
 
 **The space table worked, and the boot proved it on x86_64.**  Moving
 `AddressSpace` out of `Task` into a per-process slot table with an owner count
 took sixteen call sites, the exit path, the reap path and `exec`, and x86_64
 booted through it with all 230 lines: a thread spawned, wrote a page the main
-thread read, and `ListThreads` named it by its own id.  That half is real and
-this document's design is sound.
+thread read, and `ListThreads` named it by its own id.
 
 **Two things it exposed that the design did not predict:**
 
@@ -215,27 +269,49 @@ aarch64's `init` faulted at `rsp 0x8040007b00` writing a page the kernel had
 left read-only, at `rip 0x8040000234` -- within the first 0x50 bytes of the
 image, before any of the thread exercise ran.  Three variants of the `exec`
 path were tried (new slot, in-place replace, replace-then-release-after-switch)
-and none recovered it; reverting the whole change did.  The defect is in how
-the space table interacts with `exec` on that machine and it was not found in
-the time the attempt had.
+and none recovered it; reverting the whole change did.  The defect was in how
+the space table interacted with `exec` on that machine.
 
-So the implementation is **not** landed.  What this leaves the next attempt:
-the x86_64 half is a worked design; the aarch64 `exec` interaction is the open
-question, and a probe that prints an address space's page permissions
-immediately after `exec` on aarch64 is where to start.
+**The second attempt did not move the space at all, and that was the fix.**
+Measured before starting: the reverted tree booted aarch64 three times out of
+three, so the fault was the change's and not an intermittent machine.  With
+the space left in the task that holds it and every lookup resolved through the
+pid, all three machines boot green -- aarch64 three of three, and the same
+26-address-spaces-for-27-exits accounting as x86_64.  The lesson is not that
+the table was unsound; it is that the table's bookkeeping was a second fact
+about who owns what, and the pid already answers that question.
+
+**The proof needed two attempts as well.**  The first ordering -- thread
+writes, main thread reads -- passed the mutation that releases the space at any
+thread's exit, because a spawned thread holds nothing to release.  Reversing
+the ordering, so the main thread exits first and the spawned thread touches
+the page afterwards, made the same mutation fail.  A proof that a mutation
+cannot break is not a proof.
 
 ## Unresolved questions
 
 - **What a `fork` from a threaded process does with the other threads.**  This
   document takes the POSIX answer, which is that the child has only the calling
-  thread, and does not copy their stacks.  Whether the kernel should refuse a
-  fork when other threads exist -- because a child with a lock held and no
-  thread to release it is a deadlock -- is a decision this document leaves to
-  the first program that does it.
+  thread and its own copy of the space, and does not copy their stacks.  The
+  child is a new **process** with one thread, so the other threads of the
+  parent do not exist in it at all.  Whether the kernel should refuse a fork
+  when other threads exist -- because a child with a lock held and no thread to
+  release it is a deadlock -- is a decision this document leaves to the first
+  program that does it.
+- **What an `exec` from a spawned thread does.**  This document **refuses**
+  it, and the refusal is stated rather than accidental: the calling task holds
+  no space, so an exec would make it a second holder of its process's pages
+  while the sibling still ran the old image in them.  POSIX answers by ending
+  every other thread of the process, and this kernel does not do that yet.  A
+  later document could take the POSIX shape, which is a signal to every
+  sibling and a wait for them to stop.
 - **Whether a thread may exit without joining.**  A detached thread is a thread
   whose exit frees its stack and not its process's space.  This document
   requires a join, because the alternative is a stack nobody can say when to
-  reclaim.
-- **The stack's guard.**  A caller passes a stack range; whether the kernel
-  maps a guard page below it is a memory-layout decision this document does not
-  make.
+  reclaim.  There is no `ThreadJoin` in this change at all: a thread's exit
+  finishes its task, and a program that wants to wait for one spins on the
+  memory it shares, which is what `init`'s exercise does.
+- **The stack's guard.**  A caller passes a stack top; whether the kernel maps
+  a guard page below it is a memory-layout decision this document does not
+  make.  The kernel checks the top byte against the page tables, which refuses
+  a stack no task has, and nothing more.

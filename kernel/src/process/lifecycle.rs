@@ -263,6 +263,52 @@ pub(crate) fn serve_lifecycle(
         });
     }
 
+    // A second thread in the caller's own process.
+    //
+    // Three words, and each is a decision the kernel refuses to make for the
+    // program: where the thread starts, what it is handed, and which stack it
+    // runs on.  The stack's top is checked to be a byte the caller actually
+    // has and may write, because a thread whose stack is not mapped would
+    // fault on its first push and the fault would name a page the program had
+    // been told was fine.
+    //
+    // The answer is the thread's id, which is **not** `GetPid`'s answer: the
+    // process keeps its id, and this names the unit of scheduling.
+    if number == SyscallNumber::ThreadSpawn as usize {
+        let entry = call.arguments[0];
+        let argument = call.arguments[1];
+        let stack_top = call.arguments[2];
+        if entry == 0 || !crate::address_space::is_user_range(entry, 1) {
+            return Some(CallOutcome::Return(abi::syscall::encode_error(
+                abi::Error::InvalidArgument,
+            )));
+        }
+        // One byte at the top of the stack, not the whole extent: the caller
+        // owns its layout, and validating how much stack a thread uses would
+        // be the kernel deciding that for it.
+        if stack_top == 0 || !crate::address_space::user_range(stack_top - 1, 1, true) {
+            return Some(CallOutcome::Return(abi::syscall::encode_error(
+                abi::Error::InvalidArgument,
+            )));
+        }
+        let cpu = crate::per_cpu::current_slot();
+        return Some(
+            match crate::scheduler::spawn_thread(cpu, entry, argument, stack_top) {
+                Some(tid) => {
+                    arch::serial::write_str("protofire: thread ");
+                    arch::serial::write_u32(tid);
+                    arch::serial::write_str(" started in process ");
+                    arch::serial::write_u32(caller.unwrap_or(0));
+                    arch::serial::write_str(" at ");
+                    arch::serial::write_hex(entry as u64);
+                    arch::serial::write_str("\n");
+                    CallOutcome::Return(tid as usize)
+                }
+                None => CallOutcome::Return(abi::syscall::encode_error(abi::Error::OutOfMemory)),
+            },
+        );
+    }
+
     // Waiting for a process to end.
     //
     // This boot has one process tree, the programs the kernel started, all

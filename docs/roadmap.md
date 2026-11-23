@@ -201,19 +201,16 @@ before assuming the tree is complete.
 
 ### Work owed
 
-One item, and it names where it is written down rather than restating it.
+Nothing.  The last item was threads, and it landed.
 
-- **Threads.**  One task is one process.  Nothing needs a second thread today,
-  which is why the row is a capability and not a syscall: a thread is a shape
-  the scheduler, the address space and the signal record would each have to
-  learn, and a program that wanted one would be the first to say what it needs
-  from the others.  It is the only item left here, and it is a capability the
-  levels never asked for rather than a piece of one.
-  [RFC 0018](rfcs/0018-let-a-process-have-a-second-thread.md) proposes the
-  shape and is **Proposed, not Implemented**: an attempt landed the space
-  table and proved it on x86_64, then broke aarch64's `init` at its own stack
-  and was reverted, and the document keeps what that found so the next attempt
-  starts from it rather than from the beginning.
+- **Threads.**  [RFC 0018](rfcs/0018-let-a-process-have-a-second-thread.md) is
+  **Implemented**: `ThreadSpawn` starts a second task in the caller's process,
+  the two numbers it introduces split what a process owns from what a thread
+  owns, and the boot proves on all three machines that a spawned thread
+  outlives the process's main thread and still reads the page they shared.  The
+  attempt the RFC records had moved the address space into a per-process table
+  and broken aarch64; the shape that landed keeps the space in the one task
+  that holds it, which is why it is the one the RFC now describes.
 
 **The list that used to sit beside it is closed.**  Btrfs's checksum tree was
 the one subsystem this page called outstanding, and it closed across five

@@ -294,13 +294,16 @@ fn list_threads(call: arch::CallFrame) -> CallOutcome {
             process.status,
             usize::from(process.status_reported),
             process.last_cpu,
-            process.pid as usize,
+            // The thread id, which is `pid` for a process with one thread and
+            // its own number for a spawned one.  Before RFC 0018 this repeated
+            // the pid, because there was only one number to write.
+            process.tid as usize,
         );
         write_process(destination, index, &entry);
     }
     arch::serial::write_str("protofire: listed ");
     arch::serial::write_u32(count as u32);
-    arch::serial::write_str(" thread(s), one per process\n");
+    arch::serial::write_str(" thread(s)\n");
     CallOutcome::Return(count)
 }
 

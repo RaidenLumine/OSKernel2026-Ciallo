@@ -208,11 +208,17 @@ impl Scheduler {
 
     /// Consume the exit status of `pid`, if a wait for that process may take
     /// it.
+    ///
+    /// The **main thread's** status, which is `tid == pid`: a spawned thread
+    /// that exits finishes its task and leaves `status` `None`, so a search
+    /// that did not exclude it would find the sibling first, answer `NotYet`,
+    /// and park a parent beside a process whose main thread had already
+    /// finished.
     pub(crate) fn consume_exit_status(&mut self, pid: u32) -> PidWait {
         match self
             .tasks
             .iter()
-            .position(|task| task.pid == pid && !task.status_reported)
+            .position(|task| task.pid == pid && task.tid == task.pid && !task.status_reported)
         {
             Some(index) => match self.tasks[index].status {
                 Some(status) => {
@@ -240,10 +246,15 @@ impl Scheduler {
         signal: usize,
         payload: usize,
     ) -> Result<(), abi::Error> {
+        // The **main thread**, which is `tid == pid`: the signal ring belongs
+        // to the process, and RFC 0018 puts it there rather than per task, so
+        // a signal sent to the process must reach the ring whichever thread
+        // happens to be running.  A search that took the first task with the
+        // pid could land on a spawned sibling whose own ring nothing reads.
         let target = self
             .tasks
             .iter_mut()
-            .find(|task| task.pid == pid)
+            .find(|task| task.pid == pid && task.tid == task.pid)
             .ok_or(abi::Error::NotFound)?;
         // A signal with an installed handler, and unblocked, is **delivered**
         // rather than queued: the target's context is redirected at its next
@@ -346,7 +357,14 @@ impl Scheduler {
         descriptor: crate::syscall::table::Descriptor,
         rights: u32,
     ) -> Result<(), (abi::Error, crate::syscall::table::Descriptor)> {
-        let Some(target) = self.tasks.iter_mut().find(|task| task.pid == pid) else {
+        // The main thread's mailbox: the handle a process receives is the
+        // process's, and a spawn that put it in a sibling's box would leave it
+        // there, because only the main thread's `ReceiveHandle` reads.
+        let Some(target) = self
+            .tasks
+            .iter_mut()
+            .find(|task| task.pid == pid && task.tid == task.pid)
+        else {
             return Err((abi::Error::NotFound, descriptor));
         };
         target.push_handle(descriptor, donor_pid, rights)?;

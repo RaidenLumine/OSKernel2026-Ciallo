@@ -397,13 +397,26 @@ pub enum SyscallNumber {
     /// completion, and a user pointer never enters a request.  Reads serve;
     /// a write is refused until the narrowing decision RFC 0005 holds open.
     ServiceSubmitBytes = 202,
+    /// thread_spawn, start a second thread in the caller's process (#203).
+    ///
+    /// Three words: where the thread starts, the argument it receives, and the
+    /// **top** of the stack it runs on.  The caller supplies the stack because
+    /// a kernel that picked one would be deciding a program's memory layout,
+    /// and the argument is written into the thread's first argument register
+    /// rather than left as whatever the context builder left there, which was
+    /// zero and faulted a thread at its first instruction.
+    ///
+    /// The answer is the thread's own id, not the process's: RFC 0018 splits
+    /// the two, `GetPid` keeps answering the process, and this number is what
+    /// a listing reports and a join will name.
+    ThreadSpawn = 203,
 }
 
 /// How many syscall numbers this build serves.
 ///
 /// The dispatch table is sized by it and a program's `SYSCALL_COUNT` must not
 /// exceed it, so it is public: it is the number both sides agree on.
-pub const PUBLIC_SYSCALL_COUNT: u32 = SyscallNumber::ServiceSubmitBytes as u32 + 1;
+pub const PUBLIC_SYSCALL_COUNT: u32 = SyscallNumber::ThreadSpawn as u32 + 1;
 
 #[cfg(test)]
 mod tests {
@@ -418,10 +431,7 @@ mod tests {
     /// nothing in the build says why.
     #[test]
     fn the_public_range_ends_at_the_last_number() {
-        assert_eq!(
-            PUBLIC_SYSCALL_COUNT,
-            SyscallNumber::ServiceSubmitBytes as u32 + 1
-        );
+        assert_eq!(PUBLIC_SYSCALL_COUNT, SyscallNumber::ThreadSpawn as u32 + 1);
         // The last number this build serves, pinned so that appending one is a
         // deliberate edit here rather than a count that moved on its own.  The
         // service numbers are the tail, and nothing about where they sit makes
@@ -433,6 +443,7 @@ mod tests {
         assert_eq!(SyscallNumber::SendHandle as u32, 200);
         assert_eq!(SyscallNumber::ReceiveHandle as u32, 201);
         assert_eq!(SyscallNumber::ServiceSubmitBytes as u32, 202);
+        assert_eq!(SyscallNumber::ThreadSpawn as u32, 203);
     }
 
     /// A number, once assigned, never moves.

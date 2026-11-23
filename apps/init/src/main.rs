@@ -54,6 +54,24 @@ use user_abi::MMAP_BYTES;
 /// would be a name nothing reads.
 #[cfg(target_os = "none")]
 const SECTOR_BYTES: usize = 512;
+
+/// The byte the spawned thread writes into the page both threads share.
+///
+/// A value no other write in this program uses.  The main thread reads it back
+/// after the thread has exited, so a read of this byte can only have come
+/// through the one page two tasks mapped.
+#[cfg(target_os = "none")]
+const THREAD_BYTE: u8 = 0x5a;
+
+/// The stack the spawned thread runs on: its top, in a page the main thread
+/// maps for it.
+///
+/// A thread starts with its stack pointer at the top and grows down.  The page
+/// it lands in must be one this process mapped writable **before** the spawn,
+/// because the kernel checks the top byte against the page tables and refuses
+/// a stack no task owns.
+#[cfg(target_os = "none")]
+const THREAD_STACK_TOP_OFFSET: usize = MMAP_BYTES;
 #[cfg(target_os = "none")]
 use user_abi::OPEN_READ;
 #[cfg(target_os = "none")]
@@ -121,6 +139,8 @@ use user_abi::sys_get_file_flags;
 use user_abi::sys_get_host_name;
 #[cfg(target_os = "none")]
 use user_abi::sys_get_peer_name;
+#[cfg(target_os = "none")]
+use user_abi::sys_get_pid;
 #[cfg(target_os = "none")]
 use user_abi::sys_get_random;
 #[cfg(target_os = "none")]
@@ -318,6 +338,48 @@ fn panic(_info: &PanicInfo) -> ! {
 /// The host build, which is a typecheck and nothing else.
 #[cfg(not(target_os = "none"))]
 fn main() {}
+
+/// What the spawned thread does: outlive the process's main thread, then write
+/// the page it shares with it.
+///
+/// The exercise is built around **which task exits first**, because that is the
+/// only ordering that tests anything.  The main thread exits immediately after
+/// spawning; this thread waits for the process to have ended -- its own pid's
+/// status, which is the main thread's -- and only then touches the page.  A
+/// kernel that freed a process's pages when any thread left would have released
+/// them before this thread ran, and the first access here faults at an address
+/// that was valid a moment before.
+///
+/// The wait is what makes the ordering deterministic rather than a race: this
+/// thread parks, the main thread runs and exits, the wake resumes this one, and
+/// the status the wait answers with is the byte the main thread wrote into the
+/// page before it left.
+#[cfg(target_os = "none")]
+extern "C" fn thread_outlives_the_main_thread(page: usize) -> ! {
+    let pid = insist(sys_get_pid());
+    // Its own process's status, which is its main thread's.  The answer is the
+    // greeting's first byte, the value the main thread exited with.
+    let status = insist(sys_wait_process_of(pid));
+    // The page's first byte is the one the main thread wrote there long before
+    // this thread existed.  Reading it proves the pages outlived the task that
+    // mapped them, and that the wait answered this process and not another.
+    //
+    // SAFETY: the page is this process's own, mapped writable before the spawn,
+    // and the address arrived as this thread's argument.
+    let inherited = unsafe { core::ptr::read_volatile(page as *const u8) };
+    if inherited as usize != status {
+        sys_exit(342);
+    }
+    // SAFETY: as above; the byte is a constant no other write in this program
+    // uses.
+    unsafe { core::ptr::write_volatile(page as *mut u8, THREAD_BYTE) };
+    // SAFETY: the same page, read back through the same mapping.
+    if unsafe { core::ptr::read_volatile(page as *const u8) } != THREAD_BYTE {
+        sys_exit(343);
+    }
+    user_abi::sys_write_debug(b"protofire: a thread outlived its process's main thread\n");
+    sys_exit(0)
+}
 
 /// The program's entry, named by the linker script.
 ///
@@ -1927,9 +1989,17 @@ pub extern "C" fn _start() -> ! {
     }
     insist(sys_wait_process_of(listing_child));
 
-    // The threads listing answers one record per process, so its count is the
-    // process count: a listing that answered none would have passed a check
-    // that only asked for "no error".
+    // The threads listing answers one record per **thread**, and at this point
+    // in the program no process has spawned one, so its count equals the
+    // process count.  The equality is what makes a listing that answered none
+    // fail a check that only asked for "no error".
+    //
+    // It is measured here rather than after the spawn because the spawn is the
+    // program's last act: the main thread exits immediately so the spawned
+    // thread can prove the process's pages outlived it.  That a spawned thread
+    // adds a record is the scheduler's own test for the listing, and the
+    // boot's evidence for it is the kernel's line naming the thread and the
+    // process it started in.
     let mut threads = [0u8; LISTING_BYTES];
     let thread_count = insist(user_abi::sys_list_threads(&mut threads));
     if thread_count != listed {
@@ -2441,6 +2511,42 @@ pub extern "C" fn _start() -> ! {
     }
     user_abi::sys_write_debug(b"protofire: declared a service and its supervisor held it\n");
 
+    // A second task in **this** process, which outlives this one.
+    //
+    // The ordering is the whole proof, and it is the opposite of the obvious
+    // one.  This thread writes a byte into the page, then this process's main
+    // thread -- the one holding the address space -- leaves, and only then does
+    // the spawned thread touch the page.  A kernel that released a process's
+    // pages when *any* thread of it exited would have freed them before the
+    // thread ran, and the thread's first access faults at an address that was
+    // valid a moment before.  That mutation was applied here and the obvious
+    // ordering passed it, which is why the exercise is built this way.
+    //
+    // The thread's stack is a page of its own, mapped here so the kernel's
+    // check on the stack top has a page to find.
+    let thread_stack = insist(sys_mmap(
+        0,
+        MMAP_BYTES,
+        PROT_READ_WRITE,
+        MAP_ANONYMOUS_PRIVATE,
+    ));
+    // The byte this thread leaves in the page before it goes: the thread reads
+    // it back and compares it with the status the wait answered, so a page that
+    // survived but a wait that answered the wrong process is also caught.
+    // SAFETY: the page is this process's own and mapped writable above.
+    unsafe { core::ptr::write_volatile(mapping as *mut u8, first as u8) };
+    let tid = user_abi::sys_thread_spawn(
+        thread_outlives_the_main_thread,
+        mapping,
+        thread_stack + THREAD_STACK_TOP_OFFSET,
+    );
+    if user_abi::is_error_status(tid) {
+        sys_exit(340);
+    }
+
+    // This thread -- the one holding the space -- is done, and it says so by
+    // exiting.  The spawned thread is what runs next, and the boot fails if it
+    // cannot.
     sys_exit(first)
 }
 

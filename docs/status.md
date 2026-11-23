@@ -628,8 +628,10 @@ written**, which is the count that fit rather than the count that exists: a
 short buffer is filled to its limit and the caller asks again, which is what
 makes the call safe on a machine whose process count grows between two
 calls.  A process record carries the pid, the parent, the state, the
-identity, the status, whether a wait consumed it, the last CPU, and a thread
-id that equals the pid because one task is one thread here.  The fault
+identity, the status, whether a wait consumed it, the last CPU, and the
+thread id -- equal to the pid for a process with one thread and its own
+number for a spawned one ([RFC
+0018](rfcs/0018-let-a-process-have-a-second-thread.md)).  The fault
 listing is a history rather than a state, and a fault a program's own
 handler took is recorded with that fact, because "the process faulted" and
 "the process died" are different and only the second ends it.  `KernelLog`
@@ -640,11 +642,35 @@ filter, and a call that answered success would be a program believing it had
 been given something.
 The boot lists its own processes, asserts its own record is runnable and a
 forked child's record names **this** process as its parent, checks the
-thread count against the process count, and finds the bad-write program's
-fault in the fault listing.  Required on all four machines:
+thread listing against the process count -- equal where it is taken, because
+no process has spawned yet -- and finds the bad-write program's fault in the
+fault listing.  Required on all four machines:
 
 ```
 protofire: listed the machine's own processes
+```
+
+**Threads.**  A process can have more than one task, and the two numbers it
+now has are the whole of the distinction: the **process** owns the address
+space, the signal ring, the fault handler and the status a parent waits on,
+and a **thread** owns a context, a state, a stack and a place in the run
+queue ([RFC 0018](rfcs/0018-let-a-process-have-a-second-thread.md)).
+`ThreadSpawn(entry, argument, stack)` starts one in the caller's process
+with the stack the caller chose, and answers its id; `GetPid` still answers
+the process.  **The space does not move**: it stays in the one task that
+holds it and every lookup resolves through the pid, so a spawned thread
+reaches its process's pages without a second owner and the `exec` path is
+untouched.  That is a correction to the attempt RFC 0018 records, which moved
+the space into a per-process slot table and broke aarch64's `init`; keeping it
+in the task is what made the change land on all three machines.  When the
+thread holding the space exits, the space passes to a surviving sibling, and
+only the last thread out releases it -- the rule the boot proves, and the
+obvious proof (the main thread reading a byte its thread wrote) passes even
+when the space is freed early, which is why the boot's ordering is the
+thread outliving the main one.  Required on all four machines:
+
+```
+protofire: a thread outlived its process's main thread
 ```
 
 **The kernel's log, read back by a program.**  Every line the kernel prints is

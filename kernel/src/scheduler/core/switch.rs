@@ -21,8 +21,6 @@ use super::Scheduler;
 #[cfg(target_os = "none")]
 use crate::address_space::AddressSpace;
 use crate::scheduler::task::State;
-#[cfg(target_os = "none")]
-use crate::scheduler::task::Task;
 
 impl Scheduler {
     /// The next task a CPU that has just come up may run.
@@ -130,7 +128,17 @@ impl Scheduler {
         let mut detached_attachments = alloc::vec::Vec::new();
         #[cfg(target_os = "none")]
         let mut finished_space = None;
+        #[cfg(target_os = "none")]
+        let mut leaving_space = None;
         let mut exit_record = None;
+        // Whether this exit belongs to a thread whose process survives it, and
+        // which task takes the pages.  Computed **before** the mutable borrow
+        // of the task, because `surviving_thread` reads the whole table.
+        #[cfg(target_os = "none")]
+        let inherited_by = leaving.and_then(|index| {
+            let pid = self.tasks.get(index)?.pid;
+            self.surviving_thread(index, pid)
+        });
         if save
             && let Some(index) = leaving
             && let Some(task) = self.tasks.get_mut(index)
@@ -147,17 +155,45 @@ impl Scheduler {
                 // register: a machine-specific guess here would be wrong on
                 // exactly the machine whose convention differs.
                 task.status = status;
-                self.exited += 1;
-                if let Some(status) = status {
-                    exit_record = Some((task.pid, status));
+                // A **process** exit is the main thread's, and a spawned
+                // thread's is not: `tid == pid` is what says a task is the
+                // thread its process began as.  Counting a sibling's exit as a
+                // process one put pid 1 in the statuses line twice, once with
+                // the thread's status and once with the program's, and the
+                // boot's own gate refused the line -- measured, and the reason
+                // this test exists.
+                //
+                // A thread's exit still happens, still finishes the task and
+                // still wakes waiters; what it does not do is answer a
+                // question about a process.
+                let main_thread = task.tid == task.pid;
+                if main_thread {
+                    self.exited += 1;
+                    if let Some(status) = status {
+                        exit_record = Some((task.pid, status));
+                    }
                 }
+                // The logical attachments go with the **process**, not with one
+                // thread of it: a survivor still maps the region it shares, and
+                // detaching at a sibling's exit would tell `shm` the mapping
+                // was gone while a task still ran through it.  `inherited_by`
+                // is what says whether this exit ends the process.
                 #[cfg(target_os = "none")]
-                if let Some(space) = task.space.as_mut() {
+                if inherited_by.is_none()
+                    && let Some(space) = task.space.as_mut()
+                {
                     detached_attachments = space.detach_logical_attachments();
                 }
                 #[cfg(target_os = "none")]
                 {
-                    finished_space = task.space.take();
+                    // The space belongs to the *process*, and this thread may
+                    // be one of several.  It leaves the finished task either
+                    // way -- what differs is who gets it.  A thread that handed
+                    // its process's pages back at its own exit would fault the
+                    // survivor at an address that was valid a moment before,
+                    // which is the one defect this design exists to avoid.  The
+                    // surviving task was chosen above, before this borrow.
+                    leaving_space = task.space.take();
                 }
                 // A waiter's question just answered itself: a process
                 // finished, and the wait parks on exactly that.  Wake what a
@@ -188,6 +224,30 @@ impl Scheduler {
                 unsafe {
                     arch::send_ipi_to_others()
                 };
+            }
+        }
+
+        // Where the finished thread's pages go.  A process with a surviving
+        // thread keeps them: the space is the process's, not the thread's, so
+        // it moves to the sibling that will run next, and **that** thread's
+        // exit is the one that releases it.  A process whose last thread has
+        // just left owns nothing more, and its pages go back to the pool by
+        // the same path a one-thread process always used.
+        #[cfg(target_os = "none")]
+        if let Some(space) = leaving_space {
+            match inherited_by {
+                Some(sibling) => {
+                    if let Some(next) = self.tasks.get_mut(sibling) {
+                        next.space = Some(space);
+                    } else {
+                        // The survivor vanished between the choice and the
+                        // hand-off, which no path does today.  Releasing is
+                        // the honest answer: the alternative is a space no
+                        // task names, which leaks until the final sweep.
+                        finished_space = Some(space);
+                    }
+                }
+                None => finished_space = Some(space),
             }
         }
 
@@ -267,9 +327,7 @@ impl Scheduler {
         #[cfg(target_os = "none")]
         {
             let root = self
-                .tasks
-                .get(next)
-                .and_then(Task::root)
+                .root_of(next)
                 .unwrap_or_else(crate::address_space::kernel_root_table);
             // SAFETY: the root is a live table this scheduler's own task owns,
             // and every root shares the kernel's entry 0, which covers the code

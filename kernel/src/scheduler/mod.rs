@@ -1287,13 +1287,17 @@ pub fn claim(cpu: usize) -> Claim {
 ///
 /// The two together are what an entry into a program needs, and neither is
 /// useful alone: the frame says where to start, the root says which mapping
-/// that address is in.  `None` for a task that has no space of its own, which
-/// no program the boot builds has.
+/// that address is in.  `None` for a task of a process that has no space,
+/// which no program the boot builds has.
 #[cfg(target_os = "none")]
 pub fn start_of(task: usize) -> Option<(usize, arch::Context)> {
     with_scheduler(|scheduler| {
         let scheduler = scheduler.as_ref()?;
-        let root = scheduler.tasks.get(task)?.root()?;
+        // The process's space, found through the pid.  A task holds it only
+        // when it is the *first* of its process; a spawned thread answers the
+        // sibling's root, and reading the task's own field would answer `None`
+        // and enter the program on the kernel's table.
+        let root = scheduler.root_of(task)?;
         Some((root, *scheduler.tasks.get(task)?.context()))
     })
 }
@@ -1324,7 +1328,7 @@ pub(crate) fn with_current_space<R>(
     with_scheduler(|scheduler| {
         let scheduler = scheduler.as_mut()?;
         let task = scheduler.running.get(cpu).copied().flatten()?;
-        let space = scheduler.tasks.get_mut(task)?.space.as_mut()?;
+        let space = scheduler.space_of(task)?;
         Some(f(space))
     })
 }
@@ -1352,7 +1356,7 @@ pub(crate) fn map_current(
     with_scheduler(|scheduler| {
         let scheduler = scheduler.as_mut()?;
         let task = scheduler.running.get(cpu).copied().flatten()?;
-        let space = scheduler.tasks.get_mut(task)?.space.as_mut()?;
+        let space = scheduler.space_of(task)?;
         let base = space.reserve(hint, length)?;
         // SAFETY: the space is the running task's, so it is the installed one
         // and `map_anonymous` requires the opposite.  That is why this cannot
@@ -1379,7 +1383,7 @@ pub(crate) fn unmap_current(cpu: usize, base: usize, length: usize) -> Option<us
     with_scheduler(|scheduler| {
         let scheduler = scheduler.as_mut()?;
         let task = scheduler.running.get(cpu).copied().flatten()?;
-        let space = scheduler.tasks.get_mut(task)?.space.as_mut()?;
+        let space = scheduler.space_of(task)?;
         if space.shared_range_overlaps(base, length) {
             return None;
         }
@@ -1413,7 +1417,7 @@ pub(crate) fn attach_shared(
     with_scheduler(|scheduler| {
         let scheduler = scheduler.as_mut()?;
         let task = scheduler.running.get(cpu).copied().flatten()?;
-        let space = scheduler.tasks.get_mut(task)?.space.as_mut()?;
+        let space = scheduler.space_of(task)?;
         let base = space.reserve(0, bytes)?;
         // The record is checked **before** the mapping, so a full record is a
         // refusal that costs nothing.  `remember_attach` is the writer and this
@@ -1448,7 +1452,7 @@ pub(crate) fn detach_shared(cpu: usize, address: usize) -> Option<(i32, alloc::v
     with_scheduler(|scheduler| {
         let scheduler = scheduler.as_mut()?;
         let task = scheduler.running.get(cpu).copied().flatten()?;
-        let space = scheduler.tasks.get_mut(task)?.space.as_mut()?;
+        let space = scheduler.space_of(task)?;
         // SAFETY: the space is the running task's and the address is one it
         // names; a `ShmDt` of an address this task is executing from is the
         // program's own mistake, and the machine reports it as a fault.
@@ -1466,7 +1470,7 @@ pub(crate) fn brk_current(cpu: usize, requested: usize) -> Option<usize> {
     with_scheduler(|scheduler| {
         let scheduler = scheduler.as_mut()?;
         let task = scheduler.running.get(cpu).copied().flatten()?;
-        let space = scheduler.tasks.get_mut(task)?.space.as_mut()?;
+        let space = scheduler.space_of(task)?;
         // SAFETY: as `map_current`, the space is the running task's and the
         // pages a break adds are above every address it is using.
         unsafe { space.set_break(requested) }
@@ -1487,7 +1491,7 @@ pub(crate) fn reclaim_current(cpu: usize, target: usize) -> Option<usize> {
     with_scheduler(|scheduler| {
         let scheduler = scheduler.as_mut()?;
         let task = scheduler.running.get(cpu).copied().flatten()?;
-        let space = scheduler.tasks.get_mut(task)?.space.as_mut()?;
+        let space = scheduler.space_of(task)?;
         // SAFETY: as `map_current`, the space belongs to the running task.
         Some(unsafe { space.reclaim_unmapped(target) })
     })
@@ -1893,6 +1897,35 @@ pub fn is_ancestor_of(ancestor: u32, descendant: u32) -> bool {
 pub fn current_pid() -> Option<u32> {
     let cpu = this_cpu();
     with_scheduler(|scheduler| scheduler.as_ref()?.current_pid(cpu))
+}
+
+/// The running **thread**'s id, which is the process's when it has one thread.
+///
+/// `GetPid` answers the process; this answers the unit of scheduling.  The two
+/// differ only for a process that spawned a thread, which is exactly the case
+/// RFC 0018 exists for.
+#[cfg(target_os = "none")]
+pub fn current_tid() -> Option<u32> {
+    let cpu = this_cpu();
+    with_scheduler(|scheduler| {
+        let scheduler = scheduler.as_ref()?;
+        let task = scheduler.running.get(cpu).copied().flatten()?;
+        scheduler.tasks.get(task).map(Task::tid)
+    })
+}
+
+/// Start a second thread in the calling task's process, answering its id.
+///
+/// The one entry the `ThreadSpawn` handler reaches.  The stack is the caller's
+/// and so is the entry; the kernel's share is the task, the identity and the
+/// space the thread finds through its pid.
+#[cfg(target_os = "none")]
+pub fn spawn_thread(cpu: usize, entry: usize, argument: usize, stack_top: usize) -> Option<u32> {
+    with_scheduler(|scheduler| {
+        scheduler
+            .as_mut()?
+            .spawn_thread(cpu, entry, argument, stack_top)
+    })
 }
 
 /// A non-boot CPU the running task has run on, or `usize::MAX`.

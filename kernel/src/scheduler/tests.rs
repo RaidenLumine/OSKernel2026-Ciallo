@@ -1563,3 +1563,147 @@ fn a_child_carries_its_parent_s_affinity() {
     child.inherit_affinity(parent.cpu_affinity);
     assert_eq!(child.cpu_affinity, 0b10, "the mask crossed the fork");
 }
+
+/// A process with one thread has one identity, and a spawned thread has two.
+///
+/// The rule RFC 0018 turns on, and the one every existing caller depends on:
+/// `identify` gives the thread id equal to the pid, so a program that never
+/// spawns sees exactly the numbers it saw before threads existed.  A spawned
+/// thread keeps the **process's** pid and takes a number of its own, which is
+/// what makes `GetPid` answer the process and `ListThreads` name the thread.
+#[test]
+fn a_thread_shares_its_process_pid_and_has_a_tid_of_its_own() {
+    let mut process = Task::without_space("process");
+    process.identify(7, 0);
+    assert_eq!(process.pid(), 7);
+    assert_eq!(process.tid(), 7, "one thread is the process");
+
+    let mut thread = Task::without_space("thread");
+    thread.name_thread(11, 7, 0);
+    assert_eq!(thread.pid(), 7, "the process is still 7");
+    assert_eq!(thread.tid(), 11, "and this thread is 11");
+}
+
+/// A listing names each thread by its tid, and a wait names the process.
+///
+/// The two halves of the split, and the reason both are needed: a record per
+/// thread is what `ListThreads` promises, and a status per **process** is what
+/// a parent waiting on a pid takes.  A listing that wrote the pid twice would
+/// pass a count and name one thread twice.
+#[test]
+fn a_listing_names_threads_and_a_wait_names_processes() {
+    let mut scheduler = Scheduler::new();
+    let mut process = Task::without_space("process");
+    process.identify(7, 0);
+    scheduler.add(process);
+    let mut thread = Task::without_space("thread");
+    thread.name_thread(11, 7, 0);
+    scheduler.add(thread);
+
+    let listing = scheduler.process_listing();
+    assert_eq!(listing.len(), 2, "two tasks, two records");
+    assert_eq!(listing[0].pid, 7);
+    assert_eq!(listing[0].tid, 7, "the process's own thread");
+    assert_eq!(listing[1].pid, 7, "the same process");
+    assert_eq!(listing[1].tid, 11, "a thread of its own");
+}
+
+/// A spawned thread's exit is not its process's exit.
+///
+/// The defect a boot found: counting every `Finished` task as a process exit
+/// put the pid in the statuses line twice, once with the thread's status and
+/// once with the program's, and a reader could not tell which one ended the
+/// process.  `tid == pid` is what separates them, and this asserts that the
+/// lookup a wait makes sees only the main thread's status.
+#[test]
+fn a_thread_s_exit_does_not_answer_for_its_process() {
+    let mut scheduler = Scheduler::new();
+    let mut process = Task::without_space("process");
+    process.identify(7, 0);
+    scheduler.add(process);
+    let mut thread = Task::without_space("thread");
+    thread.name_thread(11, 7, 0);
+    scheduler.add(thread);
+
+    // The thread finishes first, with a status of its own.  A process exit
+    // records its status through `record_exit_status`, and a thread's does not,
+    // so the two facts are set the way the exit path sets them.
+    scheduler.tasks[1].state = State::Finished;
+    assert_eq!(
+        scheduler.exit_status(7),
+        Some(None),
+        "the process has not exited: its main thread is still running"
+    );
+    assert!(
+        matches!(scheduler.consume_exit_status(7), PidWait::NotYet),
+        "a wait on the process parks rather than taking the thread's status"
+    );
+
+    // Now the main thread, and the wait is answered.
+    scheduler.tasks[0].state = State::Finished;
+    scheduler.tasks[0].status = Some(23);
+    assert_eq!(
+        scheduler.consume_exit_status(7),
+        PidWait::Ended(23),
+        "the process's status is its main thread's"
+    );
+}
+
+/// A signal sent to a process reaches the process's ring, whichever thread the
+/// search meets first.
+///
+/// The ring belongs to the process, which is why it moves with the space rather
+/// than staying per task.  A search that took the first task with the pid could
+/// land on a spawned sibling whose ring nothing reads, and the signal would be
+/// queued where no wait would take it.
+#[test]
+fn a_signal_reaches_the_process_not_whichever_thread_is_first() {
+    let mut scheduler = Scheduler::new();
+    // The sibling first, so a search that took the first match would take it.
+    let mut thread = Task::without_space("thread");
+    thread.name_thread(11, 7, 0);
+    scheduler.add(thread);
+    let mut process = Task::without_space("process");
+    process.identify(7, 0);
+    scheduler.add(process);
+
+    scheduler
+        .send_signal_to(1, 7, 10, 0xfeed)
+        .expect("the process has a ring with room");
+    assert!(
+        scheduler.tasks[1].pending_signal_in(1 << 10),
+        "the ring the signal reached is the process's"
+    );
+    assert!(
+        !scheduler.tasks[0].pending_signal_in(1 << 10),
+        "and not the sibling's"
+    );
+}
+
+/// A pin applies to every thread of a process.
+///
+/// The mask is the process's, so a spawned thread has to be pinned with it: a
+/// thread left on the old mask would be a process that answered one affinity
+/// and ran on another, which is a pin a reader would believe and the scheduler
+/// would not keep.
+#[test]
+fn a_pin_applies_to_every_thread_of_a_process() {
+    let mut scheduler = Scheduler::new();
+    let mut process = Task::without_space("process");
+    process.identify(7, 0);
+    scheduler.add(process);
+    let mut thread = Task::without_space("thread");
+    thread.name_thread(11, 7, 0);
+    scheduler.add(thread);
+
+    assert_eq!(
+        scheduler.set_affinity_of(7, 0b10),
+        Some(crate::scheduler::UNPINNED_AFFINITY),
+        "the answer is the mask the process had, which is unpinned"
+    );
+    assert_eq!(scheduler.tasks[0].cpu_affinity, 0b10);
+    assert_eq!(
+        scheduler.tasks[1].cpu_affinity, 0b10,
+        "the sibling is pinned with the process"
+    );
+}

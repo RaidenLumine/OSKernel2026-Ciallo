@@ -231,6 +231,19 @@ pub struct Task {
     /// kernel assigned rather than one the program sent, which is the honest
     /// answer to a question about identity.
     pub(crate) pid: u32,
+    /// This thread's own identity, and the pid of the process it belongs to.
+    ///
+    /// Two numbers where there was one, and the process is the one the earlier
+    /// field holds: `GetPid` answers the process, a signal sent to the process
+    /// reaches it, and a parent waits on it.  This one names **the unit of
+    /// scheduling**, which is what `ListThreads` reports and what a join names.
+    ///
+    /// A task that never spawns a thread has the same number in both, because
+    /// a one-thread process's thread is the process.  That is not an
+    /// optimisation: it is what makes every existing caller of `GetPid`,
+    /// `ListThreads` and `WaitProcessOf` keep answering what it answered
+    /// before threads existed.
+    pub(crate) tid: u32,
     /// The process that started this one.
     pub(crate) parent: u32,
     /// What the program answered `Exit` with, once it has exited.
@@ -649,6 +662,7 @@ impl Task {
             space: Some(space),
             state: State::Runnable,
             pid: 0,
+            tid: 0,
             parent: 0,
             status: None,
             status_reported: false,
@@ -700,12 +714,29 @@ impl Task {
     /// with no pages is one that would fault the moment it ran, so this exists
     /// to exercise the rotation and nothing else.
     pub fn without_space(name: &'static str) -> Task {
+        Task::new_without_space(name, 0, 0)
+    }
+
+    /// A task that starts at `entry` on `stack_top` and holds no space.
+    ///
+    /// The body of [`Self::without_space`], and the constructor a spawned
+    /// thread uses: a thread's process already holds the space, so the thread
+    /// itself carries none and reaches the pages through its pid.  The two
+    /// callers differ only in whether the entry is real, which is why this
+    /// takes it and the test-shaped one does not.
+    ///
+    /// Not gated to the target: `without_space` is built on it and is itself
+    /// ungated, so a doc build -- which is neither the target nor the tests --
+    /// would otherwise have a constructor calling one that did not exist.
+    /// Nothing here touches a page table or a machine, so nothing needs a gate.
+    pub(crate) fn new_without_space(name: &'static str, entry: usize, stack_top: usize) -> Task {
         Task {
             name,
-            context: starting_context(0, 0),
+            context: starting_context(entry, stack_top),
             space: None,
             state: State::Runnable,
             pid: 0,
+            tid: 0,
             parent: 0,
             status: None,
             status_reported: false,
@@ -873,9 +904,39 @@ impl Task {
     /// The boot calls this once per task it builds, with the boot as the
     /// parent; a fork calls it with the forking process's pid, which is how a
     /// child of a program differs from a child of the boot.
+    ///
+    /// The thread id starts equal to the pid, which is the one-thread process
+    /// this call describes: a process that never spawns has one thread, and
+    /// that thread *is* the process.  The crate's own thread-spawn constructor
+    /// is what gives a spawned thread a number of its own, so a caller that
+    /// only names a process keeps the identity this line wrote.
     pub fn identify(&mut self, pid: u32, parent: u32) {
         self.pid = pid;
+        self.tid = pid;
         self.parent = parent;
+    }
+
+    /// Give this thread a number of its own.
+    ///
+    /// Called only by the spawn that creates a second thread in a process that
+    /// already exists, so the two numbers differ exactly for the tasks that
+    /// are threads of a group.  `pid` is the process it belongs to, which is
+    /// the id `GetPid` and a signal name and a parent waits on.
+    ///
+    /// Gated to the target and the tests, the two configurations that have a
+    /// caller: the thread spawn is machine-only and the tests exercise the
+    /// identity split directly, so a doc build would otherwise carry a method
+    /// nothing calls.
+    #[cfg(any(target_os = "none", test))]
+    pub(crate) fn name_thread(&mut self, tid: u32, pid: u32, parent: u32) {
+        self.tid = tid;
+        self.pid = pid;
+        self.parent = parent;
+    }
+
+    /// This thread's own identity.
+    pub fn tid(&self) -> u32 {
+        self.tid
     }
 
     /// The context a switch installs.

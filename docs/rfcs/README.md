@@ -135,7 +135,7 @@ its status says which of the two happened.
 | [0015](0015-let-a-btrfs-write-answer-through-write.md) | Implemented | Let a Btrfs write answer through `write` |
 | [0016](0016-let-btrfs-build-the-volume-it-boots.md) | Implemented | Let Btrfs build the volume it boots from |
 | [0017](0017-let-the-volume-a-boot-builds-take-a-write.md) | Implemented | Let the volume a boot builds take a write |
-| [0018](0018-let-a-process-have-a-second-thread.md) | Proposed | Let a process have a second thread |
+| [0018](0018-let-a-process-have-a-second-thread.md) | Implemented | Let a process have a second thread |
 <!-- rfcs-table:end -->
 
 The table is generated from the documents between the two markers above.  Each
