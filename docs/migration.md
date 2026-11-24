@@ -9,39 +9,72 @@ commit.
 
 It is deliberately not a changelog.  Every defect a subsystem cost on its way
 in is in the commit that fixed it, the message says what broke, what the wrong
-version did, and what the measurement was.  It is also not an inventory of the
-tree it replaced: what that tree had and this one does not is a list that goes
-stale the moment it is written, and it answers a question no reader of this
-tree needs.  Where a subsystem is *absent* rather than unfinished, the section
-says so and says what it would take.
+version did, and what the measurement was.
+
+**What it is not, and where that answer lives.**  It is not an inventory of the
+tree it replaced, and for a long time this page said so on the grounds that
+such a list goes stale the moment it is written.  That reasoning was half
+right: a list maintained by hand does go stale, and a reader who takes "every
+level is done" for "the old kernel was fully migrated" needs the other answer
+somewhere.  The answer is
+[`docs/roadmap.md`](roadmap.md#not-in-this-tree)'s: the old tree's modules this
+one has no counterpart for, grouped, each with its measured size, what it is,
+and what it would take.  It lives there and not here because the three documents split the
+question by what the answer is *for*: this page is why the shape is what it is,
+the roadmap is what is missing, and the census is what each machine does.  A
+list of what is absent is a statement about what is missing, which is the
+roadmap's job.
+
+Where a subsystem is *absent* rather than unfinished, the sections below say so
+and say what it would take, for the ones whose absence is a decision this page
+records.
 
 ## The crates
 
-- **`abi`**, the whole wire format, and the syscall numbering.
+Forty-seven of them, and the grouping is what the list is for: a reader who
+wants to know where a thing lives should find the crate that owns it, not a
+directory tree.  `sh scripts/check-layering.sh` is the census and its baseline
+is the authority on the count.
+
+- **`abi`**, the whole wire format, the syscall numbering, and `ELF_MACHINE`,
+  the `e_machine` an image for this build's machine must carry.
 - **`arch`**, boot, interrupts, serial, port I/O, page tables, the exception
   path, the IDT, the GDT and TSS, the local APIC and its timer, the 8259, the
   PL011, the NS16550A, the device-tree handshake, the GIC, the OpenSBI handoff,
   and ring 3 on all three bootable machines.
-- **`fs`**, PyroFS, tmpfs, ISO 9660, the mount table and the VFS contract.
+- **`arch_x86_64`, `arch_aarch64`, `arch_riscv64`**, the three ports the router
+  above names.  They are crates rather than modules inside `arch` so a machine
+  can be built and tested without the other two, and `arch` is the only crate
+  that may name one.
+- **`bootloader`**, the image entry: one symbol, a panic handler, and
+  `kernel_main`.
+- **`fs`**, PyroFS, tmpfs, ISO 9660, the mount table and the VFS contract, the
+  ten Level 6 formats, and `partition.rs`.
 - **`kernel`**, the boot sequence, the syscall registry and the handlers behind
   it, the scheduler and the process model, the address space, device discovery.
 - **`memory`**, the frame pool and the region pools.
-- **`drivers`**, five crates rather than one directory under one name:
-  `drivers/bus/pci` (ports, ECAM, capability walks, BAR enumeration, MSI-X),
-  `drivers/virtio/core` (the split virtqueue, feature negotiation, the status
-  sequence, the PCI modern transport), `drivers/virtio/block` (the request
-  layout and the driver over that transport), `drivers/virtio/net` (the card:
-  receive and transmit queues, and the address the device publishes), and
-  `drivers/net/e1000` (a placeholder for a device this tree does not boot
-  with).
+- **`drivers`**, one crate per device family rather than one directory under one
+  name: `drivers/bus/pci` (ports, ECAM, capability walks, BAR enumeration,
+  MSI-X), `drivers/virtio/core` (the split virtqueue, feature negotiation, the
+  status sequence, the PCI modern transport), `drivers/virtio/block`,
+  `drivers/virtio/net`, `drivers/virtio/input` (a second machine's keyboard),
+  `drivers/storage/nvme`, `drivers/storage/ahci` and `drivers/usb/xhci`,
+  `drivers/display/text`, `drivers/display/vga` and
+  `drivers/display/virtio_gpu`, and `drivers/net/e1000` (a placeholder for a
+  device this tree does not boot with).
 - **`syscall`**, the context and the validators, and the numbering's re-export.
   The handlers are not here: they name the filesystem, the scheduler and the
   address space, and this crate may name none of them.  `kernel/src/syscall/`
   holds them and `boot.rs` installs them.
-- **`libs`**, allocator, audit, cell, crypto, fdt, irq, paging, profiler,
+- **`libs`**, allocator, audit, cell, crypto, fdt, ipc, irq, paging, profiler,
   rights, sync, unicode.  Each is a crate rather than a module under `kernel`
   or `memory` as it once was, because a crate is what can be tested on a host
-  without the kernel it belongs to.
+  without the kernel it belongs to.  `async_io` (the request/completion model,
+  parked) and `power` (the frequency governor) sit at the top level for the
+  same reason; `security` is the MAC policy; and `devices/block` and
+  `devices/netdev` are the traits a driver implements and a subsystem above
+  reads through, which is why they are named for the device and not the
+  subsystem.
 - **`net`**, the protocol stack above the frame: Ethernet, ARP, IPv4, ICMP,
   IPv6, ICMPv6, neighbour discovery, UDP and TCP.  It is a pure reader and
   writer, no lock, no `static`, no device, and no address of its own, and the
@@ -52,6 +85,9 @@ says so and says what it would take.
   `link/`, `internet/` and `transport/`, one directory per layer of the frame,
   and the crate root re-exports each module, so the grouping is the reader's
   and not the caller's.
+- **`user_abi`**, the ring-3 side of the ABI: the numbering, one call gate per
+  machine, and a wrapper per call.  The gates are here and not in `arch`
+  because a program the arch layer does not link still has to make a call.
 - **`apps`**, `init`, `shell` and `service_manager`.  `init` is a working
   program rather than a shape: the kernel execs it from its own filesystem, and
   it is where every level so far is exercised, it reads the greeting through
@@ -60,20 +96,46 @@ says so and says what it would take.
   twice and exchanges signals with each, and reads the clock, the generator and
   both information records.  Its exit status is the greeting's first byte, the
   boot's `exit statuses 1 -> 116`, which is a value no call it makes earlier
-  can produce.  `shell` is the second program: a command loop over the
-  console, with quoting, both redirections, a pipe, history, an environment
-  and a prompt, its syntax and history in modules of their own so a host can
-  test them.  `service_manager` is the supervisor: it starts the service
-  `init` declares, answers its announcement, waits for the exit, restarts it
-  once under a bounded policy, and gives up on the record.
+  can produce.  It also builds six malformed programs at run time and has the
+  loader refuse each, which is the one part of the boot that hands the kernel
+  something the tree did not build.
+- **`shell`** and **`service_manager`** are the other two programs.
+  `shell` is a command loop over the console, with quoting, both redirections,
+  a pipe, history, an environment and a prompt, its syntax and history in
+  modules of their own so a host can test them.  `service_manager` is the
+  supervisor: it starts the service `init` declares, answers its announcement,
+  waits for the exit, restarts it once under a bounded policy, and gives up on
+  the record.
+- **`xtask`**, the build and the gate, and the only crate that runs on the
+  host as a program rather than as a test.
+- **`sound`** and **`e1000`** are empty placeholders, and **`virt`** is a
+  header with no code.  `docs/roadmap.md` states each one's reason.
 
 ## Filesystems
 
-Three are mounted on a boot: PyroFS at `/`, tmpfs at `/tmp`, and an ISO 9660
-disc at `/cdrom`.  The second is what proved the namespace, a table with one
-entry has never resolved anything, and the third is what proved it goes both
-ways, because a disc cannot be written and so what comes out of it came from
-the image.
+**Five things are mounted on a boot**, and two of them are among the ten
+formats: PyroFS at `/`, tmpfs at `/tmp`, an ISO 9660 disc at `/cdrom`, Btrfs at
+`/btrfs` -- a volume the boot **builds** rather than ships -- and PyroFS again
+at `/data`, on the one machine with an NVMe controller.
+
+The order they arrived in is the reason each is there.  tmpfs came second
+because the namespace needed a second entry: a table with one entry has never
+resolved anything.  ISO 9660 came third because it proved the namespace goes
+both ways, a disc cannot be written, and so what comes out of it came from the
+image.  Btrfs came fourth to prove the opposite: a format this tree writes as
+well as reads, on a volume nothing shipped.
+
+`/data` is the fifth, and it is the one that is a **migration** fact rather
+than a demonstration.  Every mount before it took a device from its first byte,
+which is a shape no real disk has: a machine's disk carries a partition table,
+and the filesystem lives at an offset inside a partition.  `fs/src/partition.rs`
+reads an MBR, the EBR chain behind an extended one and a GPT, and x86_64's NVMe
+disk now carries a GPT with the PyroFS volume in its first partition at sector
+2048.  The mount reads the table and hands the partition to the driver through
+`block::BlockSliceDevice`, so the same filesystem driver sees a device that
+begins where the partition does.  A boot that took the device from byte zero
+reads a protective MBR where a superblock should be, which is the mutation the
+gate was checked against.
 
 `fs/src/vnode.rs` and `fs/src/filesystem.rs` carry the *contract*: what a node
 is and what a filesystem answers.  The namespace is `fs/src/mount.rs` and
@@ -94,6 +156,19 @@ uncompressed extent whose data checksums it recomputes and commits, with RFC
 formatter a boot builds its `/btrfs` volume with.
 What none of them does is a length change, because each format stores a
 length somewhere that every later byte's position is computed from.
+
+Three of the ten now have a **judge that did not write the volume**:
+`btrfs check --check-data-csum`, `mkntfs` with `ntfscp`, and `mke2fs` with
+`debugfs` and `e2fsck`.  This is the migration's own lesson about fixtures:
+every other format's tests mount a volume its own driver built, so a reader and
+a writer that agree about a field's offset agree with each other and with no
+real volume.  Btrfs's parser read `btrfs_super_block` and `btrfs_header` at
+offsets that omitted `flags`, and `btrfs_inode_item` at one that omitted
+`block_group`, and its own fixtures agreed with every one of them; a
+`mkfs.btrfs` volume is what showed it.  The three judges exist because a
+format is proved by the tool that owns it, and ext4's found the driver
+allocating a block that already held somebody's data and writing `i_blocks` as
+zero.
 
 ## What the second CPU is allowed to do
 

@@ -25,6 +25,23 @@ and the tree disagree, the tree is right and this document is the bug;
 `scripts/check-docs.sh` enforces the part of that a machine can check: every
 path named here has to exist.
 
+**What this document does not cover, and where that answer is.**  It is a
+census of what code this tree has, machine by machine.  It says nothing about
+what the tree it replaced had and this one does not, and a reader who takes a
+green census for a finished migration will believe something false: the old
+tree's modules are not all here, and
+[`docs/roadmap.md`](roadmap.md#not-in-this-tree) states which groups are
+absent, each with its size, what it is, and what it would take.  The split is
+deliberate: this page answers "what does this machine do", and that page
+answers "what is missing".  A census that also carried the absences would be
+two documents in one, and the one it would do worse is the census, because a
+machine's entry is about code that exists.
+
+Every subsystem section below states what exists and the boot line that proves
+it.  A subsection whose subject is a mechanism the old tree had and this one
+does not is not here at all, which is the same as saying the tree does not
+carry it -- the roadmap is where that is stated with a reason.
+
 ## Known defects
 
 Five kernel defects and three engineering ones were reported against this tree

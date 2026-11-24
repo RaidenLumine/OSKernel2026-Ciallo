@@ -212,7 +212,11 @@ before assuming the tree is complete.
 
 ### Work owed
 
-Nothing.  The last item was threads, and it landed.
+**Nothing.**  Ten levels, all done; the last item was threads, and it landed.
+The table at the top says every level is complete, and
+[Not in this tree](#not-in-this-tree) is the other answer to a different
+question: 577K of the old tree that was never brought over, in four groups,
+none of which any level names.
 
 - **Threads.**  [RFC 0018](rfcs/0018-let-a-process-have-a-second-thread.md) is
   **Implemented**: `ThreadSpawn` starts a second task in the caller's process,
@@ -227,9 +231,17 @@ Nothing.  The last item was threads, and it landed.
 the one subsystem this page called outstanding, and it closed across five
 RFCs: 0013's checksum update, 0014's allocator, the four-leaf transaction,
 0015's `write` that serves it, and 0016's formatter, with 0017 making the
-volume a boot mounts writable. Its record is
-`docs/status.md`'s now, and this page keeps the sentence that says so rather
-than the story.
+volume a boot mounts writable.  The defects a contributor found are closed too,
+and so is the last Open item `docs/status.md` carried, that nothing here ran a
+program the tree did not build: `init` now builds six hostile images at run
+time and each is refused for the reason it is malformed.
+
+**What that leaves is not work.**  A reader who wants the next thing to build
+is asking the wrong question of this page: the levels are not a backlog with
+items left in them, they are finished, and what remains is 577K of modules this
+tree has no counterpart for.  Whether any of it should be built is a decision
+nobody has taken, and [Not in this tree](#not-in-this-tree) states each group
+with what it is and what it would take.
 
 ### Decisions not to
 
@@ -256,65 +268,102 @@ against the record -- not a commit that serves the number.
 
 ### Not in this tree
 
-The old tree carried modules this one has no counterpart for.  None is a level
-on this page and none is blocked on anything above; they are listed here
-because a reader who takes the levels for the whole of the migration has no
-other way to find out that it is not.
+**577K of the old tree, in four groups, and none of it is owed.**  This is the
+answer to a question "every level is done" invites and does not give: the
+levels are complete, and they were never the whole of `../protofire`.  What
+follows is measured -- each size is the old module's own bytes, and "absent"
+means a search of this tree finds no implementation, not that the name is
+spelled differently.
 
-Every entry was measured against `../protofire` and re-checked here: the size
-is the old module's, and "absent" means a search of this tree finds no
-implementation, not that the name is spelled differently.  The command that
-finds candidates is at the end of the section.
+They are not a backlog, and the difference matters: work is scheduled, and
+nothing here is scheduled.  The total is 591,323 bytes, which is 577K; the four
+group figures below are each **rounded down**, so they add up to 576, and the
+difference is that rounding rather than an unaccounted module.  The command
+that re-takes the list, and the caveat about reading its output, are at the
+end.
 
-**Storage-adjacent machinery** (old `fs/`): an installer (52K), LUKS2 (32K)
-and the crypto device it opens (8K), a device filesystem (20K), and the two
-arithmetic modules the installer used -- the image layout and the write
-locations.  This tree formats the two volumes a boot needs -- PyroFS and Btrfs
--- and mounts them, and has nothing that would manage a disk an installer had
-laid out.  None of these is a level, and each would need a device model this
-tree has not decided it wants.
+#### The four groups
 
-**The partition table left this list.**  It was cited here at 68K and it is the
-one absence this page called worth more than any added format.  `fs/src/partition.rs`
-reads an MBR, the EBR chain behind an extended one and a GPT, writes a GPT, and
-the x86_64 boot mounts `/data` from a partition; [After the
-migration](#after-the-migration) records the step and what it means for the
-formats this tree has.
+| group | size | what it is |
+|---|---|---|
+| storage-adjacent machinery | **145K** | installer, LUKS2 and the crypto device it opens, `devfs`, the A/B system image and the zone layout |
+| network long tail | **219K** | SCTP, multipath routing, WireGuard, PPP and PPPoE, mDNS, NTP, the network profiler |
+| kernel services | **113K** | `procfs`, `servicefs`, an OOM killer, a maintenance loop, NMI, softirqs, CPU topology, a heartbeat, a workload generator, a perf-baseline harness |
+| drivers | **99K** | Intel HDA audio, and the standalone keyboard and mouse drivers the old tree had before its USB input path |
 
-**Network protocols** (old `network/`): SCTP (32K), multipath routing (56K),
-WireGuard (56K), PPP (48K) and PPPoE (24K), mDNS (12K), NTP (8K) and the
-network profiler (16K).  This tree has Ethernet through TCP and UDP, TLS and
+**Storage-adjacent machinery** (old `fs/`).  An installer (51K) that adds this
+kernel's zones to a disk whose partition table another tool wrote, LUKS2 (30K)
+with the crypto device it opens (7K), `devfs` (16K) exposing the device
+registry as VFS nodes, the A/B system image (25K) that commits and switches a
+read-only `/system` slot, and the installer's two arithmetic modules -- the
+zone layout (9K) and the write locations (4K).  This tree formats the two
+volumes a boot needs, PyroFS and Btrfs, and mounts them; what it has nothing
+of is a machine's **disk** as a thing with an owner, a table somebody else
+wrote, and a running system on it.  The partition table used to be on this
+list and left it: `fs/src/partition.rs` reads an MBR, the EBR chain and a GPT,
+and the x86_64 boot mounts `/data` from a partition.  The rest of the group
+would need a device model for a disk this tree has not decided it wants --
+something that owns a whole disk rather than one volume at one offset.
+
+**Network protocols** (old `network/`).  SCTP (20K), multipath routing (46K),
+WireGuard (51K), PPP (45K) and PPPoE (23K), mDNS (9K), NTP (7K) and the
+network profiler (15K).  This tree has Ethernet through TCP and UDP, TLS and
 X.509, IPsec, DCCP, DHCP, DNS and the packet filter, which is the set the
-network level needed.  The long tail is absent, and the absence is the
-decision the level made rather than a gap it left.
+network level needed.  Each of the eight is a protocol with a real peer
+somewhere, so what is absent is not a mechanism this tree lacks but a protocol
+nobody asked it to speak: WireGuard is a tunnel with its own handshake, PPP is
+a link layer for a serial port this tree does not drive, and mDNS and NTP are
+servers to talk to.  A group member becomes worth building the day a program
+here needs to speak it.
 
-**Kernel services** (old `kernel/`): `procfs` (32K) and `servicefs` (24K), the
-two synthetic filesystems the old tree exposed state through; an OOM handler
-(8K); a maintenance loop; NMI handling (4K); softirqs (4K); CPU topology (4K);
-a heartbeat (4K); a workload generator (12K); and the performance-baseline
-harness (16K).  This tree exposes the same state as calls instead --
-`ListProcesses`, `ListThreads`, `ListProcessFaults` and `KernelLog` -- so what
-is missing is a `/proc`-shaped namespace, not the ability to ask.
+**Kernel services** (old `kernel/`).  `procfs` (30K) and `servicefs` (23K), the
+two synthetic filesystems the old tree exposed state through; the OOM killer
+(6K); the maintenance loop (16K); NMI handling (3K); softirqs (2K); CPU
+topology (2K); a heartbeat (2K); a workload generator (11K); and the
+perf-baseline harness (12K).  This tree exposes the same state as calls
+instead -- `ListProcesses`, `ListThreads`, `ListProcessFaults` and
+`KernelLog` -- so what is missing is a `/proc`-shaped namespace, not the
+ability to ask.  The rest split two ways: the OOM killer and the maintenance
+loop are things this tree's pool and its timer design have not needed, and the
+measurement machinery (heartbeat, workload, perf baseline) exists once already
+as `tools/xtask`'s gate, which measures from outside the machine rather than
+inside it -- a better place for a measurement, because a probe inside the
+kernel perturbs what it measures.
 
-**Drivers** (old `drivers/`): Intel HDA audio, and the separate keyboard and
-mouse drivers the old tree had before its USB input path.  The `sound` and
-`e1000` crates here are placeholders with no device to drive, which is a
-different thing from this list: a placeholder is a name reserved for work this
-tree may do, and an absence is work it decided not to.
+**Drivers** (old `drivers/`).  Intel HDA audio (33K plus a 29K protocol
+module), and the standalone PS/2 keyboard (27K) and mouse (7K) drivers.  This
+tree's input arrives through the virtio input crate and the xHCI driver, and it
+has no PS/2 controller path at all: the old tree's keyboard module is one its
+own device layer registers, and the absence here is a bus this tree does not
+enumerate rather than a function nothing performs.  Audio is the group's real
+gap: no machine this tree boots has a sound device, so `sound` is an empty
+placeholder, and a placeholder is a name reserved for work this tree
+may do, which is a different thing from an absence.  `e1000` is the same kind
+of name.
 
-**What none of this is.**  Not owed: no level names any of them, no RFC
-decides one, and nothing above blocks on one.  Not refused either: a refusal
-is a syscall number answering `NotImplemented` with a reason, and these are
-modules that were never brought over rather than calls that declined.  They
-are absences, which is the third thing the rule at the top of this section
-keeps apart from the other two.
+#### What none of this is
 
-**How to re-take this list.**  The old tree is at a fixed path and its modules
-are named; the comparison is a `comm` of the two listings, and the absences are
-the old side's names that nothing in this tree matches after the reorganisation
-(`tcp`/`udp` moved into `net/src/transport/`, `virtio_net` into
-`drivers/virtio/net/`, and so on, which is why a name match alone reports false
-misses and this list was read rather than diffed):
+**Not owed.**  No level names any of these, no RFC decides one, and nothing
+above blocks on one.  The levels finished without them because a level is what
+a dependency order asks for and these are what the old tree happened to carry.
+
+**Not refused either.**  A refusal is a syscall number answering
+`NotImplemented` with a reason, and these are modules that were never brought
+over rather than calls that declined.  They are absences, which is the third
+thing the rule at the top of this section keeps apart from the other two.
+
+**Not a gap in the census.**  `docs/status.md` says what each machine does;
+this section says what no machine does because the module is not here.
+
+#### How to re-take this list
+
+The old tree is at a fixed path and its modules are named; the comparison is a
+`comm` of the two listings, and the absences are the old side's names that
+nothing in this tree matches after the reorganisation (`tcp`/`udp` moved into
+`net/src/transport/`, `virtio_net` into `drivers/virtio/net/`, and so on,
+which is why a name match alone reports false misses and this list was read
+rather than diffed).  The sizes are `wc -c` on the old modules, summed by
+group:
 
 ```sh
 # Names the old tree had under fs/, network/ and kernel/.
@@ -331,14 +380,13 @@ the host's locale the command above prints `comm: not in sorted order` and
 answers garbage.
 
 The output is a starting point and **not** a verdict.  Run on the tree as it
-stands, it names sixty old modules, and most are false misses: `btrfs`, `ext4`
+stands, it names 59 old modules, and most are false misses: `btrfs`, `ext4`
 and `xfs` are here under `fs/src/`, `tls` moved into `net/src/`, and
 `scheduler` is a directory.  That is why the four groups above were read by
 hand rather than taken from the command's output: the command finds the
 candidates, and the reading is what says which are gone.  A name that still
-appears somewhere in this tree is not evidence by itself either -- `ntp` once
-matched a word in an unrelated file -- so each absence above was confirmed by
-looking for an implementation and finding none.
+appears somewhere in this tree is not evidence by itself either, so each
+absence above was confirmed by looking for an implementation and finding none.
 
 ### The syscall census, by family
 
