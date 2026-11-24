@@ -128,7 +128,11 @@ pub struct BtrfsVolume {
     /// superblock's `root_dir_objectid` is the *root tree's* directory (6 on
     /// every volume `mkfs.btrfs` makes), not the default subvolume's.
     root_dir_ino: u64,
-    chunk_map: ChunkMap,
+    /// The chunk map, behind a lock because a grown volume extends it: a
+    /// chunk allocation adds an entry, and every reader takes a snapshot of it
+    /// at the moment it starts.  A plain field could not be extended while an
+    /// `Arc<Self>` is shared, and a volume that can grow needs that.
+    chunk_map: sync::Mutex<ChunkMap>,
     /// Discovered subvolumes: (tree_objectid, RootItem).
     subvolumes: Vec<(u64, RootItem)>,
     profiler: Arc<FsProfiler>,
@@ -198,7 +202,7 @@ impl BtrfsVolume {
             moving: sync::Mutex::new(moving),
             fs_tree_root,
             root_dir_ino,
-            chunk_map,
+            chunk_map: sync::Mutex::new(chunk_map),
             subvolumes,
             profiler: Arc::new(FsProfiler::default()),
             self_ref: sync::Mutex::new(weak.clone()),
@@ -222,8 +226,18 @@ impl BtrfsVolume {
     }
 
     /// A reader for this volume's trees.
+    /// The chunk map as it stands, cloned.
+    ///
+    /// A snapshot rather than a borrow: a volume can grow a chunk, and a
+    /// caller that held a borrow across that would either block the write or
+    /// read a half-updated map.  `ChunkMap` is a small `Vec` of entries, so the
+    /// copy is cheap and the alternative is a lock held across a walk.
+    fn chunk_map(&self) -> ChunkMap {
+        self.chunk_map.lock().clone()
+    }
+
     fn reader(&self) -> fs::NodeReader<'_> {
-        fs::NodeReader::new(&self.devices, &self.chunk_map)
+        fs::NodeReader::new(&self.devices, &self.chunk_map())
     }
 
     /// Build a Btrfs volume in `buf`, holding exactly `files`.
@@ -706,18 +720,9 @@ impl BtrfsVolume {
             group.start,
             group.length,
             &[
-                fs::MovingLeaf {
-                    tree: EXTENT_TREE_OBJECTID,
-                    at: extent_root.root_bytenr,
-                },
-                fs::MovingLeaf {
-                    tree: FREE_SPACE_TREE_OBJECTID,
-                    at: fst_root.root_bytenr,
-                },
-                fs::MovingLeaf {
-                    tree: ROOT_TREE_OBJECTID,
-                    at: moving.root_tree_root,
-                },
+                fs::MovingLeaf::anywhere(EXTENT_TREE_OBJECTID, extent_root.root_bytenr),
+                fs::MovingLeaf::anywhere(FREE_SPACE_TREE_OBJECTID, fst_root.root_bytenr),
+                fs::MovingLeaf::anywhere(ROOT_TREE_OBJECTID, moving.root_tree_root),
             ],
             generation,
             owner_root,
@@ -873,7 +878,14 @@ impl BtrfsVolume {
             })
             .ok_or(Error::PermissionDenied)?;
 
-        fs::write_extent(&self.devices, &self.chunk_map, extents, size, offset, bytes)?;
+        fs::write_extent(
+            &self.devices,
+            &self.chunk_map(),
+            extents,
+            size,
+            offset,
+            bytes,
+        )?;
 
         self.plan_write_checksums(ext.disk_bytenr, offset - ext.offset, bytes)
     }
@@ -939,22 +951,10 @@ impl BtrfsVolume {
             .clone();
 
         let leaves = [
-            fs::MovingLeaf {
-                tree: EXTENT_TREE_OBJECTID,
-                at: extent_root.root_bytenr,
-            },
-            fs::MovingLeaf {
-                tree: FREE_SPACE_TREE_OBJECTID,
-                at: fst_root.root_bytenr,
-            },
-            fs::MovingLeaf {
-                tree: ROOT_TREE_OBJECTID,
-                at: now.root_tree_root,
-            },
-            fs::MovingLeaf {
-                tree: CSUM_TREE_OBJECTID,
-                at: csum_root.root_bytenr,
-            },
+            fs::MovingLeaf::anywhere(EXTENT_TREE_OBJECTID, extent_root.root_bytenr),
+            fs::MovingLeaf::anywhere(FREE_SPACE_TREE_OBJECTID, fst_root.root_bytenr),
+            fs::MovingLeaf::anywhere(ROOT_TREE_OBJECTID, now.root_tree_root),
+            fs::MovingLeaf::anywhere(CSUM_TREE_OBJECTID, csum_root.root_bytenr),
         ];
 
         let mut plan = fs::plan_claim(
@@ -1032,7 +1032,7 @@ impl BtrfsVolume {
     /// The bytenr comes from [`Self::choose_metadata_block`]; this is what
     /// turns that answer into a block on the device.
     pub fn write_leaf(&self, plan: &fs::LeafWrite) -> Result<()> {
-        fs::write_leaf(&self.devices, &self.chunk_map, self.sb.node_size, plan)
+        fs::write_leaf(&self.devices, &self.chunk_map(), self.sb.node_size, plan)
     }
 
     /// The extent tree's leaf bytes, its address and its generation.
@@ -1147,7 +1147,7 @@ impl BtrfsVolume {
     pub fn write_node(&self, logical: u64, generation: u64, node: &mut [u8]) -> Result<()> {
         fs::write_node(
             &self.devices,
-            &self.chunk_map,
+            &self.chunk_map(),
             logical,
             self.sb.node_size,
             generation,
@@ -1157,7 +1157,7 @@ impl BtrfsVolume {
 
     /// How many copies this volume keeps of one logical address.
     pub fn copies_of(&self, logical: u64) -> usize {
-        self.chunk_map.copies_of(logical)
+        self.chunk_map().copies_of(logical)
     }
 
     /// Write this volume's superblock to every copy, advancing `generation`
@@ -1199,7 +1199,7 @@ impl BtrfsVolume {
 
     /// Every `(device index, physical offset)` one logical address lives at.
     pub fn physical_copies(&self, logical: u64) -> Vec<(usize, u64)> {
-        self.chunk_map.translate_all(logical)
+        self.chunk_map().translate_all(logical)
     }
 
     /// The node at `path`, as the concrete type its narrower write lives on.
@@ -1259,7 +1259,7 @@ impl BtrfsVNode {
         }
         fs::write_extent(
             &self.volume.devices,
-            &self.volume.chunk_map,
+            &self.volume.chunk_map(),
             &self.extents,
             self.size as u64,
             offset,
@@ -1302,7 +1302,7 @@ impl VNode for BtrfsVNode {
         }
         fs::read_file(
             &self.volume.devices,
-            &self.volume.chunk_map,
+            &self.volume.chunk_map(),
             &self.extents,
             self.size as u64,
             offset,
@@ -1340,7 +1340,7 @@ impl VNode for BtrfsVNode {
             let mut buf = vec![0u8; self.size];
             fs::read_file(
                 &self.volume.devices,
-                &self.volume.chunk_map,
+                &self.volume.chunk_map(),
                 &self.extents,
                 self.size as u64,
                 0,

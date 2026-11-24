@@ -4069,16 +4069,28 @@ and that its device span overlaps no chunk already there.
 the one tree whose position is not in the root tree, so the six-leaf
 transaction has the pieces it needs at the superblock end.
 
-**The writing half is blocked on the chunk map, and it was reverted rather than
-shipped.**  `ChunkMap` is a plain field behind `&self` and eighteen call sites
-read it, `NodeReader<'a>` by reference most of all.  A new chunk is only useful
-if the map translates it afterwards, and `translate` answers `None` for an
-address no entry covers -- so a plan committed without extending the map
-writes blocks no read can reach.  A version of `commit_chunk` was written and
-reverted: it would have passed every host test and produced a volume whose new
-group reads back as `None`, which is the half-transaction RFC 0019 itself says
-is worse than none.  Making the map mutable is an ownership decision across the
-read path, and it is the next step rather than a detail of this one.
+**The map can be extended now, and the writing half is still blocked on
+something narrower.**  `ChunkMap` is behind a lock, `insert_chunk` refuses an
+overlap, and `NodeReader` holds a snapshot so a walk that began before a chunk
+was committed translates through the map it started with.  That removed the
+first blocker.
+
+The second one was found by `btrfs check` and is a format rule stated too
+loosely in RFC 0019's first draft: **a chunk tree's new leaf has to be inside
+the system chunk, not merely inside a chunk the old map covers.**  A reader
+bootstraps from `sys_chunk_array`, which names only the system chunk, and then
+follows `chunk_root`; a leaf in the mixed chunk is an address that array cannot
+translate.  The judge said so exactly: `No mapping for 1232896`, `cannot read
+chunk root`, `cannot open file system`.  The formatter's system chunk is
+`0x100000..0x120000` and its mixed chunk begins at `0x120000`, so choosing the
+chunk tree's block the way every other tree's is chosen puts it where the
+bootstrap cannot see it.
+
+Two versions of `commit_chunk` were written and reverted: the first would have
+produced a volume whose new group reads back as `None`, the second a volume
+`btrfs check` cannot open.  What the next attempt needs is a block allocator for
+the **system** chunk, which is a narrower question than `choose_metadata_block`
+answers.
 
 What the planning half proves is the items are right by the format's arithmetic
 as this driver reads it.  It does **not** prove a volume carrying them is

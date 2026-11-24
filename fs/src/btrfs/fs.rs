@@ -79,12 +79,23 @@ pub fn read_superblock(device: &Arc<dyn BlockDevice>) -> Result<Superblock, Erro
 /// mapped, and it is why opening a real volume failed.
 pub struct NodeReader<'a> {
     devices: &'a [Arc<dyn BlockDevice>],
-    map: &'a ChunkMap,
+    /// A **snapshot** of the chunk map, not a borrow of the volume's.
+    ///
+    /// A grown chunk extends the volume's map, and a reader that borrowed it
+    /// could not be created while that change was in flight.  Holding a
+    /// snapshot answers the other question too: a walk that started before a
+    /// chunk was committed translates through the map it began with, which is
+    /// the volume it was reading.  `ChunkMap` is a small `Vec`, so the copy is
+    /// the entries and nothing else.
+    map: ChunkMap,
 }
 
 impl<'a> NodeReader<'a> {
-    pub fn new(devices: &'a [Arc<dyn BlockDevice>], map: &'a ChunkMap) -> Self {
-        Self { devices, map }
+    pub fn new(devices: &'a [Arc<dyn BlockDevice>], map: &ChunkMap) -> Self {
+        Self {
+            devices,
+            map: map.clone(),
+        }
     }
 
     /// Read and checksum the node at `logical`.
@@ -590,10 +601,22 @@ pub fn read_device_extents(
     Ok(out)
 }
 
+/// Where a device's allocatable space begins: the first megabyte belongs to
+/// the boot area and the superblocks.
+///
+/// `BTRFS_BLOCK_RESERVED_1M_FOR_SUPER`.  Measured the hard way: a gap search
+/// that began at byte 0 answered a span at physical 0, the transaction wrote a
+/// `DEV_EXTENT` there, and `btrfs check` refused the volume with `dev extent
+/// devid 1 physical offset 0 len 1048576 is beyond device boundary 0`.  The
+/// superblock at 64 KiB and its mirror at 64 MiB live in that region on every
+/// volume this driver has met.
+pub const DEVICE_RESERVED_BYTES: u64 = 0x0010_0000;
+
 /// The largest span of the device no chunk covers, and where it starts.
 ///
 /// The device's free space is nowhere in any tree: it is `total_bytes` minus
-/// what the `DEV_EXTENT` items already cover.  A driver that trusted
+/// what the `DEV_EXTENT` items already cover, and **not** counting the first
+/// megabyte, which is the boot area.  A driver that trusted
 /// `dev_item.bytes_used` and appended past the highest extent would answer
 /// `NoSpace` on a device half empty, because that field says how much is
 /// allocated and not where.  Holes between extents are real: a volume whose
@@ -603,7 +626,7 @@ pub fn read_device_extents(
 /// than an error.
 pub fn largest_device_gap(extents: &[DeviceExtent], total_bytes: u64) -> Option<(u64, u64)> {
     let mut best: Option<(u64, u64)> = None;
-    let mut cursor = 0u64;
+    let mut cursor = DEVICE_RESERVED_BYTES;
     for extent in extents {
         // An extent below the cursor overlaps one already accounted for, which
         // a correct device tree does not produce; skipping it keeps the answer
@@ -2036,6 +2059,13 @@ pub struct MovingLeaf {
     pub at: u64,
 }
 
+impl MovingLeaf {
+    /// A leaf that moves to a block from the metadata group.
+    pub fn anywhere(tree: u64, at: u64) -> Self {
+        Self { tree, at }
+    }
+}
+
 /// What a chunk allocation decided, as item lists rather than writes.
 ///
 /// The planning half of RFC 0019, split from the writing the way
@@ -2231,6 +2261,10 @@ pub fn plan_claim(
     let mut groups_now = groups.to_vec();
     let mut taken: Vec<(u64, u64)> = Vec::with_capacity(moving.len());
     for leaf in moving {
+        // A leaf that has to be readable before any tree is -- the chunk
+        // tree -- comes from a system group; every other one comes from a
+        // metadata group.  Which group a block came from is the claim's
+        // business from here on, so it travels with the block.
         let at = choose_metadata_block(&groups_now, &free_now, node_size, len)?;
         let claim = Claim {
             block: at,

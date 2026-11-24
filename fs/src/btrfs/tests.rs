@@ -2885,6 +2885,8 @@ fn first_fit_takes_the_lowest_range_that_fits_and_leaves_the_large_ones() {
 // `dev_item.bytes_used` would get wrong because it says how much is allocated
 // and not where.
 
+/// A device extent, placed the way a real device's are: past the first
+/// megabyte, which belongs to the boot area and the superblocks.
 fn dev_extent(physical: u64, length: u64) -> super::fs::DeviceExtent {
     super::fs::DeviceExtent {
         devid: 1,
@@ -2897,10 +2899,10 @@ fn dev_extent(physical: u64, length: u64) -> super::fs::DeviceExtent {
 /// A device with one chunk at the front has its free space behind it.
 #[test]
 fn a_device_gap_follows_the_last_chunk() {
-    let extents = vec![dev_extent(0, 0x1000)];
+    let extents = vec![dev_extent(1048576, 0x1000)];
     assert_eq!(
-        super::fs::largest_device_gap(&extents, 0x5000),
-        Some((0x1000, 0x4000)),
+        super::fs::largest_device_gap(&extents, 1048576 + 0x5000),
+        Some((1048576 + 0x1000, 0x4000)),
         "the tail past the last extent is the gap"
     );
 }
@@ -2912,10 +2914,13 @@ fn a_device_gap_follows_the_last_chunk() {
 /// was freed has room a naive allocator would never see.
 #[test]
 fn a_device_gap_between_two_chunks_is_found() {
-    let extents = vec![dev_extent(0, 0x1000), dev_extent(0x3000, 0x1000)];
+    let extents = vec![
+        dev_extent(1048576, 0x1000),
+        dev_extent(1048576 + 0x3000, 0x1000),
+    ];
     assert_eq!(
-        super::fs::largest_device_gap(&extents, 0x4000),
-        Some((0x1000, 0x2000)),
+        super::fs::largest_device_gap(&extents, 1048576 + 0x4000),
+        Some((1048576 + 0x1000, 0x2000)),
         "the hole between them, not the empty tail"
     );
 }
@@ -2926,13 +2931,13 @@ fn the_largest_gap_wins() {
     // Extents at 0..0x100, 0x200..0x300 and 0xB00..0xC00, so the gaps are
     // 0x100..0x200 (0x100), 0x300..0xB00 (0x800) and 0xC00..0xE00 (0x200).
     let extents = vec![
-        dev_extent(0, 0x100),
-        dev_extent(0x200, 0x100),
-        dev_extent(0xB00, 0x100),
+        dev_extent(1048576, 0x100),
+        dev_extent(1048576 + 0x200, 0x100),
+        dev_extent(1048576 + 0xB00, 0x100),
     ];
     assert_eq!(
-        super::fs::largest_device_gap(&extents, 0xE00),
-        Some((0x300, 0x800)),
+        super::fs::largest_device_gap(&extents, 1048576 + 0xE00),
+        Some((1048576 + 0x300, 0x800)),
         "the 0x800 hole wins over the 0x100 and the 0x200"
     );
 }
@@ -2940,8 +2945,14 @@ fn the_largest_gap_wins() {
 /// A device covered end to end has no gap.
 #[test]
 fn a_full_device_has_no_gap() {
-    let extents = vec![dev_extent(0, 0x1000), dev_extent(0x1000, 0x1000)];
-    assert_eq!(super::fs::largest_device_gap(&extents, 0x2000), None);
+    let extents = vec![
+        dev_extent(1048576, 0x1000),
+        dev_extent(1048576 + 0x1000, 0x1000),
+    ];
+    assert_eq!(
+        super::fs::largest_device_gap(&extents, 1048576 + 0x2000),
+        None
+    );
 }
 
 /// An extent that starts below the cursor cannot make a negative gap.
@@ -2951,10 +2962,13 @@ fn a_full_device_has_no_gap() {
 /// name a gap of nearly `u64::MAX` and hand out the whole address space.
 #[test]
 fn an_overlapping_extent_does_not_wrap() {
-    let extents = vec![dev_extent(0, 0x1000), dev_extent(0x800, 0x1000)];
+    let extents = vec![
+        dev_extent(1048576, 0x1000),
+        dev_extent(1048576 + 0x800, 0x1000),
+    ];
     assert_eq!(
-        super::fs::largest_device_gap(&extents, 0x2000),
-        Some((0x1800, 0x800)),
+        super::fs::largest_device_gap(&extents, 1048576 + 0x2000),
+        Some((1048576 + 0x1800, 0x800)),
         "the tail past both, computed from the furthest end"
     );
 }
@@ -3031,13 +3045,15 @@ fn a_device_s_extents_sum_to_its_used_and_its_gap_is_the_rest() {
 // named and the arithmetic that ties them to each other.
 
 fn plan_one_chunk(logical_start: u64, length: u64) -> super::fs::ChunkPlan {
+    // The one extent sits where a real device's first chunk does, past the
+    // reserved megabyte, so the gap the plan finds is after it.
     super::fs::plan_chunk_allocation(
         &[],
         &[],
         &[],
         &[],
-        &[dev_extent(0, 0x1000)],
-        0x10000,
+        &[dev_extent(0x10_0000, 0x1000)],
+        0x20_0000,
         [0xAA; 16],
         1,
         logical_start,
@@ -3081,7 +3097,7 @@ fn a_planned_chunk_is_a_chunk_item_a_dev_extent_a_group_and_a_free_range() {
         .find(|item| item.key.ty == KEY_DEV_EXTENT)
         .expect("the plan makes a device extent");
     assert_eq!(dev.key.objectid, 1, "the device");
-    assert_eq!(dev.key.offset, 0x1000, "the gap after the one extent");
+    assert_eq!(dev.key.offset, 0x10_1000, "the gap after the one extent");
     assert_eq!(dev.data.len(), 48);
     assert_eq!(
         u64::from_le_bytes(dev.data[16..24].try_into().unwrap()),
@@ -3148,8 +3164,8 @@ fn a_chunk_larger_than_the_device_gap_is_no_space() {
         &[],
         &[],
         &[],
-        &[dev_extent(0, 0x1000)],
-        0x2000, // 0x1000 free after the one extent
+        &[dev_extent(0x10_0000, 0x1000)],
+        0x10_2000, // 0x1000 free after the one extent
         [0xAA; 16],
         1,
         0x20000,
@@ -3183,8 +3199,8 @@ fn a_chunk_overlapping_an_existing_one_is_refused() {
         &[],
         &[],
         &[],
-        &[dev_extent(0, 0x1000)],
-        0x10000,
+        &[dev_extent(0x10_0000, 0x1000)],
+        0x20_0000,
         [0xAA; 16],
         1,
         0x24000, // inside the chunk above
@@ -3202,8 +3218,8 @@ fn a_chunk_smaller_than_a_node_is_refused() {
         &[],
         &[],
         &[],
-        &[dev_extent(0, 0x1000)],
-        0x10000,
+        &[dev_extent(0x10_0000, 0x1000)],
+        0x20_0000,
         [0xAA; 16],
         1,
         0x20000,

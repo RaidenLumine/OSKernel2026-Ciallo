@@ -137,10 +137,14 @@ Six structures, in the order a commit must write them so that the volume is
 readable at every intermediate step:
 
 1. **The chunk tree's leaf**, gaining one `CHUNK_ITEM`, moved to a new block
-   the way every other leaf is.  This one is special: its **new block has to
-   be inside a chunk the old map already covers**, because the chunk tree is
-   the thing that would translate its own new address and cannot.  The old
-   system chunk has room for one node on every volume measured.
+   in the **system group**.  Not merely "a chunk the old map covers", which is
+   how an earlier draft stated it and why the first implementation failed: a
+   reader bootstraps from `sys_chunk_array`, which names only the system chunk,
+   and then follows the superblock's `chunk_root`.  A leaf anywhere else is an
+   address that array cannot translate, and `btrfs check` reports `No mapping
+   for <bytenr>`, `cannot read chunk root`, `cannot open file system`.  So this
+   is "allocate a block from the system group", a narrower question than
+   `choose_metadata_block` answers.
 2. **The device tree's leaf**, gaining one `DEV_EXTENT` and bumping
    `DEV_STATS` if the RFC decides it must.  Same rule: its new block comes
    from the old map.
@@ -334,17 +338,33 @@ yet.**  The steps below are in the tree; the transaction is not.
   every caller that does not move the chunk tree passes.  `tree_has_root_item`
   states the exception in one place so a transaction that moves six leaves
   cannot move a `ROOT_ITEM` that does not exist.
-- **A blocker that stopped the writing half.**  `ChunkMap` lives on
-  `BtrfsVolume` as a plain field behind `&self`, and eighteen call sites read
-  it, the reader most of all: `NodeReader<'a>` holds `&'a ChunkMap`.  A new
-  chunk is only useful if the map can translate it afterwards, and
-  `translate` answers `None` for an address no entry covers -- so a plan
-  committed without extending the map writes blocks no read can reach.  Making
-  the map mutable is a decision about ownership that reaches the whole read
-  path, not a field that can be swapped in passing.  **The writing half is
-  therefore not landed**: a version was written and reverted rather than kept,
-  because it would have passed every host test and produced a volume whose new
-  group reads back as `None`.
+- **A blocker that stopped the writing half, and three rules it taught.**
+  `ChunkMap` used to be a plain field behind `&self`, which a grown chunk could
+  not be added to; it is behind a lock now and `NodeReader` holds a snapshot, so
+  that part is done and tested.  The writing half itself was attempted and
+  **reverted**, and what it found is worth more than the code was:
+
+  1. **A chunk tree's new leaf must be in the system group**, not merely in a
+     chunk the old map covers.  A reader bootstraps from `sys_chunk_array`,
+     which names only the system chunk, and then follows `chunk_root`; a leaf
+     in a metadata chunk makes `btrfs check` answer `No mapping for <bytenr>`,
+     `cannot read chunk root`, `cannot open file system`.
+  2. **The first megabyte of a device is not free.**  A gap search that began
+     at byte 0 chose physical 0, and `btrfs check` answered `dev extent devid 1
+     physical offset 0 len 1048576 is beyond device boundary 0`.  The
+     superblock at 64 KiB and its mirror at 64 MiB live there.
+  3. **A new chunk's logical address has to follow the chunks already present**,
+     because `btrfs check` derives what it can address from those spans.
+
+  Even with all three corrected the transaction did not produce a volume
+  `btrfs check` accepts: it reported `device 1 is missing` and stopped, and the
+  cause was not found in the time the attempt had.  Every structure that was
+  inspected was right -- the chunk tree's five items, its `DEV_ITEM`, its
+  checksum, the superblock's `chunk_root` and generations, the device tree's
+  six `DEV_EXTENT`s, and `sys_chunk_array` byte for byte -- so the next attempt
+  should start from that state rather than from the beginning.  The code was
+  removed rather than left in the tree: a function no caller exercises is a
+  claim nothing checks.
 - **What is not done, and what that costs.**  **Nothing writes these items
   yet.**  No leaf is moved, the superblock's `chunk_root` is not advanced, and
   `btrfs check` has never seen a volume this driver grew.  The planning half
