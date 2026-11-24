@@ -480,7 +480,10 @@ allocator, the four-leaf transaction that joins them, RFC 0015's `write` that
 serves it, and RFC 0016's formatter.  RFC 0017 made the volume a boot mounts
 writable, so a boot builds a Btrfs volume, writes through `/btrfs` and reads
 the write back -- the last of these levels' work, and the one that had been
-outstanding longest.
+outstanding longest.  Closed is the level, not every question about the
+format: [RFC 0019](rfcs/0019-let-btrfs-grow-a-chunk-when-a-group-fills.md)
+proposes growing a chunk when a group fills, which is scope past what a level
+asked for rather than a gap in it.
 
 ### Level 7, the drivers, and Level 7.5, the defects
 

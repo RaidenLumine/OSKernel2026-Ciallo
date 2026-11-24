@@ -4018,6 +4018,18 @@ because the commit that fixed it claimed a mutation would fail, and that claim
 was wrong until the fixture changed: a fix whose regression test passes
 without the fix is a fix nothing guards.
 
+**A group that fills is `NoSpace`, and growing it is proposed.**
+`choose_metadata_block` answers `NoSpace` when no metadata group has a range
+long enough for a node, and nothing writes a new chunk.  [RFC
+0019](rfcs/0019-let-btrfs-grow-a-chunk-when-a-group-fills.md) is the document
+that would remove it: it measures the five structures a chunk costs -- a
+`CHUNK_ITEM`, a `DEV_EXTENT`, a `BLOCK_GROUP_ITEM`, a `FREE_SPACE_INFO` and,
+for a system chunk, a superblock `sys_chunk_array` entry -- and states the
+transaction that writes them in one generation.  Measured along the way: a
+device's `bytes_used` is the sum of its chunks' spans with `DUP` counted
+twice, exactly 92274688 for a 256 MiB volume whose spans are 16, 64 and 8 MiB.
+Not implemented.
+
 `xfs` writes into the extents a file already has, and nothing else.  Its own
 module header names what a **full** write path needs -- "allocation,
 transaction, journal commit, the format's hardest third" -- and an in-place

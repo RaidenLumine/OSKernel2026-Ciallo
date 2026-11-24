@@ -251,9 +251,10 @@ matters and why it is stated here rather than left to the caller.
   fits, which for a 4 KiB allocation also preserves the large ranges.  What
   would reopen this is an allocation larger than the smallest range worth
   keeping, and nothing in this driver makes one.
-- **No chunk allocation.**  A group that fills up is `NoSpace`, not a new
-  chunk.  Growing a volume means writing a chunk item and a device extent,
-  which is a third document.
+- **No chunk allocation, in this document.**  A group that fills up is
+  `NoSpace`, not a new chunk.  Growing a volume means writing a chunk item, a
+  device extent and a block group in one transaction, which is [RFC
+  0019](0019-let-btrfs-grow-a-chunk-when-a-group-fills.md).
 
 ## Compatibility and migration
 
@@ -378,10 +379,12 @@ refused a block when any item carried its objectid, and a
 `BLOCK_GROUP_ITEM`'s objectid is its group's start, so first fit refused the
 first block of a group exactly where a volume the formatter builds begins.
 
-**What stays owed** is chunk allocation and nothing else.  Bitmaps came off
-the list: they are read, and the encoding is measured.  The policy question
-came off too, with an answer rather than a change: the fragmented volume showed
-first fit choosing small ranges, which is what a 4 KiB allocation wants.
+**What stays owed** is chunk allocation, and it is written down rather than
+left here: [RFC 0019](0019-let-btrfs-grow-a-chunk-when-a-group-fills.md).
+Bitmaps came off the list: they are read, and the encoding is measured.  The
+policy question came off too, with an answer rather than a change: the
+fragmented volume showed first fit choosing small ranges, which is what a
+4 KiB allocation wants.
 
 ## Unresolved questions
 
@@ -400,7 +403,10 @@ first fit choosing small ranges, which is what a 4 KiB allocation wants.
   group is small.  No `mkfs.btrfs` option produces one from an empty volume.
 - **Chunk allocation.**  Growing a volume means a chunk item, a device
   extent, and the system chunk array Btrfs's own bootstrap uses.  That is the
-  third document this path needs.
+  third document this path needs, and it is [RFC
+  0019](0019-let-btrfs-grow-a-chunk-when-a-group-fills.md): the chunk, the
+  device extent, the block group, the free space entry, and the transaction
+  that writes all of them in one generation.
 - **Best fit.**  **Answered by measurement, and first fit stays.**  A
   fragmented volume now exists: 64 MiB, 120 files created and every other one
   deleted, whose three metadata groups carried 17, 18 and 37 free ranges with
