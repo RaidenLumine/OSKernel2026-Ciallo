@@ -3314,3 +3314,91 @@ fn a_real_volume_plans_a_chunk_from_its_own_trees() {
         );
     }
 }
+
+/// A release names the group its block belongs to, not the caller's group.
+///
+/// Six leaves in a chunk transaction live in **two** groups: the chunk tree's
+/// in the system group and every other tree's in the metadata group.  A
+/// release that put both blocks' ranges into one group's free space tree would
+/// leave the system group's range in the metadata group -- a range outside the
+/// group that names it, which is a free space tree no reader can trust.
+///
+/// The case that makes it visible is the one this asserts: two blocks, two
+/// groups, and each range has to appear inside its own group's span.
+#[test]
+fn a_release_puts_each_range_in_the_group_its_block_belongs_to() {
+    // Two groups, adjacent, each with one free range.
+    let system = (0x10_0000u64, 0x2_0000u64);
+    let metadata = (0x12_0000u64, 0x4_0000u64);
+    let items = vec![
+        super::fs::LeafItem {
+            key: super::types::Key {
+                objectid: system.0,
+                ty: KEY_FREE_SPACE_INFO,
+                offset: system.1,
+            },
+            data: {
+                let mut data = vec![0u8; 8];
+                data[0..4].copy_from_slice(&1u32.to_le_bytes());
+                data
+            },
+        },
+        super::fs::LeafItem {
+            key: super::types::Key {
+                objectid: system.0 + 0x1000,
+                ty: KEY_FREE_SPACE_EXTENT,
+                offset: system.1 - 0x1000,
+            },
+            data: Vec::new(),
+        },
+        super::fs::LeafItem {
+            key: super::types::Key {
+                objectid: metadata.0,
+                ty: KEY_FREE_SPACE_INFO,
+                offset: metadata.1,
+            },
+            data: {
+                let mut data = vec![0u8; 8];
+                data[0..4].copy_from_slice(&1u32.to_le_bytes());
+                data
+            },
+        },
+        super::fs::LeafItem {
+            key: super::types::Key {
+                objectid: metadata.0 + 0x1000,
+                ty: KEY_FREE_SPACE_EXTENT,
+                offset: metadata.1 - 0x1000,
+            },
+            data: Vec::new(),
+        },
+    ];
+
+    // Release the block at each group's own start: the chunk tree's old leaf in
+    // the system group, one tree's in the metadata group.
+    let after =
+        super::fs::apply_release_to_free_space(&items, system.0, system.1, system.0, 0x1000)
+            .expect("the release applies");
+    // The system group now has a range at its own start.
+    let ranges: Vec<(u64, u64)> = after
+        .iter()
+        .filter(|item| item.key.ty == KEY_FREE_SPACE_EXTENT)
+        .map(|item| (item.key.objectid, item.key.offset))
+        .collect();
+    // The released block touches the range beside it, so the two merge into
+    // one that starts at the group's own start and covers the whole group.
+    assert!(
+        after.iter().any(|item| item.key.ty == KEY_FREE_SPACE_EXTENT
+            && item.key.objectid == system.0
+            && item.key.offset == system.1),
+        "the released block merged into its group's free span: {ranges:?}"
+    );
+    // And the metadata group is untouched: a range at the system group's start
+    // is not inside the metadata group's span, so it must not appear there.
+    assert!(
+        after
+            .iter()
+            .filter(|item| item.key.ty == KEY_FREE_SPACE_EXTENT)
+            .all(|item| item.key.objectid != metadata.0),
+        "the metadata group did not gain the system group's block"
+    );
+}

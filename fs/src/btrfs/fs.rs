@@ -2308,10 +2308,25 @@ pub fn plan_claim(
     )?;
 
     // Every replaced block goes back: its extent item out, its range in.
+    //
+    // **The group is the block's, not the caller's.**  A claim over one group
+    // can pass its own; a chunk transaction moves six leaves across two, the
+    // chunk tree's in the system group and the rest in the metadata group, and
+    // releasing the chunk tree's block into the metadata group's free space
+    // would leave a range outside the group that names it.  The lookup is by
+    // span, which is what a block group item's own key already says.
     let mut released = Vec::with_capacity(moving.len());
     for leaf in moving {
+        let (owner_start, owner_len) = groups
+            .iter()
+            .find(|g| leaf.at >= g.start && leaf.at < g.start + g.length)
+            .map(|g| (g.start, g.length))
+            // A block no group covers is the caller's mistake, and answering
+            // the caller's own group keeps the release inside one group rather
+            // than writing a range nothing contains.
+            .unwrap_or((group_start, group_len));
         extent = apply_release_to_extent_tree(&extent, leaf.at)?;
-        fst = apply_release_to_free_space(&fst, group_start, group_len, leaf.at, len)?;
+        fst = apply_release_to_free_space(&fst, owner_start, owner_len, leaf.at, len)?;
         released.push(leaf.at);
     }
     extent = release_from_block_group(&extent, group_start, claimed)?;
