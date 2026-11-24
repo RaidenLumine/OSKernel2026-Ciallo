@@ -106,8 +106,9 @@ const SECTOR_SIZE: u64 = 4096;
 /// choice, which is why it is not a field anywhere.
 const CHUNK_OBJECTID: u64 = 256;
 
-/// The device tree's objectid, from `btrfs_tree.h`.
-const DEV_TREE_OBJECTID: u64 = 4;
+/// The device tree's objectid, from `btrfs_tree.h`, defined once in `types`
+/// so this file and the reader in `volume.rs` agree by construction.
+use super::types::DEV_TREE_OBJECTID;
 /// The uuid tree's objectid.
 const UUID_TREE_OBJECTID: u64 = 9;
 /// The data relocation tree's objectid, which is `-9`.

@@ -283,6 +283,33 @@ writes megabytes to prove a path the host suite can prove exactly.  If the
 chunk path gets a boot line it will be because something on a boot needed it,
 and this document does not invent that need.
 
+## Where this stands
+
+**Partly implemented: the device tree is read, and nothing writes a chunk
+yet.**  The steps below are in the tree; the transaction is not.
+
+- **Reading the device tree.**  `BtrfsVolume::device_extents` walks the tree
+  and answers each chunk's physical span, and `device_free_span` answers the
+  largest span no extent covers.  This was the one tree the driver wrote
+  through the formatter and had never read back, and it is what the design's
+  "where does the new chunk's space come from" question needs.
+- **The measurement the design leans on is confirmed against a real volume.**
+  A 256 MiB volume `mkfs.btrfs` made has five spans whose lengths sum to
+  **92274688**, which is exactly its `dev_item.bytes_used`; its largest gap
+  starts at **105906176**, which is not past the last extent.  That second
+  number is the one the design's refusal of "append past the highest extent"
+  rests on.
+- **What is not done.**  No `CHUNK_ITEM`, `DEV_EXTENT`, `BLOCK_GROUP_ITEM` or
+  `FREE_SPACE_INFO` is written by an allocation, no transaction moves six
+  leaves, and `choose_metadata_block` still answers `NoSpace`.  The next step
+  is the transaction this document's Design section states.
+
+The five host tests state the gap arithmetic a real volume cannot show: a hole
+between two chunks, the tail past the last, the largest winning over the
+first, a device covered end to end, and an overlapping extent that must not
+underflow into a gap of nearly `u64::MAX`.  `a_device_s_extents_sum_to_its_used`
+is the real-volume half and runs inside `scripts/check-btrfs-image.sh`.
+
 ## Unresolved questions
 
 - **Whether a `single` chunk should be the only shape.**  This document makes

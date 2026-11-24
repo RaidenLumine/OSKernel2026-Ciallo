@@ -27,6 +27,7 @@ use super::types::InodeItem;
 use super::types::Item;
 use super::types::KEY_BLOCK_GROUP_ITEM;
 use super::types::KEY_CHUNK_ITEM;
+use super::types::KEY_DEV_EXTENT;
 use super::types::KEY_DIR_ITEM;
 use super::types::KEY_EXTENT_CSUM;
 use super::types::KEY_EXTENT_DATA;
@@ -482,6 +483,102 @@ impl BlockGroup {
 /// The extent tree is walked leaf by leaf because unlike the tree searches
 /// above this wants **all** of them; a block group is keyed by its own start,
 /// so there is no single key to search for.
+/// One chunk's physical span on a device, from the device tree.
+///
+/// The device tree is the third place a chunk is recorded, beside the chunk
+/// tree's `CHUNK_ITEM` and the extent tree's `BLOCK_GROUP_ITEM`, and it is the
+/// one that says **where on the device** the span sits.  A chunk allocation
+/// needs that: it has to find device space no extent already covers, and the
+/// device tree is the only tree that knows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceExtent {
+    /// The device the span is on, which is the item key's objectid.
+    pub devid: u64,
+    /// Where on the device the span starts, which is the key's offset.
+    pub physical: u64,
+    /// How many bytes it covers.
+    pub length: u64,
+    /// The chunk's logical start, which is `chunk_offset` in the payload.
+    pub chunk_offset: u64,
+}
+
+impl DeviceExtent {
+    /// A `btrfs_dev_extent` is 48 bytes: `chunk_tree` 8, `chunk_objectid` 8,
+    /// `chunk_offset` 8, `length` 8, `chunk_tree_uuid` 16.
+    fn parse(devid: u64, physical: u64, buf: &[u8]) -> Option<Self> {
+        if buf.len() < 32 {
+            return None;
+        }
+        Some(Self {
+            devid,
+            physical,
+            length: get_u64(buf, 24),
+            chunk_offset: get_u64(buf, 16),
+        })
+    }
+}
+
+/// Every chunk's physical span on one device, in address order.
+pub fn read_device_extents(
+    reader: &NodeReader<'_>,
+    device_tree_root: u64,
+    node_size: u32,
+    devid: u64,
+) -> Result<Vec<DeviceExtent>, Error> {
+    let mut out = Vec::new();
+    for Leaf { items, buf, .. } in walk_leaves(reader, device_tree_root, node_size)? {
+        for held in &items {
+            if held.item.key.ty != KEY_DEV_EXTENT || held.item.key.objectid != devid {
+                continue;
+            }
+            if let Some(extent) = DeviceExtent::parse(
+                held.item.key.objectid,
+                held.item.key.offset,
+                &buf[held.data_start..held.data_end],
+            ) {
+                out.push(extent);
+            }
+        }
+    }
+    out.sort_by_key(|extent| extent.physical);
+    Ok(out)
+}
+
+/// The largest span of the device no chunk covers, and where it starts.
+///
+/// The device's free space is nowhere in any tree: it is `total_bytes` minus
+/// what the `DEV_EXTENT` items already cover.  A driver that trusted
+/// `dev_item.bytes_used` and appended past the highest extent would answer
+/// `NoSpace` on a device half empty, because that field says how much is
+/// allocated and not where.  Holes between extents are real: a volume whose
+/// chunks were freed has them.
+///
+/// Answers `None` when no span is left, which is a device with no room rather
+/// than an error.
+pub fn largest_device_gap(extents: &[DeviceExtent], total_bytes: u64) -> Option<(u64, u64)> {
+    let mut best: Option<(u64, u64)> = None;
+    let mut cursor = 0u64;
+    for extent in extents {
+        // An extent below the cursor overlaps one already accounted for, which
+        // a correct device tree does not produce; skipping it keeps the answer
+        // conservative rather than trusting a corrupt order.
+        if extent.physical > cursor {
+            let gap = (cursor, extent.physical - cursor);
+            if best.is_none_or(|(_, length)| gap.1 > length) {
+                best = Some(gap);
+            }
+        }
+        cursor = cursor.max(extent.physical.saturating_add(extent.length));
+    }
+    if total_bytes > cursor {
+        let gap = (cursor, total_bytes - cursor);
+        if best.is_none_or(|(_, length)| gap.1 > length) {
+            best = Some(gap);
+        }
+    }
+    best
+}
+
 pub fn read_block_groups(
     reader: &NodeReader<'_>,
     extent_tree_root: u64,

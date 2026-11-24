@@ -4030,6 +4030,23 @@ device's `bytes_used` is the sum of its chunks' spans with `DUP` counted
 twice, exactly 92274688 for a 256 MiB volume whose spans are 16, 64 and 8 MiB.
 Not implemented.
 
+**The device tree is read now, which chunk allocation needs first.**  It is
+the one tree this driver wrote through the formatter and had never read back.
+`device_extents` walks it and answers each chunk's physical span;
+`device_free_span` answers the largest span no extent covers, which is where a
+new chunk's bytes would come from.  The device's free space is in no tree: it
+is `total_bytes` minus what the extents cover, and a driver that trusted
+`dev_item.bytes_used` and appended past the highest extent would answer
+`NoSpace` on a device half empty, because that field says how much is
+allocated and not where.  Measured on a 256 MiB volume: five spans summing to
+**92274688**, exactly the device's own count, with the largest gap at
+105906176 rather than after the last extent.  Five host tests state the
+arithmetic a real volume cannot show -- a hole between two chunks, the tail
+past the last, the largest winning, a full device, and an overlapping extent
+that must not underflow -- and the real volume's test asserts the span sum
+equals `dev_item.bytes_used`, which is what proves the reader found every
+extent and not a subset.  It runs in `scripts/check-btrfs-image.sh`.
+
 `xfs` writes into the extents a file already has, and nothing else.  Its own
 module header names what a **full** write path needs -- "allocation,
 transaction, journal commit, the format's hardest third" -- and an in-place

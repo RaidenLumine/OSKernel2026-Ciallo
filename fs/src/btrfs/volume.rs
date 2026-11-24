@@ -80,6 +80,7 @@ use super::fs::Claim;
 use super::fs::ClaimPlan;
 use super::types::BLOCK_GROUP_METADATA;
 use super::types::CSUM_TREE_OBJECTID;
+use super::types::DEV_TREE_OBJECTID;
 use super::types::EXTENT_TREE_OBJECTID;
 use super::types::ExtentData;
 use super::types::FEATURE_COMPAT_RO_FREE_SPACE_TREE;
@@ -515,6 +516,36 @@ impl BtrfsVolume {
             .ok_or(Error::Unsupported)?
             .root_bytenr;
         fs::read_block_groups(&self.reader(), root, self.sb.node_size)
+    }
+
+    /// Every chunk's physical span on the first device, from the device tree.
+    ///
+    /// The device tree is what says **where** on the device each chunk sits,
+    /// and this is the driver's first read of it: RFC 0016's formatter writes
+    /// these items and nothing here had read one back.  A chunk allocation
+    /// needs it because the device's free space exists in no tree -- it is
+    /// `total_bytes` minus what these spans cover.
+    ///
+    /// One device, because that is what this driver mounts: a volume with more
+    /// than one is refused at `open` before any of this runs.
+    pub fn device_extents(&self) -> Result<Vec<fs::DeviceExtent>> {
+        let root = self
+            .root_item(DEV_TREE_OBJECTID)?
+            .ok_or(Error::Unsupported)?
+            .root_bytenr;
+        fs::read_device_extents(&self.reader(), root, self.sb.node_size, 1)
+    }
+
+    /// The largest span of the device no chunk covers, as `(start, length)`.
+    ///
+    /// `None` when the device has no room left.  This is the input a chunk
+    /// allocation needs and the reason RFC 0019 exists: `dev_item.bytes_used`
+    /// says how much is allocated and not where, so a driver that appended
+    /// past the highest extent would answer `NoSpace` with the device half
+    /// empty.
+    pub fn device_free_span(&self) -> Result<Option<(u64, u64)>> {
+        let extents = self.device_extents()?;
+        Ok(fs::largest_device_gap(&extents, self.sb.total_bytes))
     }
 
     /// Every block group's free space, from the volume's free space tree.

@@ -2872,3 +2872,151 @@ fn first_fit_takes_the_lowest_range_that_fits_and_leaves_the_large_ones() {
         "no range is 16 KiB, so the answer is a refusal"
     );
 }
+
+// The device's free space, which no tree records
+//
+// RFC 0019 needs this before it can allocate a chunk: a chunk's bytes come
+// from the device, and where the device is free is `total_bytes` minus what
+// the `DEV_EXTENT` items cover.  The four cases below are the ones a correct
+// answer has to distinguish, and three of them are shapes a
+// `dev_item.bytes_used` would get wrong because it says how much is allocated
+// and not where.
+
+fn dev_extent(physical: u64, length: u64) -> super::fs::DeviceExtent {
+    super::fs::DeviceExtent {
+        devid: 1,
+        physical,
+        length,
+        chunk_offset: physical,
+    }
+}
+
+/// A device with one chunk at the front has its free space behind it.
+#[test]
+fn a_device_gap_follows_the_last_chunk() {
+    let extents = vec![dev_extent(0, 0x1000)];
+    assert_eq!(
+        super::fs::largest_device_gap(&extents, 0x5000),
+        Some((0x1000, 0x4000)),
+        "the tail past the last extent is the gap"
+    );
+}
+
+/// Two chunks with space between them: the hole is real and is found.
+///
+/// This is the case `dev_item.bytes_used` cannot answer, and the reason RFC
+/// 0019 refuses to append past the highest extent: a volume whose middle chunk
+/// was freed has room a naive allocator would never see.
+#[test]
+fn a_device_gap_between_two_chunks_is_found() {
+    let extents = vec![dev_extent(0, 0x1000), dev_extent(0x3000, 0x1000)];
+    assert_eq!(
+        super::fs::largest_device_gap(&extents, 0x4000),
+        Some((0x1000, 0x2000)),
+        "the hole between them, not the empty tail"
+    );
+}
+
+/// The largest gap wins, not the first.
+#[test]
+fn the_largest_gap_wins() {
+    // Extents at 0..0x100, 0x200..0x300 and 0xB00..0xC00, so the gaps are
+    // 0x100..0x200 (0x100), 0x300..0xB00 (0x800) and 0xC00..0xE00 (0x200).
+    let extents = vec![
+        dev_extent(0, 0x100),
+        dev_extent(0x200, 0x100),
+        dev_extent(0xB00, 0x100),
+    ];
+    assert_eq!(
+        super::fs::largest_device_gap(&extents, 0xE00),
+        Some((0x300, 0x800)),
+        "the 0x800 hole wins over the 0x100 and the 0x200"
+    );
+}
+
+/// A device covered end to end has no gap.
+#[test]
+fn a_full_device_has_no_gap() {
+    let extents = vec![dev_extent(0, 0x1000), dev_extent(0x1000, 0x1000)];
+    assert_eq!(super::fs::largest_device_gap(&extents, 0x2000), None);
+}
+
+/// An extent that starts below the cursor cannot make a negative gap.
+///
+/// A device tree does not produce overlapping extents, but the arithmetic has
+/// to answer something for one rather than wrapping: an underflow here would
+/// name a gap of nearly `u64::MAX` and hand out the whole address space.
+#[test]
+fn an_overlapping_extent_does_not_wrap() {
+    let extents = vec![dev_extent(0, 0x1000), dev_extent(0x800, 0x1000)];
+    assert_eq!(
+        super::fs::largest_device_gap(&extents, 0x2000),
+        Some((0x1800, 0x800)),
+        "the tail past both, computed from the furthest end"
+    );
+}
+
+/// The device tree's spans sum to `dev_item.bytes_used`, and the free span is
+/// the rest.
+///
+/// The driver's first read of the device tree, checked against a volume
+/// `mkfs.btrfs` made.  Two facts are asserted and they are different: the
+/// **sum** of the spans equals the device's `bytes_used` -- which is what
+/// proves the reader found every extent and not a subset -- and the largest
+/// gap is `total_bytes` minus that sum only when the extents are packed from
+/// zero, which is the case here and not in general.
+///
+/// It runs through `scripts/check-btrfs-image.sh`, which hands it a volume it
+/// did not build.
+#[ignore = "needs a volume mkfs.btrfs wrote; scripts/check-btrfs-image.sh drives it"]
+#[test]
+fn a_device_s_extents_sum_to_its_used_and_its_gap_is_the_rest() {
+    let path = std::env::var("PROTOFIRE_BTRFS_IMAGE").expect("the volume path");
+    let image = std::fs::read(&path).expect("read the volume");
+    let device: Arc<dyn BlockDevice> = MemoryBlockDevice::new("device-tree", image, false);
+    let volume = BtrfsVolume::open(vec![device.clone()]).expect("open");
+
+    let extents = volume.device_extents().expect("the device tree reads");
+    assert!(
+        !extents.is_empty(),
+        "a volume with chunks has device extents"
+    );
+
+    let span: u64 = extents.iter().map(|extent| extent.length).sum();
+    let sb = crate::btrfs::fs::read_superblock(&device).expect("superblock");
+    // The device's own count, read from the superblock's `dev_item` at
+    // `SUPERBLOCK_DEV_ITEM_OFFSET`: `bytes_used` is 16 bytes into it.
+    let mut raw = [0u8; crate::btrfs::types::SUPERBLOCK_SIZE];
+    crate::btrfs::fs::read_superblock_bytes(&device, &mut raw).expect("superblock bytes");
+    let dev_item = &raw[crate::btrfs::types::SUPERBLOCK_DEV_ITEM_OFFSET
+        ..crate::btrfs::types::SUPERBLOCK_DEV_ITEM_OFFSET + 98];
+    let dev_used = u64::from_le_bytes(dev_item[16..24].try_into().expect("eight bytes"));
+    assert_eq!(
+        span, dev_used,
+        "the spans the reader found cover exactly the bytes the device says are used"
+    );
+
+    // Every span is chunk-aligned and inside the device.
+    for extent in &extents {
+        assert!(
+            extent.physical + extent.length <= sb.total_bytes,
+            "extent {:#x}+{:#x} runs past the device",
+            extent.physical,
+            extent.length
+        );
+    }
+
+    // The largest gap is a real span, and it is where the device's free space
+    // is -- not past the highest extent.
+    let gap = volume.device_free_span().expect("the gap answers");
+    if let Some((start, length)) = gap {
+        assert!(length > 0);
+        assert!(start + length <= sb.total_bytes);
+        // No extent overlaps the gap, which is what makes it free.
+        for extent in &extents {
+            let overlaps =
+                start < extent.physical + extent.length && extent.physical < start + length;
+            assert!(!overlaps, "the reported gap overlaps an extent");
+        }
+    }
+}

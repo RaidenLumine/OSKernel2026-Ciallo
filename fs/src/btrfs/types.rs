@@ -300,6 +300,13 @@ pub const KEY_EXTENT_ITEM: u8 = 168;
 pub const KEY_METADATA_ITEM: u8 = 169;
 /// A block group's used count, in the extent tree.
 pub const KEY_BLOCK_GROUP_ITEM: u8 = 192;
+/// One chunk's physical span on one device, in the device tree.  Its key is
+/// `(devid, DEV_EXTENT, physical_offset)` and its payload is 48 bytes:
+/// `chunk_tree` 8, `chunk_objectid` 8, `chunk_offset` 8 (the chunk's logical
+/// start), `length` 8, `chunk_tree_uuid` 16.  Measured on a volume
+/// `mkfs.btrfs` made; `format.rs` already writes these, and this driver had
+/// never read one.
+pub const KEY_DEV_EXTENT: u8 = 204;
 /// Per block group, how many free ranges it has and whether they are bitmaps.
 pub const KEY_FREE_SPACE_INFO: u8 = 198;
 /// One free range in a block group.  Its **length is the key's `offset`** and
@@ -322,6 +329,7 @@ pub const EXTENT_FLAG_TREE_BLOCK: u64 = 1 << 1;
 
 // Object IDs
 
+pub const DEV_TREE_OBJECTID: u64 = 4;
 pub const FS_TREE_OBJECTID: u64 = 5;
 pub const ROOT_TREE_OBJECTID: u64 = 1;
 pub const EXTENT_TREE_OBJECTID: u64 = 2;
@@ -586,6 +594,11 @@ impl RootItem {
 pub struct DevItem {
     pub devid: u64,
     pub total_bytes: u64,
+    /// The bytes the device's **chunks** cover, with a `DUP` stripe counted
+    /// twice.  Measured: a 256 MiB volume with 16, 64 and 8 MiB of spans
+    /// answers 92274688, which is exactly their sum.  It is not the
+    /// superblock's own `bytes_used`, which counts the trees.
+    pub bytes_used: u64,
     pub dev_uuid: [u8; 16],
 }
 
@@ -598,6 +611,7 @@ impl DevItem {
         Some(Self {
             devid: get_u64(buf, 0),
             total_bytes: get_u64(buf, 8),
+            bytes_used: get_u64(buf, 16),
             dev_uuid: uuid,
         })
     }
