@@ -30,6 +30,13 @@ pub(super) struct Ext4Inode {
     pub(super) mtime: u32,
     pub(super) gid: u16,
     pub(super) links_count: u16,
+    /// How many **512-byte sectors** this inode's blocks occupy, which is the
+    /// unit `i_blocks` is in and not the file system's block size.  A 1 KiB
+    /// volume counts one file-system block as two.  `e2fsck` reports it as
+    /// `i_blocks is 0, should be 2` when a file has data and this says zero,
+    /// which is what a volume the driver wrote answered before this field
+    /// existed.
+    pub(super) blocks_lo: u32,
     pub(super) block: [u32; EXT4_TIND_BLOCK + 1],
     pub(super) uid_high: u16,
     pub(super) gid_high: u16,
@@ -102,6 +109,16 @@ pub(super) struct Ext4Superblock {
     pub(super) free_blocks_count: u32,
     #[allow(dead_code)]
     pub(super) free_inodes_count: u32,
+    /// The first block the bitmaps describe.  **1 on a 1 KiB-block volume**
+    /// and 0 on every larger block size, which is why it is read rather than
+    /// assumed: a block bitmap's bit 0 is this block, not block 0, so block
+    /// numbering and bit numbering differ by it exactly when the block size is
+    /// 1 KiB.
+    ///
+    /// The driver's own formatter used to leave it zero, and every fixture it
+    /// made agreed with itself; a volume `mke2fs` made has 1, and the mismatch
+    /// made the allocator hand out a block that already held a file's data.
+    pub(super) first_data_block: u32,
     pub(super) log_block_size: u32,
     pub(super) blocks_per_group: u32,
     pub(super) inodes_per_group: u32,
@@ -259,6 +276,7 @@ pub(super) fn read_ext4_inode(raw: &[u8], inode_size: u16) -> Ext4Inode {
         mtime,
         gid,
         links_count,
+        blocks_lo: u32::from_le_bytes([raw[0x1C], raw[0x1D], raw[0x1E], raw[0x1F]]),
         block,
         uid_high,
         gid_high,

@@ -4191,7 +4191,32 @@ and mount it, so no test depends on an image nobody rebuilt:
 - `cargo test -p fs xfs`, `squashfs`, `erofs`, `btrfs`, 16, 46, 26 and 37, and
   Btrfs has nine more `#[ignore]`d that the image check below drives.
 
-**Two foreign judges.**  `sh scripts/check-ntfs-image.sh` makes a volume
+**Three foreign judges.**  `sh scripts/check-ext4-image.sh` is the third, and
+the one the roadmap's "load-bearing" argument asked for: `mke2fs` makes a
+volume, `debugfs` injects a file this tree never wrote, the driver reads it and
+creates one of its own, and `e2fsck -fn` with `debugfs` judge the result.  It
+found three real defects that no fixture could, because every ext4 fixture is a
+volume `Ext4Volume::make` wrote and the reader agreed with the writer by
+construction:
+
+- **`first_data_block` was never read.**  A bitmap's bit 0 is that block, not
+  block 0, so on a 1 KiB volume bit `n` names block `n + 1`.  The formatter
+  wrote 0 and every fixture agreed with itself; a `mke2fs` volume has 1, and the
+  allocator handed out block 290 while the host's file's data lived there, and
+  a create overwrote a foreign file's bytes.
+- **`i_blocks` was never written.**  `e2fsck` reports `i_blocks is 0, should be
+  2` for a file with data, because the field is in 512-byte sectors and nothing
+  kept it.
+- **The first fixture-shaped check also had to create before writing**:
+  `lookup` answers what is there, and `create_file` is what puts a name there.
+
+Run here:
+
+```
+ext4 image check passed: read a volume mke2fs made, created a file, and a foreign reader accepts what the driver wrote
+```
+
+`sh scripts/check-ntfs-image.sh` makes a volume
 with `mkntfs`, injects a file with `ntfscp`, a name and bytes this tree never
 wrote, hands it to the driver, and then has `ntfs-3g`'s own reader list the
 names, read both files back, and `ntfsfix -n` walk the metadata of what the

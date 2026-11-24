@@ -11,8 +11,10 @@
 //! shows up as a test that cannot read what it just wrote.
 
 use alloc::sync::Arc;
+use alloc::vec;
 use alloc::vec::Vec;
 
+use block::BlockDevice;
 use block::MemoryBlockDevice;
 
 use crate::filesystem::FileSystem as _;
@@ -407,4 +409,63 @@ fn many_files_read_back_their_own_bytes() {
         let expected = alloc::format!("contents of file {index}");
         assert_eq!(&buffer[..read], expected.as_bytes(), "file {index} moved");
     }
+}
+
+/// The driver reads a volume `mke2fs` made, and writes it back.
+///
+/// Every other test here mounts a fixture `Ext4Volume::make` wrote, so the
+/// reader and the writer agree with each other by construction -- the weakness
+/// `scripts/check-ntfs-image.sh` names in its own header.  This one takes a
+/// volume from `mke2fs`, a name and bytes this driver never wrote, reads them,
+/// creates a file of its own, and leaves the image where
+/// `scripts/check-ext4-image.sh` hands it to `e2fsck` and to `debugfs`.
+///
+/// It is driven by that script, which sets the paths and runs no test of its
+/// own, so the file it writes is the one the foreign tools read.
+#[ignore = "needs a volume mke2fs wrote; scripts/check-ext4-image.sh drives it"]
+#[test]
+fn a_volume_mke2fs_wrote_is_read_and_written_back() {
+    let path = std::env::var("PROTOFIRE_EXT4_IMAGE").expect("the volume path");
+    let expected = std::env::var("PROTOFIRE_EXT4_CONTENT").expect("what the host wrote");
+    let writing = std::env::var("PROTOFIRE_EXT4_WRITE").expect("what the driver writes");
+    let out = std::env::var("PROTOFIRE_EXT4_OUT").expect("where to leave the volume");
+
+    let image = std::fs::read(&path).expect("read the volume");
+    let device = MemoryBlockDevice::new("mke2fs", image, false);
+    let volume = Ext4Volume::open(device.clone()).expect("open a volume mke2fs wrote");
+
+    // The host's file, byte for byte.  Its name and its bytes are both ones
+    // this driver never chose.
+    let node = volume.lookup("hello.txt").expect("the host's file");
+    let mut bytes = vec![0u8; node.size()];
+    assert_eq!(
+        node.read(0, &mut bytes).expect("read the host's file"),
+        expected.len(),
+        "the file is the size the host wrote"
+    );
+    assert_eq!(bytes, expected.as_bytes(), "the bytes are the host's");
+
+    // Everything the driver writes goes through the same interface a program
+    // uses, and a file is created before it is written: ext4's `lookup`
+    // answers what is there, and `create_file` is what puts a name there.
+    let created = volume
+        .create_file("/created.txt")
+        .expect("create the file to write");
+    assert_eq!(
+        created.write(0, writing.as_bytes()).expect("write"),
+        writing.len()
+    );
+    volume.sync().expect("flush what was written to the device");
+
+    // Leave the whole device for the foreign tools.  Read through the
+    // interface rather than the file the test opened: what `e2fsck` judges is
+    // what reached the device.
+    let mut whole = vec![0u8; device.block_count() as usize * device.block_size() as usize];
+    for lba in 0..device.block_count() {
+        let at = lba as usize * device.block_size() as usize;
+        device
+            .read_blocks(lba, &mut whole[at..at + device.block_size() as usize])
+            .expect("read back");
+    }
+    std::fs::write(&out, &whole).expect("leave the volume for e2fsck");
 }

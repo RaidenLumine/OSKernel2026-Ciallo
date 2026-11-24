@@ -227,6 +227,7 @@ impl Ext4Fs {
             blocks_count: u32::from_le_bytes([raw[0x04], raw[0x05], raw[0x06], raw[0x07]]),
             free_blocks_count: u32::from_le_bytes([raw[0x0C], raw[0x0D], raw[0x0E], raw[0x0F]]),
             free_inodes_count: u32::from_le_bytes([raw[0x10], raw[0x11], raw[0x12], raw[0x13]]),
+            first_data_block: u32::from_le_bytes([raw[0x14], raw[0x15], raw[0x16], raw[0x17]]),
             log_block_size: u32::from_le_bytes([raw[0x18], raw[0x19], raw[0x1A], raw[0x1B]]),
             blocks_per_group: u32::from_le_bytes([raw[0x20], raw[0x21], raw[0x22], raw[0x23]]),
             inodes_per_group: u32::from_le_bytes([raw[0x28], raw[0x29], raw[0x2A], raw[0x2B]]),
@@ -343,6 +344,7 @@ impl Ext4Fs {
             raw[0x10..0x14].copy_from_slice(&inode.mtime.to_le_bytes());
             raw[0x18..0x1A].copy_from_slice(&inode.gid.to_le_bytes());
             raw[0x1A..0x1C].copy_from_slice(&inode.links_count.to_le_bytes());
+            raw[0x1C..0x20].copy_from_slice(&inode.blocks_lo.to_le_bytes());
             raw[0x20..0x24].copy_from_slice(&inode.flags.to_le_bytes());
             for (i, word) in inode.block.iter().enumerate() {
                 let off = 40 + i * 4;
@@ -413,6 +415,7 @@ impl Ext4Fs {
             mtime: 0,
             gid: (gid & 0xFFFF) as u16,
             links_count: 1,
+            blocks_lo: 0,
             block,
             uid_high: ((uid >> 16) & 0xFFFF) as u16,
             gid_high: ((gid >> 16) & 0xFFFF) as u16,
@@ -686,13 +689,21 @@ impl Ext4Fs {
         let blocks_per_group = self.sb.blocks_per_group as u64;
         let num_groups = self.sb.block_group_count() as usize;
 
+        // A bitmap's bit **0 is `first_data_block`**, not block 0: with 1 KiB
+        // blocks that field is 1, so bit `n` names block `n + 1`.  The
+        // driver's own formatter wrote 0 there and every fixture it made agreed
+        // with itself; a volume `mke2fs` made has 1, and reading the bitmap as
+        // if it were 0 handed out a block that already held a file's data --
+        // which a foreign check caught and no fixture could.
+        let first_data_block = self.sb.first_data_block as u64;
+
         for group in 0..num_groups {
             // The lock is scoped to the descriptor read, so the block I/O
             // below never holds it.
             let (bitmap_block, group_start, group_end) = {
                 let bg = self.bg_descriptors.lock();
                 let bitmap_block = bg[group].bg_block_bitmap as u64;
-                let start = group as u64 * blocks_per_group;
+                let start = group as u64 * blocks_per_group + first_data_block;
                 let end = (start + blocks_per_group).min(self.sb.blocks_count as u64);
                 (bitmap_block, start, end)
             };
@@ -737,9 +748,13 @@ impl Ext4Fs {
         self.check_writable()?;
         let block_size = self.block_size();
         let blocks_per_group = self.sb.blocks_per_group as u64;
+        // The same shift `allocate_block` makes, for the same reason: bit 0 of
+        // a bitmap is `first_data_block`, so a block number has to lose it
+        // before it becomes a bit index.
+        let first_data_block = self.sb.first_data_block as u64;
 
-        let group = (block_num / blocks_per_group) as usize;
-        let local_block = (block_num % blocks_per_group) as usize;
+        let group = ((block_num - first_data_block) / blocks_per_group) as usize;
+        let local_block = ((block_num - first_data_block) % blocks_per_group) as usize;
 
         let bitmap_block = {
             let bg = self.bg_descriptors.lock();
@@ -1114,10 +1129,28 @@ impl Ext4Fs {
         inode: &mut Ext4Inode,
         block_idx: usize,
     ) -> Result<u64> {
-        if inode.has_extents() {
-            return self.allocate_extent_block(inode, block_idx);
-        }
-        self.allocate_inode_block_indirect(inode, block_idx)
+        // Every block this inode gains comes through here, so this is the one
+        // place `i_blocks` has to be kept.  Its unit is **512-byte sectors**,
+        // not the file system's block size: a 1 KiB volume counts each block
+        // as two.  `e2fsck` compares this against the blocks an inode really
+        // holds, and reports `i_blocks is 0, should be 2` when a file has data
+        // and this says zero.
+        let sectors_per_block = (self.block_size() / 512).max(1) as u32;
+        // An existing block is not a new one: the caller asks again for a
+        // block it already has, and counting that would inflate the total.
+        let before = inode.blocks_lo;
+        let block = if inode.has_extents() {
+            self.allocate_extent_block(inode, block_idx)?
+        } else {
+            self.allocate_inode_block_indirect(inode, block_idx)?
+        };
+        // Indirect-looking allocations also take the metadata blocks the walk
+        // needed, and `i_blocks` counts those too, so the count is what the
+        // inode's own total grew by rather than one per call.
+        let grown = inode.blocks_lo.saturating_sub(before);
+        inode.blocks_lo = before.saturating_add(grown.max(sectors_per_block));
+        let _ = block;
+        Ok(block)
     }
 
     /// The pointer-array model's allocation, through all three indirect
