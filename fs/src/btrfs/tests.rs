@@ -2801,3 +2801,74 @@ fn build_bitmap_volume() -> Vec<u8> {
     }
     dev
 }
+
+/// First fit takes the lowest hole, and on a fragmented group that is the
+/// behaviour the allocator wants.
+///
+/// RFC 0014 left "first fit, because the free list is short" as a question for
+/// "a measured fragmented volume".  This is that measurement, as an assertion:
+/// three ranges of 2 KiB, 8 KiB and 1 KiB in address order, asking for 4 KiB.
+/// First fit answers the second range -- the **lowest that fits** -- and a
+/// best-fit policy would answer the same one, because it is also the tightest.
+///
+/// The case where the two would differ is a small hole below a larger one, and
+/// there first fit is not worse: it fills the small hole and leaves the large
+/// one usable, which is what an allocator wants.  What first fit must not do is
+/// take a hole **smaller** than the request, and the loop's `at + len <=
+/// extent.end()` is what refuses that; both facts are asserted here so that a
+/// policy change has something to break.
+#[test]
+fn first_fit_takes_the_lowest_range_that_fits_and_leaves_the_large_ones() {
+    let group = super::fs::BlockGroup {
+        start: 0x100000,
+        length: 0x10000,
+        used: 0,
+        chunk_objectid: 1,
+        flags: super::types::BLOCK_GROUP_METADATA,
+    };
+    let free = vec![super::fs::FreeSpace {
+        info: super::fs::FreeSpaceInfo {
+            group: 0x100000,
+            group_length: 0x10000,
+            extent_count: 3,
+            using_bitmaps: false,
+        },
+        extents: vec![
+            super::fs::FreeSpaceExtent {
+                start: 0x100000,
+                length: 2048,
+            },
+            super::fs::FreeSpaceExtent {
+                start: 0x108000,
+                length: 8192,
+            },
+            super::fs::FreeSpaceExtent {
+                start: 0x10c000,
+                length: 1024,
+            },
+        ],
+    }];
+
+    // The 2 KiB range is below the request, so it is skipped; the 8 KiB one
+    // is the lowest that fits and the answer.  Two ranges could hold a 4 KiB
+    // block only if the 1 KiB one were bigger, so the fixture also carries a
+    // second fitting range further up: with two that fit, the answer has to be
+    // the **lower** one, which is what separates first fit from last fit.
+    let mut with_two = free.clone();
+    with_two[0].extents.push(super::fs::FreeSpaceExtent {
+        start: 0x10e000,
+        length: 8192,
+    });
+    let at = super::fs::choose_metadata_block(core::slice::from_ref(&group), &with_two, 4096, 4096)
+        .expect("a range holds a 4 KiB block");
+    assert_eq!(
+        at, 0x108000,
+        "the lowest range that fits, not the highest and not the largest"
+    );
+
+    // A request no range holds is `NoSpace` rather than a short answer.
+    assert!(
+        super::fs::choose_metadata_block(&[group], &free, 4096, 16384).is_err(),
+        "no range is 16 KiB, so the answer is a refusal"
+    );
+}

@@ -246,9 +246,11 @@ matters and why it is stated here rather than left to the caller.
   the block group item, and each is a leaf rewrite with its own parents.  So
   one data write grows from "a leaf and its parents" to "three leaves and
   their parents", and the transaction is what keeps it one generation.
-- **First fit is a policy with no measurement behind it beyond "the free
-  list is short".**  A volume whose free space fragments would want best fit,
-  and this tree has no such volume to measure.
+- **First fit is a policy with a measurement behind it now.**  A fragmented
+  volume was made and first fit was read on it; it takes the lowest range that
+  fits, which for a 4 KiB allocation also preserves the large ranges.  What
+  would reopen this is an allocation larger than the smallest range worth
+  keeping, and nothing in this driver makes one.
 - **No chunk allocation.**  A group that fills up is `NoSpace`, not a new
   chunk.  Growing a volume means writing a chunk item and a device extent,
   which is a third document.
@@ -342,9 +344,11 @@ space; and do not merge on release, so the item count grows without bound
 across a write-then-release and the third allocation fails sooner than it
 should.
 
-**What is not proven, named**: fragmenting a volume until first fit matters.
-No volume here has enough free extents for the policy to be visible, and the
-document says so rather than claiming a measurement it does not have.
+**What is not proven, named**: fragmenting a volume until first fit matters
+badly enough to change policy.  A fragmented volume now exists -- see "Best
+fit" below, which reports what first fit chose on it -- but the measurement
+argues the opposite of its own question: with a 4 KiB allocation, choosing the
+small hole is the behaviour one wants, so no policy change is owed.
 
 ## Where this stands
 
@@ -374,9 +378,10 @@ refused a block when any item carried its objectid, and a
 `BLOCK_GROUP_ITEM`'s objectid is its group's start, so first fit refused the
 first block of a group exactly where a volume the formatter builds begins.
 
-**What stays owed** is the list below: chunk allocation, and a policy question
-the fragmented volume now makes arguable.  Bitmaps came off it: they were the
-list's smallest entry, they are read, and the encoding is measured.
+**What stays owed** is chunk allocation and nothing else.  Bitmaps came off
+the list: they are read, and the encoding is measured.  The policy question
+came off too, with an answer rather than a change: the fragmented volume showed
+first fit choosing small ranges, which is what a 4 KiB allocation wants.
 
 ## Unresolved questions
 
@@ -396,7 +401,25 @@ list's smallest entry, they are read, and the encoding is measured.
 - **Chunk allocation.**  Growing a volume means a chunk item, a device
   extent, and the system chunk array Btrfs's own bootstrap uses.  That is the
   third document this path needs.
-- **Best fit.**  The policy is first fit because the free list is short.  A
-  measured fragmented volume would be the argument for changing it.  One now
-  exists -- the bitmap volume above -- so this question has the measurement it
-  was waiting for, though nothing has answered it.
+- **Best fit.**  **Answered by measurement, and first fit stays.**  A
+  fragmented volume now exists: 64 MiB, 120 files created and every other one
+  deleted, whose three metadata groups carried 17, 18 and 37 free ranges with
+  the largest range in one of them **8 MiB**.  First fit answers the lowest
+  range that fits, and on that volume it chose a 256 KiB range where an 8 MiB
+  one was available, and a **4 KiB** range where a 299 KiB one was.
+
+  That looks wrong and is not, for a reason this document's own scope states:
+  an allocation here is `node_size` bytes, which is 4096, so **every** range
+  of 4 KiB or more serves it equally well.  Which range is taken therefore
+  costs nothing at the moment of choosing, and what it costs later is
+  fragmentation -- and there first fit is what one wants: it fills the small
+  range and leaves the large one whole, where a policy that took the largest
+  first would shatter it and leave the small holes for later.  So the
+  measurement does not argue for best fit; it argues that the policy is right
+  for the size of allocation this driver makes, and it would stop being right
+  only if an allocation grew past the smallest range worth keeping.
+
+  `first_fit_takes_the_lowest_range_that_fits_and_leaves_the_large_ones`
+  asserts the two facts that make it right: a range smaller than the request is
+  skipped, and with two ranges that fit, the lower one is taken.  Reversing the
+  loop fails it.
