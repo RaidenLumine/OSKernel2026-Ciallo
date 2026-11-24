@@ -584,7 +584,43 @@ fn mount_nvme(namespace: &mut fs::MountTable) {
     // is: `(nvme0n1)` says which disk the table resolved, and the label is
     // already in the superblock it opened.
     let name = alloc::string::String::from(device.name());
-    match fs::pyrofs::PyroFs::open(device, true) {
+
+    // The disk's partition table, read before anything is mounted from it: a
+    // real disk puts one first, and the filesystem is inside.  The boot's own
+    // NVMe image carries a GPT with the volume in its first partition, so the
+    // line this prints is the evidence that the table was read rather than
+    // skipped -- a mount that took the device from its first byte would fail
+    // on a disk whose first byte is a protective MBR.
+    let partitions = fs::partition::read_table(device.as_ref());
+    let (source, volume_device) = match partitions {
+        Ok(partitions) if !partitions.is_empty() => {
+            let first = partitions[0];
+            arch::serial::write_str("protofire: nvme partition table: ");
+            arch::serial::write_u32(partitions.len() as u32);
+            arch::serial::write_str(" partition(s), the first at ");
+            arch::serial::write_hex(first.start);
+            arch::serial::write_str("\n");
+            let slice = block::BlockSliceDevice::new(
+                device.name(),
+                device.clone(),
+                first.offset() / block::BLOCK_SIZE as u64,
+                first.length() / block::BLOCK_SIZE as u64,
+                device.is_read_only(),
+            );
+            (
+                "partition",
+                slice as alloc::sync::Arc<dyn block::QueuedBlockDevice>,
+            )
+        }
+        _ => (
+            "whole device",
+            device as alloc::sync::Arc<dyn block::QueuedBlockDevice>,
+        ),
+    };
+    arch::serial::write_str("protofire: nvme namespace from the ");
+    arch::serial::write_str(source);
+    arch::serial::write_str("\n");
+    match fs::pyrofs::PyroFs::open(volume_device, true) {
         Ok(volume) => {
             let volume = fs::pyrofs::PyroFsVolume::new(volume);
             match namespace.mount("/data", "pyrofs", &name, alloc::sync::Arc::new(volume)) {

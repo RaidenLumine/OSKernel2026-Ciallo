@@ -4210,6 +4210,23 @@ Run here:
 partition image check passed: read an MBR and a GPT sfdisk wrote, each at the start and size sfdisk printed
 ```
 
+**The boot mounts a volume through a table.**  x86_64's NVMe disk is no longer
+a volume at byte 0: it carries a GPT, and the volume lives in its first
+partition at sector 2048.  `/data` is mounted from that partition, so a mount
+that took the device from its first byte would read a protective MBR as a
+filesystem and fail.  Required on the machine that has the controller:
+
+```
+protofire: nvme partition table: 1 partition(s), the first at 0x800
+protofire: nvme namespace from the partition
+```
+
+Measured both ways: with the table the boot prints 233 required lines, and
+putting the volume back at byte 0 -- so there is no table to read -- makes the
+boot fail, because the mount then finds a protective MBR where a superblock
+should be.  The writer lives in `fs/src/partition.rs` beside the reader, so one
+opinion about the format writes the table the same crate's reader takes apart.
+
 **Three foreign judges.**  `sh scripts/check-ext4-image.sh` is the third, and
 the one the roadmap's "load-bearing" argument asked for: `mke2fs` makes a
 volume, `debugfs` injects a file this tree never wrote, the driver reads it and

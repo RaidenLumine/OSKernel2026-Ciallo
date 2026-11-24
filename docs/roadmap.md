@@ -419,8 +419,11 @@ parser, so even a perfect `ext4` driver could not mount the second partition of
 a real disk.  `fs/src/partition.rs` reads an MBR, the EBR chain behind an
 extended one, and a GPT, and `scripts/check-partition-image.sh` proves it on
 tables `sfdisk` wrote -- which is how the IEEE-vs-Castagnoli checksum and the
-inclusive `last_lba` were found.  What remains is the boot using it: every mount
-in this tree still takes one device from its first byte.
+inclusive `last_lba` were found.  The boot uses it now: x86_64's NVMe disk carries a
+GPT and `/data` is mounted from its first partition, so a mount that took the
+device from its first byte would read a protective MBR as a filesystem.  The
+other two machines have no NVMe controller, so nothing there is partitioned
+yet.
 
 ## The order
 

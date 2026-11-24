@@ -967,6 +967,16 @@ impl Machine {
                 // written by the host into the disk's image, so a read that
                 // returns them came off the second disk through the controller
                 // and the mount table, and no part of this boot wrote them.
+                // The **partition table**, read before the mount: the disk's
+                // volume is inside its first partition, so a mount that took
+                // the device from its first byte would read a protective MBR
+                // as a filesystem.  Requiring the line is requiring that the
+                // table was read and the mount followed it.
+                (
+                    "protofire: nvme partition table: 1 partition(s), the first at ",
+                    false,
+                ),
+                ("protofire: nvme namespace from the partition", true),
                 ("protofire: nvme namespace mounted at /data", true),
                 ("protofire: /data/note.txt reads back over nvme", true),
                 ("protofire: virtio-blk wrote and read back sector ", false),

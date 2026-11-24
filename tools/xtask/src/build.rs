@@ -263,9 +263,31 @@ pub(crate) fn run(
             }],
         )
         .map_err(|error| anyhow!("building the NVMe volume failed: {error:?}"))?;
+        // A **partitioned** disk, because that is what a real one is: a GPT at
+        // the front and the volume inside its first partition.  The boot has
+        // to read the table to find the volume, which is the whole point of
+        // `fs/src/partition.rs` -- a mount that took the device from its first
+        // byte would read the protective MBR as a filesystem and fail.
         let mut nvme_bytes = vec![0u8; NVME_DISK_BYTES];
-        let volume_len = nvme_volume.len().min(NVME_DISK_BYTES);
-        nvme_bytes[..volume_len].copy_from_slice(&nvme_volume[..volume_len]);
+        let first_sector = 2048u64;
+        let partition_bytes =
+            (nvme_volume.len().min(NVME_DISK_BYTES - 4096) as u64).div_ceil(512) * 512;
+        let volume_at = first_sector as usize * 512;
+        let volume_len = (partition_bytes as usize).min(NVME_DISK_BYTES - volume_at);
+        nvme_bytes[volume_at..volume_at + volume_len].copy_from_slice(&nvme_volume[..volume_len]);
+        // The table is written by `fs`, which reads it: one opinion about the
+        // format rather than two.
+        fs::partition::write_gpt(
+            &mut nvme_bytes,
+            first_sector,
+            partition_bytes / 512,
+            // The Linux filesystem data GUID.
+            [
+                0xAF, 0x3D, 0xC6, 0x0F, 0x83, 0x84, 0x72, 0x47, 0x8E, 0x79, 0x3D, 0x69, 0xD8, 0x47,
+                0x7D, 0xE4,
+            ],
+        )
+        .map_err(|error| anyhow!("writing the NVMe disk's partition table failed: {error:?}"))?;
         let magic_at = NVME_DISK_BYTES - 512;
         nvme_bytes[magic_at..magic_at + NVME_DISK_MAGIC.len()].copy_from_slice(NVME_DISK_MAGIC);
         std::fs::write(&nvme_disk, nvme_bytes)

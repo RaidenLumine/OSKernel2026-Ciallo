@@ -365,6 +365,82 @@ fn read_gpt(device: &dyn BlockDevice) -> Result<Vec<Partition>, Error> {
 /// offset the table does not really name.
 use abi::Error;
 
+/// Write a GPT with one partition into a disk image.
+///
+/// The other half of [`read_table`], and it lives here rather than in the
+/// tool that builds the boot's disk for one reason: the format is written
+/// once.  A writer in `xtask` and a reader here would be two opinions about
+/// the same table, which is exactly the shape the foreign judge exists to
+/// catch -- and this module's own first draft got the checksum wrong while its
+/// fixture agreed with it.
+///
+/// The checksum is the **IEEE CRC32**, and `last_lba` is inclusive: both are
+/// measured facts about real tables, and both are what a reader has to agree
+/// with.
+///
+/// Answers the first sector the partition occupies, which is `first_sector`.
+pub fn write_gpt(
+    image: &mut [u8],
+    first_sector: u64,
+    sectors: u64,
+    type_guid: [u8; 16],
+) -> Result<(), Error> {
+    if sectors == 0 || image.len() < 34 * TABLE_SECTOR {
+        return Err(Error::InvalidArgument);
+    }
+    let disk_sectors = (image.len() / TABLE_SECTOR) as u64;
+    if first_sector
+        .checked_add(sectors)
+        .is_none_or(|end| end > disk_sectors)
+    {
+        return Err(Error::InvalidArgument);
+    }
+
+    // A protective MBR: one entry of type `0xEE` covering the disk, so a
+    // reader that only looked at LBA 0 learns the disk is GPT rather than
+    // empty.
+    let at = 446;
+    image[at] = 0;
+    image[at + 1..at + 4].fill(0);
+    image[at + 4] = MBR_TYPE_GPT;
+    image[at + 5..at + 8].fill(0);
+    image[at + 8..at + 12].copy_from_slice(&1u32.to_le_bytes());
+    image[at + 12..at + 16].copy_from_slice(&((disk_sectors - 1) as u32).to_le_bytes());
+    image[510..512].copy_from_slice(&MBR_SIGNATURE.to_le_bytes());
+
+    // The entry array: 128 entries of 128 bytes, the first one used and the
+    // rest left zero, which is how an unused entry is spelled.
+    let entry_count = 128usize;
+    let entry_size = 128usize;
+    let mut array = alloc::vec![0u8; entry_count * entry_size];
+    array[0..16].copy_from_slice(&type_guid);
+    array[16..32].copy_from_slice(&[0x11; 16]);
+    array[32..40].copy_from_slice(&first_sector.to_le_bytes());
+    // Inclusive, which is the one arithmetic this format differs in.
+    array[40..48].copy_from_slice(&(first_sector + sectors - 1).to_le_bytes());
+    let array_crc = crypto::crc32(&array);
+    let array_at = 2 * TABLE_SECTOR;
+    image[array_at..array_at + array.len()].copy_from_slice(&array);
+
+    let mut header = [0u8; TABLE_SECTOR];
+    header[0..8].copy_from_slice(&GPT_MAGIC);
+    header[8..12].copy_from_slice(&0x0001_0000u32.to_le_bytes());
+    header[12..16].copy_from_slice(&92u32.to_le_bytes());
+    header[24..32].copy_from_slice(&1u64.to_le_bytes());
+    header[32..40].copy_from_slice(&(disk_sectors - 1).to_le_bytes());
+    header[40..48].copy_from_slice(&first_sector.to_le_bytes());
+    header[48..56].copy_from_slice(&(disk_sectors - 34).to_le_bytes());
+    header[56..72].copy_from_slice(&[0x22; 16]);
+    header[72..80].copy_from_slice(&2u64.to_le_bytes());
+    header[80..84].copy_from_slice(&(entry_count as u32).to_le_bytes());
+    header[84..88].copy_from_slice(&(entry_size as u32).to_le_bytes());
+    header[88..92].copy_from_slice(&array_crc.to_le_bytes());
+    let header_crc = crypto::crc32(&header[..92]);
+    header[16..20].copy_from_slice(&header_crc.to_le_bytes());
+    image[TABLE_SECTOR..2 * TABLE_SECTOR].copy_from_slice(&header);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
