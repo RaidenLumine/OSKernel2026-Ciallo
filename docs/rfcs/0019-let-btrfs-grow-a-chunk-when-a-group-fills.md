@@ -327,6 +327,24 @@ yet.**  The steps below are in the tree; the transaction is not.
   `ROOT_ITEM`s -- plus the device tree's extents, and answers the plan.  A real
   volume's test asserts the chunk item and the device extent it answers, and
   that the planned device span overlaps no chunk the volume already has.
+- **`write_superblock` carries the chunk root.**  The chunk tree is the one
+  tree whose position lives in the superblock rather than a `ROOT_ITEM`, so a
+  transaction that moves its leaf has to say where.  The writer takes
+  `chunk_root` as an argument now, and `0` means "unchanged", which is what
+  every caller that does not move the chunk tree passes.  `tree_has_root_item`
+  states the exception in one place so a transaction that moves six leaves
+  cannot move a `ROOT_ITEM` that does not exist.
+- **A blocker that stopped the writing half.**  `ChunkMap` lives on
+  `BtrfsVolume` as a plain field behind `&self`, and eighteen call sites read
+  it, the reader most of all: `NodeReader<'a>` holds `&'a ChunkMap`.  A new
+  chunk is only useful if the map can translate it afterwards, and
+  `translate` answers `None` for an address no entry covers -- so a plan
+  committed without extending the map writes blocks no read can reach.  Making
+  the map mutable is a decision about ownership that reaches the whole read
+  path, not a field that can be swapped in passing.  **The writing half is
+  therefore not landed**: a version was written and reverted rather than kept,
+  because it would have passed every host test and produced a volume whose new
+  group reads back as `None`.
 - **What is not done, and what that costs.**  **Nothing writes these items
   yet.**  No leaf is moved, the superblock's `chunk_root` is not advanced, and
   `btrfs check` has never seen a volume this driver grew.  The planning half

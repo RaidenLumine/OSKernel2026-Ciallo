@@ -759,7 +759,9 @@ impl BtrfsVolume {
         // `write_superblock` is what moves the volume's own view of the fields
         // this transaction changed, so the second write from this volume plans
         // against the leaves the first one committed.
-        self.write_superblock(plan.generation, plan.root_at(), 0, &mut sb)
+        // A claim does not move the chunk tree, so the value it reads is the
+        // one it writes back.
+        self.write_superblock(plan.generation, plan.root_at(), 0, 0, &mut sb)
     }
 
     /// The checksum tree's items, and where its leaf is.
@@ -1177,9 +1179,17 @@ impl BtrfsVolume {
         generation: u64,
         root: u64,
         root_level: u8,
+        chunk_root: u64,
         buf: &mut [u8; fs::SUPERBLOCK_SIZE],
     ) -> Result<()> {
-        fs::write_superblock(&self.devices[0], generation, root, root_level, buf)?;
+        fs::write_superblock(
+            &self.devices[0],
+            generation,
+            root,
+            root_level,
+            chunk_root,
+            buf,
+        )?;
         let mut moving = self.moving.lock();
         moving.generation = generation;
         moving.root_tree_root = root;

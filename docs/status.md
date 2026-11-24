@@ -4065,8 +4065,24 @@ volume's root tree holds `ROOT_ITEM`s for trees 2, 4, 5, 7, 9, 10 and the data
 reloc tree, and none for 3.  A real volume's test asserts the plan's chunk item
 and that its device span overlaps no chunk already there.
 
-What that proves is the items are right by the format's arithmetic as this
-driver reads it.  It does **not** prove a volume carrying them is valid:
+`write_superblock` carries the chunk root now, and `tree_has_root_item` states
+the one tree whose position is not in the root tree, so the six-leaf
+transaction has the pieces it needs at the superblock end.
+
+**The writing half is blocked on the chunk map, and it was reverted rather than
+shipped.**  `ChunkMap` is a plain field behind `&self` and eighteen call sites
+read it, `NodeReader<'a>` by reference most of all.  A new chunk is only useful
+if the map translates it afterwards, and `translate` answers `None` for an
+address no entry covers -- so a plan committed without extending the map
+writes blocks no read can reach.  A version of `commit_chunk` was written and
+reverted: it would have passed every host test and produced a volume whose new
+group reads back as `None`, which is the half-transaction RFC 0019 itself says
+is worse than none.  Making the map mutable is an ownership decision across the
+read path, and it is the next step rather than a detail of this one.
+
+What the planning half proves is the items are right by the format's arithmetic
+as this driver reads it.  It does **not** prove a volume carrying them is
+valid:
 nothing writes them yet, no leaf is moved, the superblock's `chunk_root` is not
 advanced, and `btrfs check` has never seen a grown volume.  That distinction is
 the one `check-btrfs-image.sh` exists for, and it holds here until the writing

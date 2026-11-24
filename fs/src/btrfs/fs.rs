@@ -16,6 +16,11 @@ use crypto::crc32c;
 
 use super::types::BLOCK_GROUP_METADATA;
 use super::types::BTRFS_MAGIC;
+/// The chunk tree's objectid.  Its root is the superblock's own
+/// `chunk_tree_root`, not a `ROOT_ITEM` in the root tree, which is what
+/// [`tree_has_root_item`] exists to state.
+pub const CHUNK_TREE_OBJECTID_VALUE: u64 = 3;
+
 use super::types::CHUNK_OBJECTID;
 use super::types::ChunkItemData;
 use super::types::DirEntry;
@@ -1696,6 +1701,21 @@ pub fn apply_root_move(
     Ok(out)
 }
 
+/// Whether a tree's root position lives in the root tree at all.
+///
+/// Every tree but one has a `ROOT_ITEM` there, and the exception is the chunk
+/// tree: its root is the superblock's own `chunk_tree_root` field, because
+/// `sys_chunk_array` has to bootstrap it before any tree can be read.
+/// Measured on a volume `mkfs.btrfs` made -- the root tree holds `ROOT_ITEM`s
+/// for trees 2, 4, 5, 7, 9, 10 and the data reloc tree, and none for 3.
+///
+/// A caller that moves a tree's leaf asks this before moving its `ROOT_ITEM`;
+/// a transaction that moved all of them the same way would fail on the chunk
+/// tree and leave the volume half-written.
+pub fn tree_has_root_item(tree_objectid: u64) -> bool {
+    tree_objectid != CHUNK_TREE_OBJECTID_VALUE
+}
+
 /// Take one block out of a `FreeSpace` set, in place.
 ///
 /// The same edit [`apply_claim_to_free_space`] makes to items, against the
@@ -2266,7 +2286,10 @@ pub fn plan_claim(
     // here; the root tree's own is the superblock's.
     let mut root = root_items.to_vec();
     for (at, tree) in &taken {
-        if *tree != ROOT_TREE_OBJECTID {
+        // The root tree's own position is the superblock's, and the chunk
+        // tree's is too -- its `ROOT_ITEM` does not exist.  Every other tree
+        // moves its item here.
+        if *tree != ROOT_TREE_OBJECTID && tree_has_root_item(*tree) {
             root = apply_root_move(&root, *tree, *at, generation)?;
         }
     }
@@ -2412,6 +2435,7 @@ pub fn write_superblock(
     generation: u64,
     root: u64,
     root_level: u8,
+    chunk_root: u64,
     buf: &mut [u8; SUPERBLOCK_SIZE],
 ) -> Result<(), Error> {
     if buf[0x40..0x48] != BTRFS_MAGIC {
@@ -2423,6 +2447,15 @@ pub fn write_superblock(
     // `struct btrfs_super_block` puts them.
     buf[0x50..0x58].copy_from_slice(&root.to_le_bytes());
     buf[0xC6] = root_level;
+    // `chunk_root` at 0x58, and its generation at 0xA4 beside it.  The chunk
+    // tree is the one tree with no `ROOT_ITEM` in the root tree, so a
+    // transaction that moves its leaf has to say so here or no reader finds
+    // the new one.  A caller that does not move it passes the value it read,
+    // which is why this is an argument rather than a field the writer owns.
+    if chunk_root != 0 {
+        buf[0x58..0x60].copy_from_slice(&chunk_root.to_le_bytes());
+        buf[0xA4..0xAC].copy_from_slice(&generation.to_le_bytes());
+    }
 
     let total = device.block_count() * device.block_size() as u64;
     for at in [SUPERBLOCK_OFFSET, SUPERBLOCK_MIRROR_OFFSET] {

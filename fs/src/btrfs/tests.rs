@@ -1146,7 +1146,7 @@ fn a_volume_mkfs_btrfs_wrote_is_read() {
     let new_generation = 7_777u64;
     let new_root = 0x1d1_4000u64;
     volume
-        .write_superblock(new_generation, new_root, 0, &mut sb_bytes)
+        .write_superblock(new_generation, new_root, 0, 0, &mut sb_bytes)
         .expect("write the superblock to both copies");
 
     let total_bytes = device.block_count() * device.block_size() as u64;
