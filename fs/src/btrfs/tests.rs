@@ -3636,3 +3636,76 @@ fn a_claim_over_two_groups_puts_each_block_in_its_own() {
         "the metadata group took one and gave one back, not two of either"
     );
 }
+
+/// A volume the driver grows a chunk on is one `btrfs check` accepts.
+///
+/// RFC 0019's whole claim, handed to the judge that did not write it.  The
+/// transaction moves five leaves -- the chunk tree's from a system group, the
+/// rest from a metadata group -- and four of them gain an item describing the
+/// new chunk.
+///
+/// The volume is one `mkfs.btrfs` made, not one the formatter built: the
+/// formatter sizes its mixed chunk to the whole device, so its volumes have no
+/// device space left to grow into and `commit_chunk` answers `NoSpace` on them,
+/// correctly.
+#[ignore = "needs a mkfs.btrfs volume and btrfs check; scripts/check-btrfs-image.sh drives it"]
+#[test]
+fn a_volume_the_driver_grows_is_a_volume_btrfs_check_accepts() {
+    let image_path = std::env::var("PROTOFIRE_BTRFS_IMAGE").expect("the mkfs volume");
+    let out = std::env::var("PROTOFIRE_BTRFS_OUT_CHUNK").expect("where to leave the grown volume");
+
+    let image = std::fs::read(&image_path).expect("read the volume");
+    let device: Arc<dyn BlockDevice> = MemoryBlockDevice::new("grow", image, false);
+    let volume = BtrfsVolume::open(vec![device.clone()]).expect("open");
+    let groups_before = volume.block_groups().expect("groups").len();
+
+    let (_, span) = volume
+        .device_free_span()
+        .expect("the gap answers")
+        .expect("a mkfs volume leaves device space");
+    let grow = (span / 2).max(0x10_0000);
+
+    // The logical address follows the chunks the volume already has:
+    // `btrfs check` derives what it can address from their spans, so an
+    // address past them is one it reads as out of range.
+    let next_logical = volume
+        .block_groups()
+        .expect("groups")
+        .iter()
+        .map(|group| group.start + group.length)
+        .max()
+        .expect("a volume has chunks");
+    let start = next_logical.div_ceil(0x10_0000) * 0x10_0000;
+
+    let group = volume
+        .commit_chunk(start, grow)
+        .expect("the device has room");
+
+    assert_eq!(group.start, start);
+    assert_eq!(group.used, 0, "a new group holds nothing");
+    assert_eq!(
+        volume.block_groups().expect("groups").len(),
+        groups_before + 1,
+        "the extent tree gained one block group"
+    );
+    assert!(
+        !volume.physical_copies(start).is_empty(),
+        "the chunk map knows the chunk the volume grew"
+    );
+
+    // The files the volume held still read: the trees the transaction moved
+    // are the ones a read walks.
+    let node = volume.lookup("small.txt").expect("the file");
+    let mut back = vec![0u8; node.size()];
+    let size = node.size();
+    assert_eq!(node.read(0, &mut back).expect("read"), size);
+
+    let mut whole = vec![0u8; device.block_count() as usize * device.block_size() as usize];
+    for lba in 0..device.block_count() {
+        let at = lba as usize * device.block_size() as usize;
+        device
+            .read_blocks(lba, &mut whole[at..at + device.block_size() as usize])
+            .expect("read back");
+    }
+    std::fs::write(&out, &whole).expect("leave the grown volume for btrfs check");
+}

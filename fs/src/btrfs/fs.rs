@@ -1293,6 +1293,41 @@ impl ChunkMap {
         }
     }
 
+    /// Add one chunk a volume grew, refusing a logical range already covered.
+    ///
+    /// A chunk allocation is the only caller: a volume that grew a chunk has
+    /// to translate the blocks it puts there, and `translate` answers `None`
+    /// for an address no entry covers.  The overlap check is not politeness:
+    /// two entries covering one address make `translate` find whichever sorts
+    /// first, so a collision would silently read the wrong chunk.
+    pub fn insert_chunk(
+        &mut self,
+        logical_start: u64,
+        size: u64,
+        dev_index: usize,
+        physical_base: u64,
+    ) -> Result<(), Error> {
+        if size == 0 {
+            return Err(Error::InvalidArgument);
+        }
+        let logical_end = logical_start.saturating_add(size);
+        if self
+            .entries
+            .iter()
+            .any(|e| e.logical_start < logical_end && logical_start < e.logical_end)
+        {
+            return Err(Error::InvalidArgument);
+        }
+        self.entries.push(ChunkMapEntry {
+            logical_start,
+            logical_end,
+            dev_index,
+            physical_base,
+        });
+        self.entries.sort_by_key(|e| e.logical_start);
+        Ok(())
+    }
+
     /// Translate a logical byte address to `(device_index, physical_offset)`.
     ///
     /// `logical` is the starting byte offset within the filesystem's logical
@@ -1523,6 +1558,68 @@ pub fn apply_claim_to_free_space(
         }
     }
     out.sort_by(|a, b| a.key.cmp(&b.key));
+    out = coalesce_free_space(out, group)?;
+    out.sort_by(|a, b| a.key.cmp(&b.key));
+    Ok(out)
+}
+
+/// Merge one group's ranges until none touch, overlap or contain another.
+///
+/// Claims run one after another over one item list, so a split can land beside
+/// a range an earlier claim left.  Coalescing is what keeps the list canonical
+/// between them: without it two touching ranges both survive, and `btrfs
+/// check` reads them as `unmerged with previous` and, where they overlap, as
+/// `overlaps with previous`.
+///
+/// Every item whose key does not name this group's free space passes through
+/// untouched, so a list covering several groups is handled one group at a
+/// time.  `FREE_SPACE_INFO`'s count is recomputed at the end, because a merge
+/// changes how many ranges a group has.
+fn coalesce_free_space(items: Vec<LeafItem>, group: u64) -> Result<Vec<LeafItem>, Error> {
+    // A list without this group's `FREE_SPACE_INFO` is one a test built to
+    // watch a single split, and it has no span to measure membership by.  The
+    // ranges pass through unchanged, which is what the caller asked for.
+    let Some(group_len) = items
+        .iter()
+        .find(|i| i.key.objectid == group && i.key.ty == KEY_FREE_SPACE_INFO)
+        .map(|i| i.key.offset)
+    else {
+        return Ok(items);
+    };
+    let in_group = |s: u64| s >= group && s < group + group_len;
+    let mut ranges: Vec<(u64, u64)> = items
+        .iter()
+        .filter(|i| i.key.ty == KEY_FREE_SPACE_EXTENT && in_group(i.key.objectid))
+        .map(|i| (i.key.objectid, i.key.offset))
+        .collect();
+    let mut out: Vec<LeafItem> = items
+        .into_iter()
+        .filter(|i| !(i.key.ty == KEY_FREE_SPACE_EXTENT && in_group(i.key.objectid)))
+        .collect();
+    ranges.sort_unstable();
+    let mut merged: Vec<(u64, u64)> = Vec::with_capacity(ranges.len());
+    for (s, l) in ranges {
+        let end = s.saturating_add(l);
+        match merged.last_mut() {
+            Some((ps, pl)) if s <= *ps + *pl => *pl = (*ps + *pl).max(end) - *ps,
+            _ => merged.push((s, l)),
+        }
+    }
+    let count = merged.len() as u32;
+    for item in &mut out {
+        if item.key.objectid == group && item.key.ty == KEY_FREE_SPACE_INFO && item.data.len() >= 8
+        {
+            item.data[0..4].copy_from_slice(&count.to_le_bytes());
+        }
+    }
+    out.extend(merged.into_iter().map(|(start, length)| LeafItem {
+        key: Key {
+            objectid: start,
+            ty: KEY_FREE_SPACE_EXTENT,
+            offset: length,
+        },
+        data: Vec::new(),
+    }));
     Ok(out)
 }
 
@@ -1859,11 +1956,22 @@ pub fn apply_release_to_free_space(
     ranges.push((start, len));
     ranges.sort_unstable();
 
-    // Merge what touches: two ranges with no gap between them are one range.
+    // Coalesce, which is three cases and not one.  Two ranges either touch
+    // (`0x1000..0x2000` then `0x2000..0x3000`), overlap outright, or one
+    // contains the other.  The last is what a released block that is already
+    // covered produces -- a claim split a range at the block's address, and
+    // the block then went back into the half it came from -- and merging only
+    // the touching case left two items starting at the same offset, which
+    // `btrfs check` reads as `free space extent ... overlaps with previous`
+    // and `unmerged with previous`.
     let mut merged: Vec<(u64, u64)> = Vec::with_capacity(ranges.len());
     for (s, l) in ranges {
+        let end = s.saturating_add(l);
         match merged.last_mut() {
-            Some((ps, pl)) if *ps + *pl == s => *pl += l,
+            Some((ps, pl)) if s <= *ps + *pl => {
+                // Touching, overlapping or contained: the union is one range.
+                *pl = (*ps + *pl).max(end) - *ps;
+            }
             _ => merged.push((s, l)),
         }
     }
@@ -2106,7 +2214,6 @@ impl MovingLeaf {
     /// A leaf whose new block must come from a group of `flags`' type.
     ///
     /// The chunk tree is the only caller, and its flag is `BLOCK_GROUP_SYSTEM`.
-    #[cfg(test)]
     pub fn from_group(tree: u64, at: u64, flags: u64) -> Self {
         Self {
             tree,
@@ -2206,6 +2313,17 @@ pub fn plan_chunk_allocation(
         },
         data: chunk_item_data(length, chunk_type, 4096, &[(devid, physical)], dev_uuid),
     });
+    // The chunk tree also holds the volume's `DEV_ITEM`, whose `bytes_used`
+    // is the sum of the chunks' spans -- so a new chunk grows it.  Measured:
+    // leaving it behind makes `btrfs check` answer `device 1's bytes_used was
+    // 92274688 in tree but 173539328 in superblock`, because the item and the
+    // superblock then disagree.
+    for item in &mut chunks {
+        if item.key.ty == super::types::KEY_DEV_ITEM && item.data.len() >= 24 {
+            let used = get_u64(&item.data, 16).saturating_add(length);
+            item.data[16..24].copy_from_slice(&used.to_le_bytes());
+        }
+    }
     chunks.sort_by(|a, b| a.key.cmp(&b.key));
 
     let mut devs: Vec<LeafItem> = dev_items.to_vec();

@@ -4103,6 +4103,22 @@ leaves a chunk transaction moves -- `ref mismatch`, `has no backref item in
 extent tree`, `owning root ... has no tree block found` -- so what remains is
 the extent tree's bookkeeping for moved leaves, not the chunk's own items.
 
+**The writing half landed, and `btrfs check` accepts what it grows.**  A
+`mkfs.btrfs` volume is opened, a chunk is committed into the device's free
+span, and the result is handed to the judge: `found 155648 bytes used, no
+error found`.  `scripts/check-btrfs-image.sh` runs it, so the claim is checked
+by the tool that did not write the volume.
+
+Six rules had to be right and five were found by the judge rather than by
+reading the format.  A chunk tree's leaf comes from a **system** group,
+because a reader bootstraps from `sys_chunk_array` and then follows
+`chunk_root`.  The first megabyte of a device is the boot area, not free
+space.  A new chunk's logical address follows the chunks already there.  A
+stripe's `dev_uuid` is the **device's**, which is what `device 1 is missing`
+was about.  A transaction's blocks are counted in their own groups.  And a
+chunk's `bytes_used` grows in two places, the chunk tree's device item and the
+superblock's copy, or the judge reports them disagreeing.
+
 That bookkeeping had a cause, and it is fixed: `plan_claim` took one
 `group_start` for the whole transaction, so every block it chose was counted
 in that group and every block it released was returned to it.  A claim or a

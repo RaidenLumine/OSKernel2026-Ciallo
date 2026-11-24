@@ -1150,6 +1150,188 @@ impl BtrfsVolume {
         )
     }
 
+    /// Plan and commit one new metadata chunk, answering the group it made.
+    ///
+    /// RFC 0019's writing half.  Six leaves move: the chunk tree's and the
+    /// device tree's join the extent tree's, the free space tree's and the root
+    /// tree's, and the chunk's own four items go into those leaves as they are
+    /// written.
+    ///
+    /// **The chunk tree's new leaf comes from a system group.**  A reader
+    /// bootstraps from `sys_chunk_array`, which names only the system chunk,
+    /// and then follows the superblock's `chunk_root`; a leaf anywhere else is
+    /// an address that array cannot translate.  Every other leaf, the device
+    /// tree's included, comes from a metadata group: once the chunk tree is
+    /// read the map is complete.
+    ///
+    /// **The stripe's `dev_uuid` is the device's.**  A chunk written with the
+    /// chunk tree's uuid made `btrfs check` answer `device 1 is missing` and
+    /// stop before checking anything.
+    ///
+    /// The superblock is written last, and the map learns the new chunk after
+    /// it, so nothing translates through a chunk the volume has not committed.
+    pub fn commit_chunk(&self, logical_start: u64, length: u64) -> Result<fs::BlockGroup> {
+        let plan = self.plan_chunk(logical_start, length)?;
+        let moving = self.moving();
+        let generation = moving.generation + 1;
+        let node_size = self.sb.node_size;
+        let reader = self.reader();
+
+        let extent_root = self
+            .root_item(EXTENT_TREE_OBJECTID)?
+            .ok_or(Error::Unsupported)?;
+        let fst_root = self
+            .root_item(FREE_SPACE_TREE_OBJECTID)?
+            .ok_or(Error::Unsupported)?;
+        let dev_root = self
+            .root_item(DEV_TREE_OBJECTID)?
+            .ok_or(Error::Unsupported)?;
+        let chunk_at = {
+            let mut raw = [0u8; fs::SUPERBLOCK_SIZE];
+            fs::read_superblock_bytes(&self.devices[0], &mut raw)?;
+            super::types::Superblock::parse(&raw)
+                .ok_or(Error::InvalidArgument)?
+                .chunk_tree_root
+        };
+        for level in [
+            moving.root_level,
+            extent_root.root_level,
+            fst_root.root_level,
+            dev_root.root_level,
+        ] {
+            if level != 0 {
+                return Err(Error::Unsupported);
+            }
+        }
+
+        let leaves_to_move = [
+            fs::MovingLeaf::anywhere(EXTENT_TREE_OBJECTID, extent_root.root_bytenr),
+            fs::MovingLeaf::anywhere(FREE_SPACE_TREE_OBJECTID, fst_root.root_bytenr),
+            fs::MovingLeaf::anywhere(ROOT_TREE_OBJECTID, moving.root_tree_root),
+            fs::MovingLeaf::anywhere(DEV_TREE_OBJECTID, dev_root.root_bytenr),
+            fs::MovingLeaf::from_group(
+                fs::CHUNK_TREE_OBJECTID_VALUE,
+                chunk_at,
+                super::types::BLOCK_GROUP_SYSTEM,
+            ),
+        ];
+
+        let groups = self.block_groups()?;
+        let free = self.free_space()?;
+        // `plan_claim`'s own group argument names the one a leaf falls back to;
+        // the leaves that must come from a system group say so themselves.
+        let group = groups
+            .iter()
+            .find(|group| group.flags & super::types::BLOCK_GROUP_METADATA != 0)
+            .ok_or(Error::Unsupported)?
+            .clone();
+
+        let read_items = |at: u64| -> core::result::Result<Vec<fs::LeafItem>, Error> {
+            fs::items_of(&reader.read(at, node_size)?.2, node_size)
+        };
+
+        let mut claim = fs::plan_claim(
+            &groups,
+            &free,
+            &read_items(extent_root.root_bytenr)?,
+            &read_items(fst_root.root_bytenr)?,
+            &read_items(moving.root_tree_root)?,
+            group.start,
+            group.length,
+            &leaves_to_move,
+            generation,
+            EXTENT_TREE_OBJECTID,
+            node_size,
+        )?;
+        // What `plan_claim` computed is the base, not something to replace:
+        // it already put each taken block's `METADATA_ITEM` in the extent
+        // tree and released the ones it replaced.  A chunk adds to that list
+        // rather than standing in for it -- replacing it dropped every
+        // `METADATA_ITEM`, which is what `btrfs check` reported as
+        // `has no backref item in extent tree` for the blocks that moved.
+        for ((_, tree), items) in claim.taken.iter().zip(claim.leaves.iter_mut()) {
+            match *tree {
+                EXTENT_TREE_OBJECTID => {
+                    for item in &plan.extent_items {
+                        if item.key.ty == super::types::KEY_BLOCK_GROUP_ITEM
+                            && !items.iter().any(|held| held.key == item.key)
+                        {
+                            items.push(item.clone());
+                        }
+                    }
+                    items.sort_by(|a, b| a.key.cmp(&b.key));
+                }
+                FREE_SPACE_TREE_OBJECTID => {
+                    // **Only the new group's** info and range join the list.
+                    // `plan.free_space_items` was read from the volume before
+                    // the claim ran, so it still carries the ranges the claim
+                    // has since split and moved; copying those in put two
+                    // generations of the same group into one leaf, which
+                    // `btrfs check` reads as `free space extent ... overlaps
+                    // with previous`.  `plan_claim`'s list is the authoritative
+                    // one for every group it touched, which is every group the
+                    // volume already had.
+                    for item in &plan.free_space_items {
+                        if item.key.objectid == plan.group.start {
+                            items.push(item.clone());
+                        }
+                    }
+                    items.sort_by(|a, b| a.key.cmp(&b.key));
+                }
+                DEV_TREE_OBJECTID => *items = plan.dev_items.clone(),
+                fs::CHUNK_TREE_OBJECTID_VALUE => *items = plan.chunk_items.clone(),
+                _ => {}
+            }
+        }
+
+        let fields = fs::fields_of(&reader.read(extent_root.root_bytenr, node_size)?.2)
+            .ok_or(Error::InvalidArgument)?;
+        for ((at, tree), items) in claim.taken.iter().zip(&claim.leaves) {
+            self.write_leaf(&fs::LeafWrite {
+                logical: *at,
+                generation,
+                fields: fields.clone(),
+                owner: *tree,
+                items: items.clone(),
+            })?;
+        }
+
+        let chunk_leaf_at = claim
+            .at_for(fs::CHUNK_TREE_OBJECTID_VALUE)
+            .ok_or(Error::InvalidArgument)?;
+        let mut sb = [0u8; fs::SUPERBLOCK_SIZE];
+        fs::read_superblock_bytes(&self.devices[0], &mut sb)?;
+        // The device's own `bytes_used` is the sum of its chunks' spans, so a
+        // new chunk grows it.  Measured: a volume whose span total was
+        // 173539328 and whose `bytes_used` said 92274688 was refused with
+        // `Dev extent's total-byte is not equal to byte-used`.  It is at
+        // device item offset 16, and the item is at
+        // `SUPERBLOCK_DEV_ITEM_OFFSET`.
+        let used_at = super::types::SUPERBLOCK_DEV_ITEM_OFFSET + 16;
+        let device_used = u64::from_le_bytes(
+            sb[used_at..used_at + 8]
+                .try_into()
+                .map_err(|_| Error::InvalidArgument)?,
+        )
+        .saturating_add(plan.group.length);
+        sb[used_at..used_at + 8].copy_from_slice(&device_used.to_le_bytes());
+        self.write_superblock(generation, claim.root_at(), 0, chunk_leaf_at, &mut sb)?;
+        self.learn_chunk(&plan)?;
+        Ok(plan.group)
+    }
+
+    /// Teach this volume's map a chunk it just grew.
+    fn learn_chunk(&self, plan: &fs::ChunkPlan) -> Result<()> {
+        let physical = plan
+            .dev_items
+            .iter()
+            .find(|item| item.key.ty == super::types::KEY_DEV_EXTENT)
+            .map(|item| item.key.offset)
+            .ok_or(Error::InvalidArgument)?;
+        let mut map = self.chunk_map.lock();
+        map.insert_chunk(plan.group.start, plan.group.length, 0, physical)
+    }
+
     /// Write a node to every copy of `logical`, stamped with `generation`.
     ///
     /// The first write this driver does to Btrfs metadata.  It exists to be

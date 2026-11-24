@@ -92,6 +92,7 @@ PROTOFIRE_BTRFS_OUT="$work/written.btrfs" \
 PROTOFIRE_BTRFS_OUT_WRITE="$work/written-write.btrfs" \
 PROTOFIRE_BTRFS_OUT_FORMAT="$work/formatted.btrfs" \
 PROTOFIRE_BTRFS_OUT_FORMAT_WRITE="$work/formatted-write.btrfs" \
+PROTOFIRE_BTRFS_OUT_CHUNK="$work/grown.btrfs" \
     "$CARGO" test --offline -p fs --lib -- --ignored btrfs:: ||
     fail "a check against the volume mkfs.btrfs made failed"
 
@@ -115,6 +116,12 @@ if command -v btrfs >/dev/null 2>&1; then
     btrfs check --readonly --check-data-csum "$work/formatted-write.btrfs" >"$work/check-format-write.log" 2>&1 ||
         { cat "$work/check-format-write.log" >&2; fail "btrfs check does not accept the writable volume the driver built and wrote twice"; }
     printf 'btrfs check accepted the volume the driver built and wrote twice, data checksums included\n'
+    # A volume the driver **grew a chunk on**: five leaves moved, four of them
+    # gaining an item that describes the new chunk.  This is the only place
+    # `btrfs check` sees one.
+    btrfs check --readonly "$work/grown.btrfs" >"$work/check-grown.log" 2>&1 ||
+        { cat "$work/check-grown.log" >&2; fail "btrfs check does not accept the volume the driver grew"; }
+    printf 'btrfs check accepted the volume the driver grew a chunk on\n'
 else
     fail "btrfs is not installed (btrfs-progs); the foreign judge cannot run"
 fi

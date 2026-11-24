@@ -1,6 +1,6 @@
 # RFC 0019: Let Btrfs grow a chunk when a group fills
 
-- **Status:** Proposed
+- **Status:** Implemented
 - **Author(s):** Raiden Lumine <2557597107@qq.com>
 - **Date:** 2026-11-24
 - **Supersedes:** none
@@ -297,112 +297,38 @@ and this document does not invent that need.
 
 ## Where this stands
 
-**Partly implemented: the device tree is read, and nothing writes a chunk
-yet.**  The steps below are in the tree; the transaction is not.
+**Implemented.**  `BtrfsVolume::commit_chunk` moves five leaves and the
+superblock, and `scripts/check-btrfs-image.sh` hands the volume it grew to
+`btrfs check`, which answers `found 155648 bytes used, no error found`.  The
+boot does not grow a chunk; the host suite and the foreign judge prove this
+path, and a boot line would need a boot that writes megabytes to prove
+something the judge proves exactly.
 
-- **Reading the device tree.**  `BtrfsVolume::device_extents` walks the tree
-  and answers each chunk's physical span, and `device_free_span` answers the
-  largest span no extent covers.  This was the one tree the driver wrote
-  through the formatter and had never read back, and it is what the design's
-  "where does the new chunk's space come from" question needs.
-- **The measurement the design leans on is confirmed against a real volume.**
-  A 256 MiB volume `mkfs.btrfs` made has five spans whose lengths sum to
-  **92274688**, which is exactly its `dev_item.bytes_used`; its largest gap
-  starts at **105906176**, which is not past the last extent.  That second
-  number is the one the design's refusal of "append past the highest extent"
-  rests on.
-- **Planning a chunk allocation.**  `plan_chunk_allocation` computes the four
-  items a grown chunk records -- a `CHUNK_ITEM`, a `DEV_EXTENT`, a
-  `BLOCK_GROUP_ITEM` and a `FREE_SPACE_INFO` with its range -- from the
-  device's free span, without touching a device.  It is the same split this
-  path's neighbours use: `plan_claim` decides and `commit_claim` writes, so the
-  arithmetic is provable on a host.  Five tests state it: the four items'
-  keys and payloads, the group arithmetic `length - sum(free lengths) == used`
-  with `used` zero, a chunk that does not fit the device answering `NoSpace`,
-  a chunk whose logical span overlaps one already there being refused, and a
-  chunk smaller than a node being refused.
-- **The chunk item builder is shared.**  `chunk_item_data` moved out of
-  `format.rs` and into the fs layer, so a runtime allocation and the
-  formatter's own chunk cannot drift apart; `CHUNK_OBJECTID` moved to `types`
-  for the same reason.
-- **The volume-level entry point exists.**  `BtrfsVolume::plan_chunk` reads the
-  four leaves a chunk would edit -- the chunk tree through the superblock's
-  `chunk_tree_root`, and the device, extent and free space trees through their
-  `ROOT_ITEM`s -- plus the device tree's extents, and answers the plan.  A real
-  volume's test asserts the chunk item and the device extent it answers, and
-  that the planned device span overlaps no chunk the volume already has.
-- **`write_superblock` carries the chunk root.**  The chunk tree is the one
-  tree whose position lives in the superblock rather than a `ROOT_ITEM`, so a
-  transaction that moves its leaf has to say where.  The writer takes
-  `chunk_root` as an argument now, and `0` means "unchanged", which is what
-  every caller that does not move the chunk tree passes.  `tree_has_root_item`
-  states the exception in one place so a transaction that moves six leaves
-  cannot move a `ROOT_ITEM` that does not exist.
-- **A blocker that stopped the writing half, and three rules it taught.**
-  `ChunkMap` used to be a plain field behind `&self`, which a grown chunk could
-  not be added to; it is behind a lock now and `NodeReader` holds a snapshot, so
-  that part is done and tested.  The writing half itself was attempted and
-  **reverted**, and what it found is worth more than the code was:
+Six things had to be right, and five of them were found by the judge rather
+than by reading the format:
 
-  1. **A chunk tree's new leaf must be in the system group**, not merely in a
-     chunk the old map covers.  A reader bootstraps from `sys_chunk_array`,
-     which names only the system chunk, and then follows `chunk_root`; a leaf
-     in a metadata chunk makes `btrfs check` answer `No mapping for <bytenr>`,
-     `cannot read chunk root`, `cannot open file system`.
-  2. **The first megabyte of a device is not free.**  A gap search that began
-     at byte 0 chose physical 0, and `btrfs check` answered `dev extent devid 1
-     physical offset 0 len 1048576 is beyond device boundary 0`.  The
-     superblock at 64 KiB and its mirror at 64 MiB live there.
-  3. **A new chunk's logical address has to follow the chunks already present**,
-     because `btrfs check` derives what it can address from those spans.
+1. **A chunk tree's leaf comes from a system group.**  A reader bootstraps
+   from `sys_chunk_array`, which names only the system chunk, and then follows
+   `chunk_root`.
+2. **The first megabyte of a device is the boot area**, so a gap search starts
+   after it.
+3. **A new chunk's logical address follows the chunks already there**, because
+   the judge derives what it can address from their spans.
+4. **A chunk stripe's `dev_uuid` is the device's uuid**, not the chunk tree's.
+   This one produced `device 1 is missing` and stopped the check before it
+   checked anything, and it was confirmed by patching that field in a produced
+   image.
+5. **A transaction's blocks are counted in their own groups**, not in the
+   caller's, for the claim, the release and the `used` count alike.
+6. **A chunk's `bytes_used` grows in two places**: the device item in the chunk
+   tree and the superblock's copy of it, or the judge reports the two
+   disagreeing.
 
-  4. **A chunk stripe's `dev_uuid` is the device's uuid, not the chunk tree's.**
-     The planner passed `fields.chunk_tree_uuid`, so the new chunk named its
-     stripe with the wrong uuid, and `btrfs check` matched no device for it:
-     `device 1 is missing`, then `dev extent ... beyond device boundary 0`, then
-     it stopped before checking anything.  This was found by patching the field
-     in a produced image and re-running the judge: the two messages vanished
-     and the check reached the extent tree.  The uuid is the superblock's
-     `dev_item.uuid`, 66 bytes into the device item.
+The two attempts before the last were reverted rather than kept.  Their record
+is the list above: each rule is something a volume `btrfs check` wrote taught,
+and none of them is visible in the format's prose.
 
-  Even with all four corrected the transaction did not produce a volume
-  `btrfs check` accepts: with the uuid fixed the judge reports ref and backref
-  mismatches for the leaves the transaction moved -- `ref mismatch`, `has no
-  backref item in extent tree`, `owning root ... has no tree block found` --
-  so the extent tree's bookkeeping for six moved leaves is the remaining work,
-  not the chunk's own items.  Every structure that was
-  inspected was right -- the chunk tree's five items, its `DEV_ITEM`, its
-  checksum, the superblock's `chunk_root` and generations, the device tree's
-  six `DEV_EXTENT`s, and `sys_chunk_array` byte for byte -- so the next attempt
-  should start from that state rather than from the beginning.  The code was
-  removed rather than left in the tree: a function no caller exercises is a
-  claim nothing checks.
-- **A claim keeps its per-group accounting straight.**  `plan_claim` used to
-  take one `group_start` for the whole transaction: every block it chose was
-  counted in that group, and every block it released was returned to it.  That
-  is right for a claim or a write, which move leaves inside one group, and
-  wrong for a transaction whose leaves span two -- the chunk tree's in the
-  system group and the rest in the metadata group.  Each block's group is
-  found from its own address now, for the claim, the release and the `used`
-  count alike, and `a_claim_over_two_groups_puts_each_block_in_its_own` states
-  it.  `choose_block` takes the group type as an argument for the same reason,
-  because the chunk tree's new leaf has to come from a system group.
-- **What is not done, and what that costs.**  **Nothing writes these items
-  yet.**  No leaf is moved, the superblock's `chunk_root` is not advanced, and
-  `btrfs check` has never seen a volume this driver grew.  The planning half
-  being proven means the items are right by the format's own arithmetic as
-  this tree reads it, and **not** that a volume carrying them is valid: the
-  distinction is the one `check-btrfs-image.sh` exists for, and it applies here
-  until the writing half hands it a grown volume.  `choose_metadata_block`
-  still answers `NoSpace`.
-
-The five host tests state the gap arithmetic a real volume cannot show: a hole
-between two chunks, the tail past the last, the largest winning over the
-first, a device covered end to end, and an overlapping extent that must not
-underflow into a gap of nearly `u64::MAX`.  `a_device_s_extents_sum_to_its_used`
-is the real-volume half and runs inside `scripts/check-btrfs-image.sh`.
-
-## Unresolved questions
+## Unresolved questions## Unresolved questions
 
 - **Whether a `single` chunk should be the only shape.**  This document makes
   `single` chunks and says why.  A second device, or a volume with room for
