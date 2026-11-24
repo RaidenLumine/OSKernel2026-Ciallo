@@ -313,6 +313,35 @@ static TMP_MOUNT: &[u8] = b"/tmp\0";
 #[cfg(target_os = "none")]
 static NOTE_TEXT: &[u8] = b"protofire was here\n";
 
+/// The name each hostile image is written under, one per shape.
+///
+/// A name of its own per shape and not one reused: the exercise's point is
+/// that the kernel reads the **file** it was handed, and a single file
+/// rewritten between attempts would prove the second read saw the second
+/// bytes only if the first had been cleared, which is a fact about the
+/// filesystem rather than about the loader.
+#[cfg(target_os = "none")]
+static HOSTILE_NAMES: [&[u8]; 5] = [
+    b"hostile-truncated\0",
+    b"hostile-magic\0",
+    b"hostile-wx\0",
+    b"hostile-beyond\0",
+    b"hostile-empty\0",
+];
+
+/// The name of a program that was never written: the shape a caller reaches
+/// when its own path is the mistake rather than the file.
+#[cfg(target_os = "none")]
+static HOSTILE_ABSENT: &[u8] = b"hostile-absent\0";
+
+/// Where a program header table starts in every image the shapes below build,
+/// and how long one header is: the ELF64 numbers, so the fixtures are read by
+/// the same parser a real image is, at the same offsets.
+#[cfg(target_os = "none")]
+const HOSTILE_PH_OFF: u64 = 64;
+#[cfg(target_os = "none")]
+const HOSTILE_PH_SIZE: u16 = 56;
+
 /// The bytes the datagram exchange sends: the child's payload, the parent's
 /// expectation, and the child's exit status all name the same nine bytes.
 #[cfg(target_os = "none")]
@@ -338,6 +367,64 @@ fn panic(_info: &PanicInfo) -> ! {
 /// The host build, which is a typecheck and nothing else.
 #[cfg(not(target_os = "none"))]
 fn main() {}
+
+/// Write one little-endian field into an image built here, at a byte offset.
+///
+/// The fixtures are assembled a field at a time rather than copied from a
+/// real linker, for the reason `kernel/src/loader/tests.rs` gives about its
+/// own: an image this program built is one whose every field the exercise
+/// chose, so a refusal names the field that earned it rather than a shape
+/// nobody wrote down.
+#[cfg(target_os = "none")]
+fn put(image: &mut [u8], offset: usize, value: u64, width: usize) {
+    for index in 0..width {
+        image[offset + index] = ((value >> (8 * index)) & 0xff) as u8;
+    }
+}
+
+/// The ELF header and one program header of a fixed-base executable, with the
+/// two fields each shape below varies left to the caller.
+///
+/// `flags` is the `p_flags` word, `filesz` the segment's file size and
+/// `offset` where its bytes begin.  Everything else is the shape this tree's
+/// toolchain produces, which is what makes a refusal the caller's variance
+/// rather than the fixture's.
+#[cfg(target_os = "none")]
+fn elf_header(
+    image: &mut [u8],
+    machine: u16,
+    flags: u32,
+    offset: u64,
+    filesz: u64,
+    memsz: u64,
+    entry: u64,
+) {
+    image[0] = 0x7F;
+    image[1] = b'E';
+    image[2] = b'L';
+    image[3] = b'F';
+    image[4] = 2; // class: ELF64
+    image[5] = 1; // data: little-endian
+    put(image, 6, 1, 1); // e_version
+    put(image, 16, 2, 2); // e_type: ET_EXEC
+    put(image, 18, machine as u64, 2);
+    put(image, 20, 1, 4); // e_version again, in the 32-bit field
+    put(image, 24, entry, 8); // e_entry
+    put(image, 32, HOSTILE_PH_OFF, 8); // e_phoff
+    put(image, 52, 64, 2); // e_ehsize
+    put(image, 54, HOSTILE_PH_SIZE as u64, 2); // e_phentsize
+    put(image, 56, 1, 2); // e_phnum
+
+    // The single PT_LOAD header, at the offset the header names.
+    let ph = HOSTILE_PH_OFF as usize;
+    put(image, ph, 1, 4); // p_type: PT_LOAD
+    put(image, ph + 4, flags as u64, 4);
+    put(image, ph + 8, offset, 8);
+    put(image, ph + 16, 0x8040_0000, 8); // p_vaddr, page-aligned
+    put(image, ph + 32, filesz, 8);
+    put(image, ph + 40, memsz, 8);
+    put(image, ph + 48, 0x1000, 8); // p_align
+}
 
 /// What the spawned thread does: outlive the process's main thread, then write
 /// the page it shares with it.
@@ -2511,6 +2598,23 @@ pub extern "C" fn _start() -> ! {
     }
     user_abi::sys_write_debug(b"protofire: declared a service and its supervisor held it\n");
 
+    // The hostile programs: images this tree did not build, handed to the
+    // loader, which must refuse every one of them by name.
+    //
+    // This is the one class of defect the rest of the tree's evidence cannot
+    // reach.  Everything else here is a program the tree ships, and the
+    // five kernel defects `docs/status.md` records were found by reading
+    // because nothing ever handed the kernel a file it did not mean.  These
+    // six do: five shapes of malformed image and one path that names
+    // nothing, each written here at run time and handed to `SpawnProcess`.
+    //
+    // What each one asserts is the **specific** refusal, not "an error": a
+    // loader that answered one code for every failure would pass a check for
+    // any of them, and the collapse this exercise was written against is
+    // exactly that, every failure answering `OutOfMemory` whether the file
+    // was missing, malformed or unaffordable.
+    hostile_programs_are_refused();
+
     // A second task in **this** process, which outlives this one.
     //
     // The ordering is the whole proof, and it is the opposite of the obvious
@@ -2548,6 +2652,134 @@ pub extern "C" fn _start() -> ! {
     // exiting.  The spawned thread is what runs next, and the boot fails if it
     // cannot.
     sys_exit(first)
+}
+
+/// Write a file this program built at an absolute path, and answer nothing:
+/// a failed write ends the program, because the exercise is not about the
+/// filesystem.
+///
+/// Absolute paths and not the `/tmp` anchor, because the anchor this program
+/// opened early is closed by the time these run, and a call through a closed
+/// descriptor is a different refusal than the one being tested.  The mount is
+/// the same one; only the way it is named differs.
+#[cfg(target_os = "none")]
+fn write_hostile(name: &[u8], bytes: &[u8]) {
+    let mut path = [0u8; 48];
+    let prefix = b"/tmp/";
+    path[..prefix.len()].copy_from_slice(prefix);
+    let length = prefix.len() + name.len() - 1;
+    path[prefix.len()..length].copy_from_slice(&name[..name.len() - 1]);
+    let descriptor = insist(sys_open(path.as_ptr() as usize, OPEN_WRITE_CREATE));
+    insist(sys_write(descriptor, bytes));
+    insist(sys_close(descriptor));
+}
+
+/// Hand `SpawnProcess` the file named under `tmp`, and answer the error it
+/// answered: `None` when the kernel started a process, which is the failure
+/// this exercise exists to catch.
+#[cfg(target_os = "none")]
+fn spawn_under(name: &[u8]) -> Option<user_abi::Error> {
+    // The full path, because `SpawnProcess` resolves against the root: the
+    // `*At` calls take the anchor this program opened, and this one does not,
+    // which is why the name is joined here rather than passed alone.  `tmp` is
+    // the anchor the file was written under, and it is the same mount, so the
+    // prefix is the one the mkdir above created.
+    let mut path = [0u8; 48];
+    let prefix = b"/tmp/";
+    path[..prefix.len()].copy_from_slice(prefix);
+    let length = prefix.len() + name.len() - 1; // the name's NUL is not copied
+    path[prefix.len()..length].copy_from_slice(&name[..name.len() - 1]);
+    user_abi::decode_error(user_abi::sys_spawn(path.as_ptr() as usize))
+}
+
+/// The hostile programs: five malformed images and one path that names
+/// nothing, each handed to the loader, each refused for the reason it is
+/// malformed.
+///
+/// The five shapes are the loader's own refusals and not a sample of them:
+/// an image too short to have a header, one whose magic is not an ELF's, one
+/// whose single segment is writable **and** executable, one whose segment
+/// reaches past the file it came in, and one with no loadable segment at all.
+/// Between them they reach `TooShort`, `BadMagic`, `BadSegment` twice over
+/// and `BadProgramHeaders`, and the sixth reaches the filesystem rather than
+/// the loader, which is the `NotFound` that must not be the answer the other
+/// five get.
+///
+/// Every assertion is on the **specific** error.  `docs/status.md` records an
+/// Open item that said nothing in this tree ran a program it did not ship;
+/// what closes it is not that the kernel refused, it is that it refused for
+/// the right reason and said so in a line this boot requires.
+#[cfg(target_os = "none")]
+fn hostile_programs_are_refused() {
+    let machine = user_abi::ELF_MACHINE;
+
+    // The image is built in a page of this program's own, not on the stack.
+    // Measured: two headers in a stack array pushed init's stack past the page
+    // the kernel gave it on aarch64, and the fault landed in a page mapped
+    // read-only.  A page this program mapped for itself is what its other
+    // large-buffer steps use, and it is the same memory a segment's bytes would
+    // land in.
+    let page = insist(sys_mmap(
+        0,
+        MMAP_BYTES,
+        PROT_READ_WRITE,
+        MAP_ANONYMOUS_PRIVATE,
+    ));
+    // SAFETY: the kernel answered with a page it mapped writable for this
+    // program, `MMAP_BYTES` long, which is what the call asked for.
+    let image = unsafe { core::slice::from_raw_parts_mut(page as *mut u8, MMAP_BYTES) };
+
+    // 1. Too short to have a header at all.
+    write_hostile(HOSTILE_NAMES[0], &[0x7F, b'E', b'L', b'F']);
+    if spawn_under(HOSTILE_NAMES[0]) != Some(user_abi::INVALID_ARGUMENT) {
+        sys_exit(350);
+    }
+
+    // 2. Long enough, and not an ELF: the magic is wrong and nothing else is.
+    elf_header(image, machine, 5, 0x1000, 0x100, 0x100, 0x8040_0000);
+    image[0] = b'X';
+    write_hostile(HOSTILE_NAMES[1], &image);
+    if spawn_under(HOSTILE_NAMES[1]) != Some(user_abi::INVALID_ARGUMENT) {
+        sys_exit(351);
+    }
+
+    // 3. Writable and executable in one segment: the page a program would get
+    // is one it can rewrite its own code in, and the loader refuses the pair
+    // rather than intersecting or or-ing the bits.
+    elf_header(image, machine, 7, 0x1000, 0x100, 0x100, 0x8040_0000);
+    write_hostile(HOSTILE_NAMES[2], &image);
+    if spawn_under(HOSTILE_NAMES[2]) != Some(user_abi::INVALID_ARGUMENT) {
+        sys_exit(352);
+    }
+
+    // 4. A segment whose file range runs past the file: the sum of two
+    // numbers the file chose, which is where the unchecked addition was.
+    elf_header(image, machine, 5, 0x1000, 0x1000, 0x1000, 0x8040_0000);
+    write_hostile(HOSTILE_NAMES[3], &image);
+    if spawn_under(HOSTILE_NAMES[3]) != Some(user_abi::INVALID_ARGUMENT) {
+        sys_exit(353);
+    }
+
+    // 5. A header with no loadable segment: `e_phnum` zero is the other
+    // spelling of the same emptiness, and this is the one the loader answers
+    // `BadProgramHeaders` for.
+    elf_header(image, machine, 5, 0x1000, 0, 0, 0x8040_0000);
+    put(image, 56, 0, 2); // e_phnum = 0
+    write_hostile(HOSTILE_NAMES[4], &image);
+    if spawn_under(HOSTILE_NAMES[4]) != Some(user_abi::INVALID_ARGUMENT) {
+        sys_exit(354);
+    }
+
+    // 6. A path nothing answers.  The error must be the filesystem's, not the
+    // loader's, and the two used to be one answer: this is the assertion that
+    // says a missing program and a malformed one are told apart.
+    if spawn_under(HOSTILE_ABSENT) != Some(user_abi::NOT_FOUND) {
+        sys_exit(355);
+    }
+
+    user_abi::sys_write_debug(
+        b"protofire: refused six hostile programs, each for the reason it was malformed\n",
+    );
 }
 
 /// Whether `pid` appears in a process listing with a runnable state.

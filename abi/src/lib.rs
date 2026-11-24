@@ -53,3 +53,32 @@ pub use power::CpuFreqDriver;
 pub use system::AbiInfo;
 pub use system::SystemInfo;
 pub use time::TimeRecord;
+
+/// The `e_machine` a program image for this build's machine must carry.
+///
+/// The three numbers are the ELF specification's, and this crate is where a
+/// fact both sides have to agree on belongs: the kernel's loader compares an
+/// image's `e_machine` against this number, and a program that builds or
+/// inspects an ELF -- `init` builds hostile images to prove the loader refuses
+/// them -- needs the same number to build one its own loader would otherwise
+/// accept.  One definition is what keeps the two from drifting.
+///
+/// The gates are here rather than in `arch/` because `arch` is the layer a
+/// *kernel* build reaches and a program the arch layer does not link cannot.
+/// The kernel's own copy is `arch::ELF_MACHINE`, and the two agreeing is what a
+/// boot proves: an image built with a number this does not name is refused
+/// `built for another machine` before any segment is mapped.
+pub const ELF_MACHINE: u16 = {
+    #[cfg(target_arch = "x86_64")]
+    {
+        62
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        183
+    }
+    #[cfg(target_arch = "riscv64")]
+    {
+        243
+    }
+};

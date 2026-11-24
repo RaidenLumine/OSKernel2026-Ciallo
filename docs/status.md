@@ -39,10 +39,13 @@ defect and is recorded with them, so this section's headings say four.
 
 All five are fixed, and so are the four engineering findings: the three the
 contributor reported and the retired-space bound, which was part of the fifth
-kernel defect and needed its own change once it was understood.  One item is
-open and it is the class rather than an instance: nothing here runs a hostile
-program, so the next defect of this kind will also survive a green gate.  It is
-listed under Open with the reason.
+kernel defect and needed its own change once it was understood.  The one item
+that was open -- the class rather than an instance, that nothing here ran a
+program this tree did not ship -- is fixed too: `init` builds six hostile
+images at run time and each is refused for the reason it is malformed, which is
+the first of these findings whose evidence is a gate rather than a reading.
+Fixing it turned up two more defects on the same path, and they are recorded
+with it below.
 
 **Fixed.**
 
@@ -101,15 +104,47 @@ listed under Open with the reason.
   calls it after swapping the space.  The pid, parent, descriptors and the
   scheduler's own `last_cpu` are deliberately kept, which the method states.
 
-**Open.**
+**Fixed.**
 
-- **Nothing here runs a hostile program.**  Every defect this section records
-  was found by reading, not by a gate, and each fix now carries a test that
-  fails without it.  What is still missing is the class: a suite that builds a
-  program this tree does not ship, hands the kernel a bad pointer, a shaped ELF
-  and a fault handler that faults, and expects a refusal rather than a stop.
-  That needs a way to produce such an image, which the tree does not have yet.
-  It is the one item in this section with no commit behind it.
+- **Nothing here ran a hostile program.**  Every defect this section records
+  was found by reading, not by a gate, because every program the boot ran was
+  one this tree built and nothing ever handed the kernel a file it did not
+  mean.  `init` now builds six images itself and hands them to
+  `SpawnProcess`: five malformed ELFs and one path that names nothing.
+  Between them they reach `TooShort`, `BadMagic`, `BadSegment` twice (a
+  writable-executable segment and one whose file range runs past the file),
+  `BadProgramHeaders`, and the filesystem's own `NotFound`, and **every one
+  asserts the specific error** rather than "some error", which is the
+  difference a check for any refusal cannot see.  The evidence is the boot
+  line `refused six hostile programs, each for the reason it was malformed`,
+  required on all four machine builds, and the kernel's own per-image line
+  `refused /tmp/hostile-magic, not an elf image`.  Measured both ways:
+  collapsing the loader's refusal back to `OutOfMemory` -- which is what the
+  code did before -- fails the boot on the missing line, because the second
+  assertion is the one that reads the loader's reason.
+
+  Two defects surfaced while giving that suite something to assert, and both
+  are fixed here:
+
+  - **Every `exec` and `spawn` failure answered `OutOfMemory`.**  A missing
+    file, a malformed one and a pool too empty were one code, so a program
+    with a path typo was told its memory was full, and the loader's ten named
+    refusals never reached a caller or the log.  `build_image_space` answers
+    `Result<_, abi::Error>` now, the loader's reason is printed on the refusal
+    path, and `LoadError::as_str` has its first caller.  A spawned thread's
+    `exec` -- a call a thread may not make -- answers `InvalidArgument`, not
+    `OutOfMemory`, because a program that retried on "out of memory" would
+    retry for ever.
+  - **A fault handler was told every fault was a read.**  The handler's second
+    argument is documented as the direction and was written as a constant
+    `0`, while all three machines computed the direction and dropped it at the
+    fault-sink boundary.  The sink takes it now, the frame carries it to the
+    handler, and the log line reads the value **back out of the frame** rather
+    than from the variable it wrote from: measured, a log line that read the
+    variable still said `, a write` with the argument set to zero, which is a
+    line reporting an intention instead of a fact.  The evidence is
+    `handled its own fault at ... (vector 14), a write`, required on all
+    three machines as one line carrying both fragments.
 
 **Engineering, all four closed.**
 

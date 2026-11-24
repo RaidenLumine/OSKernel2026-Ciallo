@@ -413,6 +413,7 @@ pub const SYS_RECV_FROM_UDP: usize = SyscallNumber::RecvFromUdp as usize;
 pub const NETWORK_STATUS_BYTES: usize = core::mem::size_of::<abi::network::NetworkStatusRecord>();
 /// `ipv6_status(record)`: the interface's IPv6 side.
 pub const SYS_IPV6_STATUS: usize = SyscallNumber::Ipv6Status as usize;
+
 /// Whether a status word means failure.
 ///
 /// Re-exported so a program that calls these wrappers does not also have to
@@ -420,15 +421,24 @@ pub const SYS_IPV6_STATUS: usize = SyscallNumber::Ipv6Status as usize;
 /// that had to import both would be choosing between them for no reason.
 pub use abi::syscall::is_error_status;
 
+pub use abi::ELF_MACHINE;
 /// Decode a status word into the error it carries, or `None` when it is a
 /// success.
 ///
 /// Re-exported with `is_error_status` for the same reason: a program that
 /// calls these wrappers and checks a status needs the error the status means,
 /// and it should not have to name `abi` to find out.
+///
+/// [`Error`] itself is re-exported beside them, because a program that stores
+/// a decoded error in a `let` binding has to name its type: `decode_error`'s
+/// answer is `Option<abi::Error>`, and a program that could compare against
+/// [`NOT_FOUND`] but not write `Option<Error>` would have to depend on `abi`
+/// for the one thing this block exists to spare it.
+pub use abi::Error;
+
 pub const NOT_FOUND: abi::Error = abi::Error::NotFound;
 
-pub fn decode_error(status: usize) -> Option<abi::Error> {
+pub fn decode_error(status: usize) -> Option<Error> {
     abi::syscall::decode_result(status).err()
 }
 

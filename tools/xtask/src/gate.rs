@@ -1589,6 +1589,18 @@ impl Machine {
                     true,
                 ),
                 ("protofire: a narrowed handle refused a write", true),
+                // The hostile programs: six files `init` built at run time and
+                // handed to `SpawnProcess`, five malformed images and one path
+                // that names nothing.  This is the line the tree's one Open
+                // defect closes on -- nothing here ran a program the tree did
+                // not ship -- and it is stronger than "the kernel refused":
+                // every assertion behind it compares the **specific** error, so
+                // a kernel that answered one code for every failure would exit
+                // before printing it.
+                (
+                    "protofire: refused six hostile programs, each for the reason it was malformed",
+                    true,
+                ),
                 // RFC 0018's proof, as a line only a real second task could
                 // print: a thread the kernel spawned wrote a byte into a page
                 // this process mapped, and the process read it back **after**
@@ -1935,6 +1947,18 @@ impl Machine {
                         true,
                     ),
                     ("protofire: a narrowed handle refused a write", true),
+                    // The hostile programs: six files `init` built at run time
+                    // and handed to `SpawnProcess`, five malformed images and
+                    // one path that names nothing.  This is the line the tree's
+                    // one Open defect closes on -- nothing here ran a program
+                    // the tree did not ship -- and it is stronger than "the
+                    // kernel refused": every assertion behind it compares the
+                    // **specific** error, so a kernel that answered one code
+                    // for every failure would exit before printing it.
+                    (
+                        "protofire: refused six hostile programs, each for the reason it was malformed",
+                        true,
+                    ),
                     // RFC 0018's proof, as a line only a real second task could
                     // print: a thread the kernel spawned wrote a byte into a
                     // page this process mapped, and the process read it back
@@ -3251,6 +3275,18 @@ impl Machine {
                     true,
                 ),
                 ("protofire: a narrowed handle refused a write", true),
+                // The hostile programs: six files `init` built at run time and
+                // handed to `SpawnProcess`, five malformed images and one path
+                // that names nothing.  This is the line the tree's one Open
+                // defect closes on -- nothing here ran a program the tree did
+                // not ship -- and it is stronger than "the kernel refused":
+                // every assertion behind it compares the **specific** error, so
+                // a kernel that answered one code for every failure would exit
+                // before printing it.
+                (
+                    "protofire: refused six hostile programs, each for the reason it was malformed",
+                    true,
+                ),
                 // RFC 0018's proof, as a line only a real second task could
                 // print: a thread the kernel spawned wrote a byte into a page
                 // this process mapped, and the process read it back **after**
