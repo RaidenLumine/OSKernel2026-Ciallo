@@ -4047,6 +4047,31 @@ that must not underflow -- and the real volume's test asserts the span sum
 equals `dev_item.bytes_used`, which is what proves the reader found every
 extent and not a subset.  It runs in `scripts/check-btrfs-image.sh`.
 
+**A chunk allocation is planned and not written.**  `plan_chunk_allocation`
+computes the four items a grown chunk records from the device's free span,
+without touching a device: a `CHUNK_ITEM`, a `DEV_EXTENT`, a
+`BLOCK_GROUP_ITEM` and a `FREE_SPACE_INFO` with its range.  It is the planning
+half, the same split `plan_claim` and `commit_claim` use, and five tests state
+the keys, the payloads and the arithmetic, plus the refusals: a chunk that does
+not fit the device, one whose logical span overlaps an existing chunk, and one
+smaller than a node.  The chunk item's builder moved to the fs layer so a
+runtime allocation and the formatter's own chunk cannot drift apart.
+
+`BtrfsVolume::plan_chunk` is the entry point, and building it found a format
+fact worth recording: **the chunk tree has no `ROOT_ITEM` in the root tree**.
+It is named by the superblock's own `chunk_tree_root`, because it is the tree
+the `sys_chunk_array` bootstraps before any other can be read.  Measured: a
+volume's root tree holds `ROOT_ITEM`s for trees 2, 4, 5, 7, 9, 10 and the data
+reloc tree, and none for 3.  A real volume's test asserts the plan's chunk item
+and that its device span overlaps no chunk already there.
+
+What that proves is the items are right by the format's arithmetic as this
+driver reads it.  It does **not** prove a volume carrying them is valid:
+nothing writes them yet, no leaf is moved, the superblock's `chunk_root` is not
+advanced, and `btrfs check` has never seen a grown volume.  That distinction is
+the one `check-btrfs-image.sh` exists for, and it holds here until the writing
+half hands that check a volume this driver grew.
+
 `xfs` writes into the extents a file already has, and nothing else.  Its own
 module header names what a **full** write path needs -- "allocation,
 transaction, journal commit, the format's hardest third" -- and an in-place

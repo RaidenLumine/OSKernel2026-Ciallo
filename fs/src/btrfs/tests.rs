@@ -25,9 +25,12 @@ const NODE_HEADER_SIZE_FOR_TEST: usize = 101;
 use super::types::EXTENT_TREE_OBJECTID;
 use super::types::FREE_SPACE_TREE_OBJECTID;
 use super::types::KEY_BLOCK_GROUP_ITEM;
+use super::types::KEY_CHUNK_ITEM;
+use super::types::KEY_DEV_EXTENT;
 use super::types::KEY_DIR_ITEM;
 use super::types::KEY_EXTENT_DATA;
 use super::types::KEY_FREE_SPACE_BITMAP;
+use super::types::KEY_FREE_SPACE_EXTENT;
 use super::types::KEY_FREE_SPACE_INFO;
 use super::types::KEY_INODE_ITEM;
 use super::types::KEY_ROOT_ITEM;
@@ -3018,5 +3021,264 @@ fn a_device_s_extents_sum_to_its_used_and_its_gap_is_the_rest() {
                 start < extent.physical + extent.length && extent.physical < start + length;
             assert!(!overlaps, "the reported gap overlaps an extent");
         }
+    }
+}
+
+// Planning a chunk allocation
+//
+// RFC 0019's planning half: what items a grown chunk records, computed without
+// touching a device.  The tests below are the four structures the measurement
+// named and the arithmetic that ties them to each other.
+
+fn plan_one_chunk(logical_start: u64, length: u64) -> super::fs::ChunkPlan {
+    super::fs::plan_chunk_allocation(
+        &[],
+        &[],
+        &[],
+        &[],
+        &[dev_extent(0, 0x1000)],
+        0x10000,
+        [0xAA; 16],
+        1,
+        logical_start,
+        length,
+        4096,
+    )
+    .expect("the device has room")
+}
+
+/// A planned chunk is the four items the measurement named, keyed as the
+/// format keys them.
+#[test]
+fn a_planned_chunk_is_a_chunk_item_a_dev_extent_a_group_and_a_free_range() {
+    let plan = plan_one_chunk(0x20000, 0x4000);
+
+    // One CHUNK_ITEM, keyed by the chunk objectid and the logical start.
+    let chunk = plan
+        .chunk_items
+        .iter()
+        .find(|item| item.key.ty == KEY_CHUNK_ITEM)
+        .expect("the plan makes a chunk item");
+    assert_eq!(chunk.key.objectid, super::types::CHUNK_OBJECTID);
+    assert_eq!(chunk.key.offset, 0x20000);
+    // 48-byte header plus one 32-byte stripe.
+    assert_eq!(chunk.data.len(), 80);
+    assert_eq!(
+        u64::from_le_bytes(chunk.data[0..8].try_into().unwrap()),
+        0x4000
+    );
+    assert_eq!(
+        u64::from_le_bytes(chunk.data[24..32].try_into().unwrap()),
+        super::types::BLOCK_GROUP_METADATA,
+        "the chunk is a metadata one"
+    );
+
+    // One DEV_EXTENT, keyed by the device and the physical offset the gap
+    // found, whose payload names the chunk's logical start.
+    let dev = plan
+        .dev_items
+        .iter()
+        .find(|item| item.key.ty == KEY_DEV_EXTENT)
+        .expect("the plan makes a device extent");
+    assert_eq!(dev.key.objectid, 1, "the device");
+    assert_eq!(dev.key.offset, 0x1000, "the gap after the one extent");
+    assert_eq!(dev.data.len(), 48);
+    assert_eq!(
+        u64::from_le_bytes(dev.data[16..24].try_into().unwrap()),
+        0x20000,
+        "the device extent names the chunk's logical start"
+    );
+
+    // One BLOCK_GROUP_ITEM, keyed by the start and the length, used zero.
+    let group = plan
+        .extent_items
+        .iter()
+        .find(|item| item.key.ty == KEY_BLOCK_GROUP_ITEM)
+        .expect("the plan makes a block group");
+    assert_eq!(group.key.objectid, 0x20000);
+    assert_eq!(
+        group.key.offset, 0x4000,
+        "a group's key offset is its length"
+    );
+    assert_eq!(
+        u64::from_le_bytes(group.data[0..8].try_into().unwrap()),
+        0,
+        "a new group holds nothing yet"
+    );
+
+    // One FREE_SPACE_INFO and one FREE_SPACE_EXTENT covering the group.
+    assert_eq!(
+        plan.free_space_items
+            .iter()
+            .filter(|item| item.key.ty == KEY_FREE_SPACE_INFO)
+            .count(),
+        1
+    );
+    let range = plan
+        .free_space_items
+        .iter()
+        .find(|item| item.key.ty == KEY_FREE_SPACE_EXTENT)
+        .expect("the plan makes one free range");
+    assert_eq!(range.key.objectid, 0x20000);
+    assert_eq!(range.key.offset, 0x4000, "the whole chunk is free");
+}
+
+/// The plan's own group answers the arithmetic every group obeys.
+#[test]
+fn a_planned_group_is_entirely_free() {
+    let plan = plan_one_chunk(0x20000, 0x4000);
+    let free: u64 = plan
+        .free_space_items
+        .iter()
+        .filter(|item| item.key.ty == KEY_FREE_SPACE_EXTENT)
+        .map(|item| item.key.offset)
+        .sum();
+    assert_eq!(
+        plan.group.length - free,
+        plan.group.used,
+        "length - sum(free lengths) == used, with used zero"
+    );
+}
+
+/// A chunk that does not fit the device is `NoSpace`, not a short one.
+#[test]
+fn a_chunk_larger_than_the_device_gap_is_no_space() {
+    let answer = super::fs::plan_chunk_allocation(
+        &[],
+        &[],
+        &[],
+        &[],
+        &[dev_extent(0, 0x1000)],
+        0x2000, // 0x1000 free after the one extent
+        [0xAA; 16],
+        1,
+        0x20000,
+        0x2000, // asks for more than is free
+        4096,
+    );
+    assert!(answer.is_err(), "a chunk that does not fit is refused");
+}
+
+/// A chunk whose logical span overlaps one already there is refused.
+///
+/// The caller chooses the logical address, so a collision is its mistake; a
+/// plan that wrote it would give one logical range two chunks and the map
+/// would translate to whichever it found first.
+#[test]
+fn a_chunk_overlapping_an_existing_one_is_refused() {
+    let existing = vec![super::fs::LeafItem {
+        key: super::types::Key {
+            objectid: super::types::CHUNK_OBJECTID,
+            ty: KEY_CHUNK_ITEM,
+            offset: 0x20000,
+        },
+        data: {
+            let mut data = vec![0u8; 80];
+            data[0..8].copy_from_slice(&0x8000u64.to_le_bytes());
+            data
+        },
+    }];
+    let answer = super::fs::plan_chunk_allocation(
+        &existing,
+        &[],
+        &[],
+        &[],
+        &[dev_extent(0, 0x1000)],
+        0x10000,
+        [0xAA; 16],
+        1,
+        0x24000, // inside the chunk above
+        0x4000,
+        4096,
+    );
+    assert!(answer.is_err(), "an overlapping chunk is refused");
+}
+
+/// A chunk request smaller than one node is refused.
+#[test]
+fn a_chunk_smaller_than_a_node_is_refused() {
+    let answer = super::fs::plan_chunk_allocation(
+        &[],
+        &[],
+        &[],
+        &[],
+        &[dev_extent(0, 0x1000)],
+        0x10000,
+        [0xAA; 16],
+        1,
+        0x20000,
+        2048, // less than node_size
+        4096,
+    );
+    assert!(
+        answer.is_err(),
+        "a chunk that cannot hold a node is refused"
+    );
+}
+
+/// `plan_chunk` reads a real volume's four leaves and plans a chunk for it.
+///
+/// The volume-level entry point: it walks the chunk, device, extent and free
+/// space trees of a volume `mkfs.btrfs` made, and answers the items a grown
+/// chunk would add.  What this asserts is the wiring -- that the four leaves
+/// are found and read -- plus the two facts a caller depends on: the device
+/// location comes from the device tree's own gap, and the chunk's logical
+/// start is the one asked for.
+#[ignore = "needs a volume mkfs.btrfs wrote; scripts/check-btrfs-image.sh drives it"]
+#[test]
+fn a_real_volume_plans_a_chunk_from_its_own_trees() {
+    let path = std::env::var("PROTOFIRE_BTRFS_IMAGE").expect("the volume path");
+    let image = std::fs::read(&path).expect("read the volume");
+    let device: Arc<dyn BlockDevice> = MemoryBlockDevice::new("plan", image, false);
+    let volume = BtrfsVolume::open(vec![device]).expect("open");
+
+    // Above every chunk this volume has, which the plan refuses if it overlaps.
+    let start = 0x4000_0000u64;
+    let plan = volume
+        .plan_chunk(start, 0x4000)
+        .expect("the device has room for 16 KiB");
+
+    assert_eq!(
+        plan.group.start, start,
+        "the chunk starts where it was asked"
+    );
+    assert_eq!(plan.group.length, 0x4000);
+    assert_eq!(plan.group.used, 0, "a new group holds nothing");
+
+    // The chunk item is there and names the length asked for.
+    let chunk = plan
+        .chunk_items
+        .iter()
+        .find(|item| item.key.ty == KEY_CHUNK_ITEM && item.key.offset == start)
+        .expect("the plan makes the chunk item it was asked for");
+    assert_eq!(
+        u64::from_le_bytes(chunk.data[0..8].try_into().unwrap()),
+        0x4000
+    );
+
+    // The device location is inside the device, and no extent covers it.
+    // The plan adds exactly one device extent, and it is the one whose
+    // physical offset is **not** already in the volume's own list: picking
+    // "the first above 0x1000" found an existing chunk's item and compared it
+    // against the extents it belongs to.
+    let extents_before: Vec<u64> = volume
+        .device_extents()
+        .expect("device extents")
+        .iter()
+        .map(|extent| extent.physical)
+        .collect();
+    let dev = plan
+        .dev_items
+        .iter()
+        .find(|item| item.key.ty == KEY_DEV_EXTENT && !extents_before.contains(&item.key.offset))
+        .expect("the plan makes a new device extent");
+    let extents = volume.device_extents().expect("device extents");
+    let at = dev.key.offset;
+    for extent in &extents {
+        let overlaps = at < extent.physical + extent.length && extent.physical < at + 0x4000;
+        assert!(
+            !overlaps,
+            "the planned device span overlaps an existing chunk"
+        );
     }
 }

@@ -103,8 +103,9 @@ const SECTOR_SIZE: u64 = 4096;
 ///
 /// `BTRFS_FIRST_CHUNK_TREE_OBJECTID`, measured as objectid 256 on a volume
 /// `mkfs.btrfs` made.  It is a constant of the format rather than a volume's
-/// choice, which is why it is not a field anywhere.
-const CHUNK_OBJECTID: u64 = 256;
+/// choice, which is why it is not a field anywhere, and it lives in `types`
+/// so the formatter and the runtime chunk writer agree by construction.
+use super::types::CHUNK_OBJECTID;
 
 /// The device tree's objectid, from `btrfs_tree.h`, defined once in `types`
 /// so this file and the reader in `volume.rs` agree by construction.
@@ -680,7 +681,7 @@ fn chunk_tree_items(total: u64, dev_uuid: [u8; 16], fsid: [u8; 16]) -> Vec<LeafI
             ty: KEY_CHUNK_ITEM,
             offset: SYSTEM_CHUNK_START,
         },
-        data: chunk_item(
+        data: super::fs::chunk_item_data(
             SYSTEM_CHUNK_LENGTH,
             2,
             4096,
@@ -694,7 +695,7 @@ fn chunk_tree_items(total: u64, dev_uuid: [u8; 16], fsid: [u8; 16]) -> Vec<LeafI
             ty: KEY_CHUNK_ITEM,
             offset: MIXED_CHUNK_START,
         },
-        data: chunk_item(
+        data: super::fs::chunk_item_data(
             total - MIXED_CHUNK_START,
             BLOCK_GROUP_DATA | BLOCK_GROUP_METADATA,
             65536,
@@ -703,32 +704,6 @@ fn chunk_tree_items(total: u64, dev_uuid: [u8; 16], fsid: [u8; 16]) -> Vec<LeafI
         ),
     });
     items
-}
-
-fn chunk_item(
-    length: u64,
-    chunk_type: u64,
-    io: u32,
-    stripes: &[(u64, u64)],
-    dev_uuid: [u8; 16],
-) -> Vec<u8> {
-    let mut out = vec![0u8; 48 + stripes.len() * 32];
-    out[0..8].copy_from_slice(&length.to_le_bytes());
-    out[8..16].copy_from_slice(&CHUNK_OBJECTID.to_le_bytes());
-    out[16..24].copy_from_slice(&65536u64.to_le_bytes());
-    out[24..32].copy_from_slice(&chunk_type.to_le_bytes());
-    out[32..36].copy_from_slice(&io.to_le_bytes());
-    out[36..40].copy_from_slice(&io.to_le_bytes());
-    out[40..44].copy_from_slice(&4096u32.to_le_bytes());
-    out[44..46].copy_from_slice(&(stripes.len() as u16).to_le_bytes());
-    out[46..48].copy_from_slice(&1u16.to_le_bytes());
-    for (i, (devid, offset)) in stripes.iter().enumerate() {
-        let at = 48 + i * 32;
-        out[at..at + 8].copy_from_slice(&devid.to_le_bytes());
-        out[at + 8..at + 16].copy_from_slice(&offset.to_le_bytes());
-        out[at + 16..at + 32].copy_from_slice(&dev_uuid);
-    }
-    out
 }
 
 /// The extent tree: a block group per chunk, and a tree block per tree.

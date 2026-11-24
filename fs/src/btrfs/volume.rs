@@ -1070,6 +1070,72 @@ impl BtrfsVolume {
         fs::choose_metadata_block(&groups, &free, self.sb.node_size, len)
     }
 
+    /// Plan one new metadata chunk, without writing it.
+    ///
+    /// The entry point RFC 0019's planning half exists for.  It reads the four
+    /// leaves the chunk would edit and the device tree's own extents, and
+    /// answers the item lists a commit would write -- so a caller can see
+    /// exactly what a grown volume would contain before anything on the device
+    /// changes.
+    ///
+    /// `logical_start` is the caller's: an address no chunk covers is a
+    /// decision made with the chunk map in hand, and this is the item
+    /// arithmetic that follows from it.
+    ///
+    /// The chunk's size is the caller's too, and one the device has no span for
+    /// is refused with `NoSpace`, which is what a volume with no room answers.
+    pub fn plan_chunk(&self, logical_start: u64, length: u64) -> Result<fs::ChunkPlan> {
+        let reader = self.reader();
+        let node_size = self.sb.node_size;
+        // The chunk tree is the one tree with **no** `ROOT_ITEM` in the root
+        // tree: the superblock's own `chunk_tree_root` names it, because the
+        // chunk tree is what the superblock's `sys_chunk_array` bootstraps
+        // before any tree can be read.  Measured: a volume's root tree holds
+        // ROOT_ITEMs for trees 2, 4, 5, 7, 9, 10 and the data reloc tree, and
+        // none for 3.
+        let chunk_at = {
+            let mut raw = [0u8; fs::SUPERBLOCK_SIZE];
+            fs::read_superblock_bytes(&self.devices[0], &mut raw)?;
+            let sb = super::types::Superblock::parse(&raw).ok_or(Error::InvalidArgument)?;
+            sb.chunk_tree_root
+        };
+        if chunk_at == 0 {
+            return Err(Error::Unsupported);
+        }
+        let dev_root = self
+            .root_item(DEV_TREE_OBJECTID)?
+            .ok_or(Error::Unsupported)?;
+        let extent_root = self
+            .root_item(EXTENT_TREE_OBJECTID)?
+            .ok_or(Error::Unsupported)?;
+        let fst_root = self
+            .root_item(FREE_SPACE_TREE_OBJECTID)?
+            .ok_or(Error::Unsupported)?;
+
+        // The node fields a chunk item needs: its `chunk_tree_uuid` is the
+        // volume's, and it is read off a node rather than the superblock
+        // because that is where the format keeps it.
+        let chunk_bytes = reader.read(chunk_at, node_size)?.2;
+        let fields = fs::fields_of(&chunk_bytes).ok_or(Error::InvalidArgument)?;
+        let read_items = |at: u64| -> core::result::Result<Vec<fs::LeafItem>, Error> {
+            fs::items_of(&reader.read(at, node_size)?.2, node_size)
+        };
+
+        fs::plan_chunk_allocation(
+            &read_items(chunk_at)?,
+            &read_items(dev_root.root_bytenr)?,
+            &read_items(extent_root.root_bytenr)?,
+            &read_items(fst_root.root_bytenr)?,
+            &self.device_extents()?,
+            self.sb.total_bytes,
+            fields.chunk_tree_uuid,
+            1,
+            logical_start,
+            length,
+            node_size,
+        )
+    }
+
     /// Write a node to every copy of `logical`, stamped with `generation`.
     ///
     /// The first write this driver does to Btrfs metadata.  It exists to be

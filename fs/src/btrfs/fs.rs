@@ -16,6 +16,7 @@ use crypto::crc32c;
 
 use super::types::BLOCK_GROUP_METADATA;
 use super::types::BTRFS_MAGIC;
+use super::types::CHUNK_OBJECTID;
 use super::types::ChunkItemData;
 use super::types::DirEntry;
 use super::types::EXTENT_FLAG_TREE_BLOCK;
@@ -444,6 +445,46 @@ pub fn read_extents(
     }
 
     Ok(extents)
+}
+
+// Chunks.  One is three items in three trees, and the payload of two of them is
+// built here so the formatter and a runtime allocation agree by construction.
+
+/// A `btrfs_chunk` payload: 48 bytes of header plus 32 per stripe.
+///
+/// Measured layout: `length` 0, `owner` 8 (`CHUNK_OBJECTID`), `stripe_len` 16
+/// (65536), `type` 24, `io_align` 32, `io_width` 36, `sector_size` 40,
+/// `num_stripes` 44, `sub_stripes` 46, then a 32-byte `{devid, offset,
+/// dev_uuid}` per stripe.
+///
+/// This lives here rather than in `format.rs` because two callers need it: the
+/// formatter builds a chunk item for a volume it is making, and RFC 0019's
+/// allocation builds one for a volume it is growing.  One body means the
+/// stripe arithmetic cannot drift between them.
+pub fn chunk_item_data(
+    length: u64,
+    chunk_type: u64,
+    io: u32,
+    stripes: &[(u64, u64)],
+    dev_uuid: [u8; 16],
+) -> Vec<u8> {
+    let mut out = vec![0u8; 48 + stripes.len() * 32];
+    out[0..8].copy_from_slice(&length.to_le_bytes());
+    out[8..16].copy_from_slice(&CHUNK_OBJECTID.to_le_bytes());
+    out[16..24].copy_from_slice(&65536u64.to_le_bytes());
+    out[24..32].copy_from_slice(&chunk_type.to_le_bytes());
+    out[32..36].copy_from_slice(&io.to_le_bytes());
+    out[36..40].copy_from_slice(&io.to_le_bytes());
+    out[40..44].copy_from_slice(&4096u32.to_le_bytes());
+    out[44..46].copy_from_slice(&(stripes.len() as u16).to_le_bytes());
+    out[46..48].copy_from_slice(&1u16.to_le_bytes());
+    for (i, (devid, offset)) in stripes.iter().enumerate() {
+        let at = 48 + i * 32;
+        out[at..at + 8].copy_from_slice(&devid.to_le_bytes());
+        out[at + 8..at + 16].copy_from_slice(&offset.to_le_bytes());
+        out[at + 16..at + 32].copy_from_slice(&dev_uuid);
+    }
+    out
 }
 
 // Block groups and free space.  RFC 0014's allocator reads these; nothing in
@@ -1973,6 +2014,168 @@ impl ClaimCommit {
 pub struct MovingLeaf {
     pub tree: u64,
     pub at: u64,
+}
+
+/// What a chunk allocation decided, as item lists rather than writes.
+///
+/// The planning half of RFC 0019, split from the writing the way
+/// [`plan_claim`] is split from `commit_claim`: choosing where a chunk goes
+/// and what items record it is arithmetic over what the trees say, so it can
+/// be proven on a host, while writing six leaves and a superblock is one
+/// transaction.
+#[derive(Debug, Clone)]
+pub struct ChunkPlan {
+    /// The new group: its logical start, its length, and zero used.
+    pub group: BlockGroup,
+    /// The `CHUNK_ITEM` its chunk tree leaf gains, in key order with what was
+    /// there.
+    pub chunk_items: Vec<LeafItem>,
+    /// The `DEV_EXTENT` its device tree leaf gains.
+    pub dev_items: Vec<LeafItem>,
+    /// The extent tree's items: the new `BLOCK_GROUP_ITEM` among what was
+    /// there.
+    pub extent_items: Vec<LeafItem>,
+    /// The free space tree's items: the new group's `FREE_SPACE_INFO` and its
+    /// one free range.
+    pub free_space_items: Vec<LeafItem>,
+}
+
+/// Plan one new metadata chunk out of the device's free space.
+///
+/// The four items, each one measured structure:
+///
+/// 1. a `CHUNK_ITEM` keyed `(CHUNK_OBJECTID, CHUNK_ITEM, logical_start)`, whose
+///    payload [`chunk_item_data`] builds;
+/// 2. a `DEV_EXTENT` keyed `(devid, DEV_EXTENT, physical)`, whose 48-byte
+///    payload names the chunk's logical start and length;
+/// 3. a `BLOCK_GROUP_ITEM` keyed `(logical_start, BLOCK_GROUP_ITEM, length)`,
+///    with `used` zero because the new group holds nothing yet;
+/// 4. a `FREE_SPACE_INFO` and one `FREE_SPACE_EXTENT` covering the group.
+///
+/// The device's free span comes from [`largest_device_gap`], because the
+/// device's free space exists in no tree.
+///
+/// `logical_start` is the caller's rather than chosen here.  Btrfs picks an
+/// address no chunk covers, and that is a decision made with the chunk map in
+/// hand; this function's job is the items, and a second opinion about
+/// addresses would be a second place to be wrong.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_chunk_allocation(
+    chunk_items: &[LeafItem],
+    dev_items: &[LeafItem],
+    extent_items: &[LeafItem],
+    free_space_items: &[LeafItem],
+    device_extents: &[DeviceExtent],
+    device_total: u64,
+    dev_uuid: [u8; 16],
+    devid: u64,
+    logical_start: u64,
+    length: u64,
+    node_size: u32,
+) -> Result<ChunkPlan, Error> {
+    if length == 0 || node_size == 0 || length < u64::from(node_size) {
+        return Err(Error::InvalidArgument);
+    }
+    // The device space, found rather than assumed: a driver that appended past
+    // the highest extent would answer `NoSpace` on a device half empty.
+    let (physical, available) =
+        largest_device_gap(device_extents, device_total).ok_or(Error::NoSpace)?;
+    if available < length {
+        return Err(Error::NoSpace);
+    }
+    // The chunk must not overlap a logical address a chunk already covers.
+    // The caller chose that address, so a collision is its mistake and is
+    // refused here rather than written.
+    if chunk_items.iter().any(|item| {
+        item.key.ty == KEY_CHUNK_ITEM
+            && item.key.offset < logical_start + length
+            && logical_start < item.key.offset + get_u64(&item.data, 0)
+    }) {
+        return Err(Error::InvalidArgument);
+    }
+
+    // The new group is `single`, one stripe, `METADATA`: RFC 0019's decision,
+    // and the room argument for it is the document's.
+    let chunk_type = BLOCK_GROUP_METADATA;
+    let mut chunks: Vec<LeafItem> = chunk_items.to_vec();
+    chunks.push(LeafItem {
+        key: Key {
+            objectid: CHUNK_OBJECTID,
+            ty: KEY_CHUNK_ITEM,
+            offset: logical_start,
+        },
+        data: chunk_item_data(length, chunk_type, 4096, &[(devid, physical)], dev_uuid),
+    });
+    chunks.sort_by(|a, b| a.key.cmp(&b.key));
+
+    let mut devs: Vec<LeafItem> = dev_items.to_vec();
+    let mut payload = vec![0u8; 48];
+    payload[0..8].copy_from_slice(&3u64.to_le_bytes()); // chunk_tree
+    payload[8..16].copy_from_slice(&CHUNK_OBJECTID.to_le_bytes());
+    payload[16..24].copy_from_slice(&logical_start.to_le_bytes());
+    payload[24..32].copy_from_slice(&length.to_le_bytes());
+    payload[32..48].copy_from_slice(&dev_uuid);
+    devs.push(LeafItem {
+        key: Key {
+            objectid: devid,
+            ty: KEY_DEV_EXTENT,
+            offset: physical,
+        },
+        data: payload,
+    });
+    devs.sort_by(|a, b| a.key.cmp(&b.key));
+
+    let mut extent: Vec<LeafItem> = extent_items.to_vec();
+    extent.push(LeafItem {
+        key: Key {
+            objectid: logical_start,
+            ty: KEY_BLOCK_GROUP_ITEM,
+            offset: length,
+        },
+        data: {
+            let mut data = vec![0u8; 24];
+            data[0..8].copy_from_slice(&0u64.to_le_bytes()); // used
+            data[8..16].copy_from_slice(&CHUNK_OBJECTID.to_le_bytes());
+            data[16..24].copy_from_slice(&chunk_type.to_le_bytes());
+            data
+        },
+    });
+    extent.sort_by(|a, b| a.key.cmp(&b.key));
+
+    let mut fst: Vec<LeafItem> = free_space_items.to_vec();
+    let mut info = vec![0u8; 8];
+    info[0..4].copy_from_slice(&1u32.to_le_bytes()); // one free range
+    fst.push(LeafItem {
+        key: Key {
+            objectid: logical_start,
+            ty: KEY_FREE_SPACE_INFO,
+            offset: length,
+        },
+        data: info,
+    });
+    fst.push(LeafItem {
+        key: Key {
+            objectid: logical_start,
+            ty: KEY_FREE_SPACE_EXTENT,
+            offset: length,
+        },
+        data: Vec::new(),
+    });
+    fst.sort_by(|a, b| a.key.cmp(&b.key));
+
+    Ok(ChunkPlan {
+        group: BlockGroup {
+            start: logical_start,
+            length,
+            used: 0,
+            chunk_objectid: CHUNK_OBJECTID,
+            flags: chunk_type,
+        },
+        chunk_items: chunks,
+        dev_items: devs,
+        extent_items: extent,
+        free_space_items: fst,
+    })
 }
 
 /// Compute a whole claim, for any number of leaves that move.

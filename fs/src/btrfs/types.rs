@@ -292,6 +292,10 @@ pub const KEY_ROOT_BACKREF: u8 = 144;
 pub const KEY_ROOT_REF: u8 = 156;
 pub const KEY_DEV_ITEM: u8 = 216;
 pub const KEY_CHUNK_ITEM: u8 = 228;
+/// The objectid every `CHUNK_ITEM` carries, which is
+/// `BTRFS_FIRST_CHUNK_TREE_OBJECTID` and the `chunk_objectid` in a device
+/// extent and a block group.
+pub const CHUNK_OBJECTID: u64 = 256;
 /// A data extent's record in the extent tree.
 pub const KEY_EXTENT_ITEM: u8 = 168;
 /// A tree block's record in the extent tree.  Its key's `offset` is the

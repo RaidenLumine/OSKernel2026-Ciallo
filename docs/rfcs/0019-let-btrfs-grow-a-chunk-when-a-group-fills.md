@@ -107,6 +107,14 @@ only in `format.rs`, where the formatter writes it.  A chunk allocation is the
 first code that would have to **read** a device tree leaf and rewrite it, so
 it is also the first that would meet a `root_level` other than zero there.
 
+**The chunk tree has no `ROOT_ITEM`.**  Every other tree's root is found
+through the root tree, but the chunk tree's is the superblock's own
+`chunk_tree_root` field: measured, a volume's root tree holds `ROOT_ITEM`s for
+trees 2, 4, 5, 7, 9, 10 and the data reloc tree, and **none for 3**.  The
+implementation found this by asking `root_item(CHUNK_TREE_OBJECTID)` and
+getting nothing, which is the kind of assumption a document is worth
+correcting in rather than leaving for the next reader to trip on.
+
 ## Design
 
 ### The decision
@@ -299,10 +307,34 @@ yet.**  The steps below are in the tree; the transaction is not.
   starts at **105906176**, which is not past the last extent.  That second
   number is the one the design's refusal of "append past the highest extent"
   rests on.
-- **What is not done.**  No `CHUNK_ITEM`, `DEV_EXTENT`, `BLOCK_GROUP_ITEM` or
-  `FREE_SPACE_INFO` is written by an allocation, no transaction moves six
-  leaves, and `choose_metadata_block` still answers `NoSpace`.  The next step
-  is the transaction this document's Design section states.
+- **Planning a chunk allocation.**  `plan_chunk_allocation` computes the four
+  items a grown chunk records -- a `CHUNK_ITEM`, a `DEV_EXTENT`, a
+  `BLOCK_GROUP_ITEM` and a `FREE_SPACE_INFO` with its range -- from the
+  device's free span, without touching a device.  It is the same split this
+  path's neighbours use: `plan_claim` decides and `commit_claim` writes, so the
+  arithmetic is provable on a host.  Five tests state it: the four items'
+  keys and payloads, the group arithmetic `length - sum(free lengths) == used`
+  with `used` zero, a chunk that does not fit the device answering `NoSpace`,
+  a chunk whose logical span overlaps one already there being refused, and a
+  chunk smaller than a node being refused.
+- **The chunk item builder is shared.**  `chunk_item_data` moved out of
+  `format.rs` and into the fs layer, so a runtime allocation and the
+  formatter's own chunk cannot drift apart; `CHUNK_OBJECTID` moved to `types`
+  for the same reason.
+- **The volume-level entry point exists.**  `BtrfsVolume::plan_chunk` reads the
+  four leaves a chunk would edit -- the chunk tree through the superblock's
+  `chunk_tree_root`, and the device, extent and free space trees through their
+  `ROOT_ITEM`s -- plus the device tree's extents, and answers the plan.  A real
+  volume's test asserts the chunk item and the device extent it answers, and
+  that the planned device span overlaps no chunk the volume already has.
+- **What is not done, and what that costs.**  **Nothing writes these items
+  yet.**  No leaf is moved, the superblock's `chunk_root` is not advanced, and
+  `btrfs check` has never seen a volume this driver grew.  The planning half
+  being proven means the items are right by the format's own arithmetic as
+  this tree reads it, and **not** that a volume carrying them is valid: the
+  distinction is the one `check-btrfs-image.sh` exists for, and it applies here
+  until the writing half hands it a grown volume.  `choose_metadata_block`
+  still answers `NoSpace`.
 
 The five host tests state the gap arithmetic a real volume cannot show: a hole
 between two chunks, the tail past the last, the largest winning over the
