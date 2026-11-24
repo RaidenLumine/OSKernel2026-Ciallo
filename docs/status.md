@@ -4103,6 +4103,17 @@ leaves a chunk transaction moves -- `ref mismatch`, `has no backref item in
 extent tree`, `owning root ... has no tree block found` -- so what remains is
 the extent tree's bookkeeping for moved leaves, not the chunk's own items.
 
+That bookkeeping had a cause, and it is fixed: `plan_claim` took one
+`group_start` for the whole transaction, so every block it chose was counted
+in that group and every block it released was returned to it.  A claim or a
+write moves leaves inside one group and is unaffected; a chunk transaction
+moves six across two, the chunk tree's in the system group and the rest in the
+metadata group, and both the claim and the release landed in the wrong place.
+Each block's group is found from its own address now, and `choose_block` takes
+the group type as an argument so the chunk tree's leaf can ask for a system
+group.  `a_claim_over_two_groups_puts_each_block_in_its_own` states it, and
+putting every block back in the caller's group fails that test.
+
 What the planning half proves is the items are right by the format's arithmetic
 as this driver reads it.  It does **not** prove a volume carrying them is
 valid:

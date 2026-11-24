@@ -842,17 +842,39 @@ pub fn choose_metadata_block(
     node_size: u32,
     len: u64,
 ) -> Result<u64, Error> {
+    // A tree block goes in a metadata group.  A system group also holds tree
+    // blocks, but the measured volume keeps those where `mkfs.btrfs` put them
+    // and allocates new metadata in the metadata group, so this asks for the
+    // narrower type and says so.  The chunk tree is the exception and says so
+    // itself: see [`choose_block`].
+    choose_block(groups, free, node_size, len, BLOCK_GROUP_METADATA)
+}
+
+/// A block from a group whose flags include `want`.
+///
+/// The group type is the caller's because one tree's leaf has to be readable
+/// before any tree is: a reader bootstraps from `sys_chunk_array`, which names
+/// only the **system** chunk, and then follows `chunk_root`, so the chunk
+/// tree's leaf has to come from a system group.  Every other tree's leaf lives
+/// in a metadata group, which is what [`choose_metadata_block`] asks for.
+///
+/// The rules below are the metadata half's and hold for both: first fit, the
+/// start rounded up to `nodesize`, and a range too short after rounding
+/// skipped rather than served short.
+pub fn choose_block(
+    groups: &[BlockGroup],
+    free: &[FreeSpace],
+    node_size: u32,
+    len: u64,
+    want: u64,
+) -> Result<u64, Error> {
     if node_size == 0 || len == 0 {
         return Err(Error::InvalidArgument);
     }
     let align = node_size as u64;
 
     for group in groups {
-        // A tree block goes in a metadata group.  A system group also holds
-        // tree blocks, but the measured volume keeps those where `mkfs.btrfs`
-        // put them and allocates new metadata in the metadata group, so this
-        // asks for the narrower type and says so.
-        if group.flags & BLOCK_GROUP_METADATA == 0 {
+        if group.flags & want == 0 {
             continue;
         }
         let Some(entry) = free.iter().find(|f| f.info.group == group.start) else {
@@ -2057,12 +2079,40 @@ impl ClaimCommit {
 pub struct MovingLeaf {
     pub tree: u64,
     pub at: u64,
+    /// The group type this leaf's new block must come from, or `None` for a
+    /// metadata group.
+    ///
+    /// `None` is every tree but one.  The exception is the chunk tree: a
+    /// reader bootstraps from the superblock's `sys_chunk_array`, which names
+    /// only the **system** chunk, and then follows `chunk_root`, so its leaf
+    /// has to be inside that chunk or the volume cannot be opened at all.
+    /// Nothing claims for it yet; the field and [`Self::from_group`] exist
+    /// because the per-group accounting below is what a chunk transaction
+    /// needs, and `a_claim_over_two_groups_puts_each_block_in_its_own` is the
+    /// test that states it.
+    pub from: Option<u64>,
 }
 
 impl MovingLeaf {
     /// A leaf that moves to a block from the metadata group.
     pub fn anywhere(tree: u64, at: u64) -> Self {
-        Self { tree, at }
+        Self {
+            tree,
+            at,
+            from: None,
+        }
+    }
+
+    /// A leaf whose new block must come from a group of `flags`' type.
+    ///
+    /// The chunk tree is the only caller, and its flag is `BLOCK_GROUP_SYSTEM`.
+    #[cfg(test)]
+    pub fn from_group(tree: u64, at: u64, flags: u64) -> Self {
+        Self {
+            tree,
+            at,
+            from: Some(flags),
+        }
     }
 }
 
@@ -2260,26 +2310,44 @@ pub fn plan_claim(
     let mut free_now = free.to_vec();
     let mut groups_now = groups.to_vec();
     let mut taken: Vec<(u64, u64)> = Vec::with_capacity(moving.len());
+    // Which group each block came from, kept beside it: a transaction whose
+    // leaves span two groups has to put each block's accounting in its own.
+    let mut from_group: Vec<(u64, u64)> = Vec::with_capacity(moving.len());
     for leaf in moving {
-        // A leaf that has to be readable before any tree is -- the chunk
-        // tree -- comes from a system group; every other one comes from a
-        // metadata group.  Which group a block came from is the claim's
-        // business from here on, so it travels with the block.
-        let at = choose_metadata_block(&groups_now, &free_now, node_size, len)?;
+        // The group type is the leaf's.  Every tree this driver claims for
+        // today is in a metadata group; the chunk tree's leaf is the
+        // exception, and `choose_block` takes the type so it can ask.
+        let at = choose_block(
+            &groups_now,
+            &free_now,
+            node_size,
+            len,
+            leaf.from.unwrap_or(BLOCK_GROUP_METADATA),
+        )?;
+        // The span of the group the chosen block is in, which is what the
+        // free space edits and the `used` bump have to name.
+        let span = groups_now
+            .iter()
+            .find(|g| at >= g.start && at < g.start + g.length)
+            .map(|g| (g.start, g.length))
+            // A block no group covers cannot be written into any group's free
+            // space tree, so it is refused rather than guessed at.
+            .ok_or(Error::InvalidArgument)?;
         let claim = Claim {
             block: at,
             len,
             generation,
             owner_root: leaf.tree,
         };
-        fst = apply_claim_to_free_space(&fst, group_start, &claim)?;
-        shrink_free_space(&mut free_now, group_start, &claim)?;
+        fst = apply_claim_to_free_space(&fst, span.0, &claim)?;
+        shrink_free_space(&mut free_now, span.0, &claim)?;
         for g in &mut groups_now {
-            if g.start == group_start {
+            if g.start == span.0 {
                 g.used = g.used.saturating_add(len);
             }
         }
         taken.push((at, leaf.tree));
+        from_group.push(span);
     }
 
     // The extent tree gains one item per block, each naming its own tree.
@@ -2295,17 +2363,23 @@ pub fn plan_claim(
             },
         )?;
     }
-    let claimed = len * taken.len() as u64;
-    extent = apply_claim_to_block_group(
-        &extent,
-        group_start,
-        &Claim {
-            block: taken[0].0,
-            len: claimed,
-            generation,
-            owner_root,
-        },
-    )?;
+    // The block group items' `used` grows by what was taken **in each group**,
+    // not by the total in one: a transaction whose leaves span two groups
+    // would otherwise report every block as belonging to the caller's group,
+    // which is the arithmetic `btrfs check` compares against the free space
+    // tree.  `from_group` is what the choosing loop recorded.
+    for (index, (start, _)) in from_group.iter().enumerate() {
+        extent = apply_claim_to_block_group(
+            &extent,
+            *start,
+            &Claim {
+                block: taken[index].0,
+                len,
+                generation,
+                owner_root,
+            },
+        )?;
+    }
 
     // Every replaced block goes back: its extent item out, its range in.
     //
@@ -2327,9 +2401,11 @@ pub fn plan_claim(
             .unwrap_or((group_start, group_len));
         extent = apply_release_to_extent_tree(&extent, leaf.at)?;
         fst = apply_release_to_free_space(&fst, owner_start, owner_len, leaf.at, len)?;
+        // The `used` bump above and this are the same block, so the release
+        // names the same group.
+        extent = release_from_block_group(&extent, owner_start, len)?;
         released.push(leaf.at);
     }
-    extent = release_from_block_group(&extent, group_start, claimed)?;
 
     // The root tree: every tree but the root tree has its `ROOT_ITEM` moved
     // here; the root tree's own is the superblock's.

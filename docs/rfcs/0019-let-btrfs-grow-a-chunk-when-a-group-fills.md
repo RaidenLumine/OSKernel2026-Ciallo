@@ -377,6 +377,16 @@ yet.**  The steps below are in the tree; the transaction is not.
   should start from that state rather than from the beginning.  The code was
   removed rather than left in the tree: a function no caller exercises is a
   claim nothing checks.
+- **A claim keeps its per-group accounting straight.**  `plan_claim` used to
+  take one `group_start` for the whole transaction: every block it chose was
+  counted in that group, and every block it released was returned to it.  That
+  is right for a claim or a write, which move leaves inside one group, and
+  wrong for a transaction whose leaves span two -- the chunk tree's in the
+  system group and the rest in the metadata group.  Each block's group is
+  found from its own address now, for the claim, the release and the `used`
+  count alike, and `a_claim_over_two_groups_puts_each_block_in_its_own` states
+  it.  `choose_block` takes the group type as an argument for the same reason,
+  because the chunk tree's new leaf has to come from a system group.
 - **What is not done, and what that costs.**  **Nothing writes these items
   yet.**  No leaf is moved, the superblock's `chunk_root` is not advanced, and
   `btrfs check` has never seen a volume this driver grew.  The planning half

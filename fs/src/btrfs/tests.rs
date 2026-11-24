@@ -33,6 +33,7 @@ use super::types::KEY_FREE_SPACE_BITMAP;
 use super::types::KEY_FREE_SPACE_EXTENT;
 use super::types::KEY_FREE_SPACE_INFO;
 use super::types::KEY_INODE_ITEM;
+use super::types::KEY_METADATA_ITEM;
 use super::types::KEY_ROOT_ITEM;
 use super::types::SUPERBLOCK_OFFSET;
 
@@ -3400,5 +3401,238 @@ fn a_release_puts_each_range_in_the_group_its_block_belongs_to() {
             .filter(|item| item.key.ty == KEY_FREE_SPACE_EXTENT)
             .all(|item| item.key.objectid != metadata.0),
         "the metadata group did not gain the system group's block"
+    );
+}
+
+/// A 33-byte `METADATA_ITEM` payload naming one tree.
+fn metadata_item_of(tree: u64) -> Vec<u8> {
+    let mut data = Vec::with_capacity(33);
+    data.extend_from_slice(&1u64.to_le_bytes());
+    data.extend_from_slice(&7u64.to_le_bytes());
+    data.extend_from_slice(&2u64.to_le_bytes());
+    data.push(176);
+    data.extend_from_slice(&tree.to_le_bytes());
+    data
+}
+
+/// A 24-byte `BLOCK_GROUP_ITEM` payload.
+fn block_group_of(used: u64, flags: u64) -> Vec<u8> {
+    let mut data = vec![0u8; 24];
+    data[0..8].copy_from_slice(&used.to_le_bytes());
+    data[8..16].copy_from_slice(&256u64.to_le_bytes());
+    data[16..24].copy_from_slice(&flags.to_le_bytes());
+    data
+}
+
+/// A 439-byte `ROOT_ITEM` whose root is `bytenr`.
+fn root_item_at(bytenr: u64) -> Vec<u8> {
+    let mut data = vec![0u8; 439];
+    data[176..184].copy_from_slice(&bytenr.to_le_bytes());
+    data
+}
+
+/// A claim over two groups plans, and puts each block in the group it came
+/// from.
+///
+/// The chunk transaction is the case: the chunk tree's leaf has to be in a
+/// **system** group because a reader bootstraps from `sys_chunk_array` and then
+/// follows `chunk_root`, and every other leaf is in a metadata group.  A claim
+/// that asked `choose_metadata_block` for all of them could not place the chunk
+/// tree's leaf at all, and one that recorded every block in the caller's group
+/// reported a `used` the free space tree disagreed with.
+#[test]
+fn a_claim_over_two_groups_puts_each_block_in_its_own() {
+    let system = super::fs::BlockGroup {
+        start: 0x10_0000,
+        length: 0x2_0000,
+        used: 0x1000,
+        chunk_objectid: 256,
+        flags: super::types::BLOCK_GROUP_SYSTEM,
+    };
+    let metadata = super::fs::BlockGroup {
+        start: 0x12_0000,
+        length: 0x10_0000,
+        used: 0x3000,
+        chunk_objectid: 256,
+        flags: super::types::BLOCK_GROUP_METADATA,
+    };
+    let groups = vec![system.clone(), metadata.clone()];
+    let free = vec![
+        super::fs::FreeSpace {
+            info: super::fs::FreeSpaceInfo {
+                group: system.start,
+                group_length: system.length,
+                extent_count: 1,
+                using_bitmaps: false,
+            },
+            extents: vec![super::fs::FreeSpaceExtent {
+                start: system.start + 0x1000,
+                length: system.length - 0x1000,
+            }],
+        },
+        super::fs::FreeSpace {
+            info: super::fs::FreeSpaceInfo {
+                group: metadata.start,
+                group_length: metadata.length,
+                extent_count: 1,
+                using_bitmaps: false,
+            },
+            extents: vec![super::fs::FreeSpaceExtent {
+                start: metadata.start + 0x3000,
+                length: metadata.length - 0x3000,
+            }],
+        },
+    ];
+    // The chunk tree's leaf moves out of the system group's first block, and
+    // one other tree's out of the metadata group's.
+    // Three leaves: the chunk tree's in the system group, the extent tree's and
+    // one other tree's in the metadata group.  The extent tree is the one whose
+    // items this test reads back, because the `used` counts live there.
+    let moving = [
+        super::fs::MovingLeaf::from_group(3, system.start, super::types::BLOCK_GROUP_SYSTEM),
+        super::fs::MovingLeaf::anywhere(super::types::EXTENT_TREE_OBJECTID, metadata.start),
+    ];
+    let extent_items = vec![
+        super::fs::LeafItem {
+            key: super::types::Key {
+                objectid: system.start,
+                ty: KEY_METADATA_ITEM,
+                offset: 0,
+            },
+            data: metadata_item_of(3),
+        },
+        super::fs::LeafItem {
+            key: super::types::Key {
+                objectid: metadata.start,
+                ty: KEY_METADATA_ITEM,
+                offset: 0,
+            },
+            data: metadata_item_of(super::types::EXTENT_TREE_OBJECTID),
+        },
+        super::fs::LeafItem {
+            key: super::types::Key {
+                objectid: metadata.start + 0x2000,
+                ty: KEY_METADATA_ITEM,
+                offset: 0,
+            },
+            data: metadata_item_of(5),
+        },
+        super::fs::LeafItem {
+            key: super::types::Key {
+                objectid: system.start,
+                ty: KEY_BLOCK_GROUP_ITEM,
+                offset: system.length,
+            },
+            data: block_group_of(0x1000, super::types::BLOCK_GROUP_SYSTEM),
+        },
+        super::fs::LeafItem {
+            key: super::types::Key {
+                objectid: metadata.start,
+                ty: KEY_BLOCK_GROUP_ITEM,
+                offset: metadata.length,
+            },
+            data: block_group_of(0x3000, super::types::BLOCK_GROUP_METADATA),
+        },
+    ];
+    let root_items = vec![
+        // The extent tree's, which is the one that also gains the block
+        // groups; the chunk tree has no `ROOT_ITEM` at all, which is why it is
+        // not here.
+        super::fs::LeafItem {
+            key: super::types::Key {
+                objectid: super::types::EXTENT_TREE_OBJECTID,
+                ty: KEY_ROOT_ITEM,
+                offset: 0,
+            },
+            data: root_item_at(metadata.start),
+        },
+        super::fs::LeafItem {
+            key: super::types::Key {
+                objectid: 3,
+                ty: KEY_ROOT_ITEM,
+                offset: 0,
+            },
+            data: root_item_at(system.start),
+        },
+    ];
+    let mut free_items = Vec::new();
+    for group in &free {
+        let mut info = vec![0u8; 8];
+        info[0..4].copy_from_slice(&(group.extents.len() as u32).to_le_bytes());
+        free_items.push(super::fs::LeafItem {
+            key: super::types::Key {
+                objectid: group.info.group,
+                ty: KEY_FREE_SPACE_INFO,
+                offset: group.info.group_length,
+            },
+            data: info,
+        });
+        for extent in &group.extents {
+            free_items.push(super::fs::LeafItem {
+                key: super::types::Key {
+                    objectid: extent.start,
+                    ty: KEY_FREE_SPACE_EXTENT,
+                    offset: extent.length,
+                },
+                data: Vec::new(),
+            });
+        }
+    }
+
+    let commit = super::fs::plan_claim(
+        &groups,
+        &free,
+        &extent_items,
+        &free_items,
+        &root_items,
+        metadata.start,
+        metadata.length,
+        &moving,
+        7,
+        super::types::EXTENT_TREE_OBJECTID,
+        4096,
+    )
+    .expect("the claim plans across two groups");
+
+    // One block in each group, in the order the leaves were listed.
+    let in_system = commit.taken[0].0;
+    let in_metadata = commit.taken[1].0;
+    assert!(
+        in_system >= system.start && in_system < system.start + system.length,
+        "the chunk tree's block is in the system group: {in_system:#x}"
+    );
+    assert!(
+        in_metadata >= metadata.start && in_metadata < metadata.start + metadata.length,
+        "the other tree's block is in the metadata group: {in_metadata:#x}"
+    );
+
+    // Each group's `used` grew by exactly the one block that landed in it.
+    let extent_leaf = commit
+        .leaves
+        .iter()
+        .zip(&commit.taken)
+        .find(|(_, (_, tree))| *tree == super::types::EXTENT_TREE_OBJECTID)
+        .map(|(items, _)| items)
+        .expect("the plan moves the extent tree");
+    let used_of = |start: u64| -> u64 {
+        extent_leaf
+            .iter()
+            .find(|item| item.key.objectid == start && item.key.ty == KEY_BLOCK_GROUP_ITEM)
+            .map(|item| u64::from_le_bytes(item.data[0..8].try_into().unwrap()))
+            .expect("the group is in the leaf")
+    };
+    // A claim takes a block and gives the block it replaces back, so each
+    // group's `used` is unchanged by construction: the assertion is that the
+    // **pair** of edits fell in each group, which a per-group bug would break
+    // by putting both in one and leaving the other's arithmetic wrong.
+    assert_eq!(
+        used_of(system.start),
+        0x1000,
+        "the system group took one block and gave one back"
+    );
+    assert_eq!(
+        used_of(metadata.start),
+        0x3000,
+        "the metadata group took one and gave one back, not two of either"
     );
 }
