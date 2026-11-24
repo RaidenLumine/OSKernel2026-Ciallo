@@ -202,41 +202,68 @@ impl Scheduler {
     /// does not exist yet.
     ///
     /// Answers the space, the entry, and the stack pointer the program
-    /// starts at.  Every failure inside releases the space it built, so a
-    /// refused image costs the pool nothing, which is also why the parse
-    /// runs before `AddressSpace::new` allocates the root: a caller that
-    /// parsed afterwards and answered `None` on a malformed file left a
-    /// frame behind for every attempt, and any ring-3 program can attempt
-    /// it as often as it likes.
+    /// starts at, or **why** the file is not a program this kernel will run.
+    ///
+    /// The error is not `Option` and that is the whole point of its shape.  A
+    /// caller that answered `None` told a program "out of memory" for a file
+    /// that did not exist and for an image the loader refused by name, which
+    /// are three different facts a program acts on differently: a missing
+    /// program is the caller's path mistake, a malformed one is the file's
+    /// shape, and only the third is the pool.  Every failure below therefore
+    /// names itself, and the loader's own words reach the log rather than
+    /// being thrown away -- `LoadError::as_str` had no caller before this.
+    ///
+    /// Every failure inside releases the space it built, so a refused image
+    /// costs the pool nothing, which is also why the parse runs before
+    /// `AddressSpace::new` allocates the root: a caller that parsed afterwards
+    /// answered an error on a malformed file and left a frame behind for every
+    /// attempt, and any ring-3 program can attempt it as often as it likes.
     #[cfg(target_os = "none")]
     fn build_image_space(
         path: &str,
         arguments: &str,
-    ) -> Option<(crate::address_space::AddressSpace, usize, usize)> {
+    ) -> Result<(crate::address_space::AddressSpace, usize, usize), abi::Error> {
         // The file, whole, from the filesystem the registry serves.  The read
         // is bounded by the loader's own ceiling, a program bigger than this
-        // is one the caller refuses before it maps.
+        // is one the caller refuses before it maps.  Its error is the caller's:
+        // `NotFound` for a path nothing answers, `PermissionDenied` for an
+        // identity the policy refuses, `OutOfMemory` for a file past the bound.
         let bytes = crate::syscall::read_file(
             path,
             security::mac::MAC_TYPE_SYSTEM,
             crate::loader::MAX_IMAGE_BYTES,
-        )
-        .ok()?;
+        )?;
 
         // The image, parsed **before** any frame is taken.  The order is the
         // leak: `AddressSpace::new` allocates the root table, so a caller that
-        // parsed afterwards and answered `None` on a malformed file left a
+        // parsed afterwards and answered an error on a malformed file left a
         // frame behind for every attempt, and any ring-3 program can attempt
         // it as often as it likes, which makes a local mistake into a way to
         // exhaust the pool.  `load` takes nothing but the bytes, so it goes
         // first and a refused image costs nothing.
+        //
+        // A refusal is `InvalidArgument`, which is what the loaders's own
+        // vocabulary is: every `LoadError` says the file is not an image this
+        // kernel maps, and none of them says the pool is short.  The line
+        // quotes the loader's reason, because "the file is not an elf image"
+        // and "a segment the loader will not map" are one call apart and a
+        // program that has to guess which is a program debugging blind.
         let image = match crate::loader::load(&bytes, arch::ELF_MACHINE) {
             Ok(image) => image,
-            Err(_) => return None,
+            Err(error) => {
+                arch::serial::write_str("protofire: refused ");
+                arch::serial::write_str(path);
+                arch::serial::write_str(", ");
+                arch::serial::write_str(error.as_str());
+                arch::serial::write_str("\n");
+                return Err(abi::Error::InvalidArgument);
+            }
         };
         // SAFETY: a fresh root, owned by the space this builder is making and
         // by no other.
-        let mut space = unsafe { crate::address_space::AddressSpace::new() }?;
+        let Some(mut space) = (unsafe { crate::address_space::AddressSpace::new() }) else {
+            return Err(abi::Error::OutOfMemory);
+        };
         // The loader's own line: the file was read and parsed into segments,
         // which is the one fact the exec'd and opened lines cannot carry
         // they say a program ran, this one says the *loader* ran.
@@ -304,7 +331,10 @@ impl Scheduler {
                         // and no instruction since could have installed it,
                         // which is `release`'s contract.
                         unsafe { space.release() };
-                        return None;
+                        // The page two legal segments share would be writable
+                        // and executable, and that is the image's shape rather
+                        // than the pool's state, so it is refused as one.
+                        return Err(abi::Error::InvalidArgument);
                     }
                     if plan.copy_len > 0 {
                         // SAFETY: both ranges are in bounds, the loader
@@ -327,7 +357,7 @@ impl Scheduler {
                         // and no instruction since could have installed it,
                         // which is `release`'s contract.
                         unsafe { space.release() };
-                        return None;
+                        return Err(abi::Error::OutOfMemory);
                     }
                     continue;
                 }
@@ -336,14 +366,14 @@ impl Scheduler {
                     // SAFETY: this space was built by the call chain above and
                     // no instruction since could have installed it.
                     unsafe { space.release() };
-                    return None;
+                    return Err(abi::Error::OutOfMemory);
                 };
                 if !space.own(frame) {
                     // SAFETY: this space was built by the call chain above and
                     // no instruction since could have installed it, which is
                     // `release`'s contract.
                     unsafe { space.release() };
-                    return None;
+                    return Err(abi::Error::OutOfMemory);
                 }
                 if plan.copy_len > 0 {
                     // SAFETY: both ranges are in bounds, the loader checked
@@ -366,14 +396,14 @@ impl Scheduler {
                     // no instruction since could have installed it, which is
                     // `release`'s contract.
                     unsafe { space.release() };
-                    return None;
+                    return Err(abi::Error::OutOfMemory);
                 }
                 let Some(slot) = mapped.iter_mut().find(|slot| slot.is_none()) else {
                     // SAFETY: this space was built by the call chain above and
                     // no instruction since could have installed it, which is
                     // `release`'s contract.
                     unsafe { space.release() };
-                    return None;
+                    return Err(abi::Error::OutOfMemory);
                 };
                 *slot = Some((plan.virtual_address, frame, permissions));
             }
@@ -391,7 +421,7 @@ impl Scheduler {
             // instruction since could have installed it, which is
             // `release`'s contract.
             unsafe { space.release() };
-            return None;
+            return Err(abi::Error::OutOfMemory);
         };
         let stack_page = (image_top + paging::PAGE_SIZE) & !(paging::PAGE_SIZE - 1);
         // SAFETY: the frame comes from the pool.
@@ -399,14 +429,14 @@ impl Scheduler {
             // SAFETY: this space was built by the call chain above and no
             // instruction since could have installed it.
             unsafe { space.release() };
-            return None;
+            return Err(abi::Error::OutOfMemory);
         };
         if !space.own(stack_frame) {
             // SAFETY: this space was built by the call chain above and no
             // instruction since could have installed it, which is
             // `release`'s contract.
             unsafe { space.release() };
-            return None;
+            return Err(abi::Error::OutOfMemory);
         }
         // SAFETY: the address is one page past the loader's checked segments,
         // which puts it in the same window; the frame is this space's own.
@@ -427,7 +457,7 @@ impl Scheduler {
             // instruction since could have installed it, which is
             // `release`'s contract.
             unsafe { space.release() };
-            return None;
+            return Err(abi::Error::OutOfMemory);
         }
         // Where this program may grow: its window, and the break it grows
         // from.  Recorded here because this is the only place that knows both
@@ -503,7 +533,7 @@ impl Scheduler {
             block.add(3).write(environment_at as u64);
         }
 
-        Some((space, image.entry, block_top))
+        Ok((space, image.entry, block_top))
     }
 
     /// Start a new task running the program at `path`, and answer its pid.
@@ -522,8 +552,18 @@ impl Scheduler {
     /// The child is [`State::Runnable`] when this answers, so the next CPU
     /// that asks for work claims it; nothing here runs it directly, because
     /// the caller keeps the CPU it is on and the answer it is waiting for.
+    ///
+    /// The error is [`Self::build_image_space`]'s, unchanged: a path nothing
+    /// answers, a file the policy refuses, an image the loader will not map,
+    /// and a pool that cannot hold the space are four facts and the caller
+    /// gets the one that happened.
     #[cfg(target_os = "none")]
-    pub fn spawn_from_file(&mut self, path: &str, arguments: &str, parent_pid: u32) -> Option<u32> {
+    pub fn spawn_from_file(
+        &mut self,
+        path: &str,
+        arguments: &str,
+        parent_pid: u32,
+    ) -> Result<u32, abi::Error> {
         let (space, entry, block_top) = Self::build_image_space(path, arguments)?;
         let pid = self.next_pid;
         self.next_pid += 1;
@@ -533,7 +573,7 @@ impl Scheduler {
         child.set_image_path(path);
         child.set_arguments(arguments);
         self.admit_task(child);
-        Some(pid)
+        Ok(pid)
     }
 
     /// Start a second thread in the calling task's process.
@@ -617,8 +657,10 @@ impl Scheduler {
         frame: &mut Context,
         path: &str,
         arguments: &str,
-    ) -> Option<u32> {
-        let task_index = self.running.get(cpu).copied().flatten()?;
+    ) -> Result<u32, abi::Error> {
+        let Some(task_index) = self.running.get(cpu).copied().flatten() else {
+            return Err(abi::Error::InvalidArgument);
+        };
 
         // The image, built: read, parsed, mapped, stacked, and carrying the
         // exec block.  The construction is [`Self::build_image_space`]'s,
@@ -638,14 +680,14 @@ impl Scheduler {
             // instruction since could have installed it, which is
             // `release`'s contract.
             unsafe { space.release() };
-            return None;
+            return Err(abi::Error::InternalError);
         };
         let Some(task) = self.tasks.get_mut(task_index) else {
             // SAFETY: this space was built by the call chain above and no
             // instruction since could have installed it, which is
             // `release`'s contract.
             unsafe { space.release() };
-            return None;
+            return Err(abi::Error::InternalError);
         };
         // A spawned thread holds none of its process's space, and an `exec`
         // from one would make this task a **second** holder of that process's
@@ -657,12 +699,17 @@ impl Scheduler {
         // Measured to matter: without this, `task.space.replace` would leave
         // the sibling's pages owned by two tasks, and whichever exited first
         // would free what the other was still running.
+        //
+        // `InvalidArgument` and not `OutOfMemory`: nothing about the pool is
+        // wrong here, the caller is a thread and the call is one a thread may
+        // not make.  A program that retried on `OutOfMemory` would retry for
+        // ever.
         if task.space.is_none() {
             // SAFETY: this space was built by the call chain above and no
             // instruction since could have installed it, which is
             // `release`'s contract.
             unsafe { space.release() };
-            return None;
+            return Err(abi::Error::InvalidArgument);
         }
         // The space the task ran in before this call, if it had one of its own.
         // `None` means it ran on the kernel's table, which no ring-3 task does;
@@ -724,7 +771,7 @@ impl Scheduler {
             // root.  The switch above also flushed this CPU's old translations.
             unsafe { old_space.release() };
         }
-        Some(pid)
+        Ok(pid)
     }
 
     /// Sweep any finished task space the exit path could not release.

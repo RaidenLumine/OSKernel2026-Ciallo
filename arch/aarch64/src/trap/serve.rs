@@ -180,7 +180,15 @@ pub unsafe extern "C" fn aarch64_exception_dispatch(frame: *mut ExceptionFrame) 
         if crate::is_user_context(frame)
             && let Some(sink) = super::call::fault_sink()
         {
-            sink(frame, frame.vector as usize, frame.far as usize);
+            // The direction travels with the fault.  `WnR` is defined only on
+            // a data abort, so this asks the same question the shared frame
+            // above asked rather than masking the bit unconditionally.
+            sink(
+                frame,
+                frame.vector as usize,
+                frame.far as usize,
+                Some(frame.fault_was_write()),
+            );
             return;
         }
         // A supervisor call is the one exception that is not a fault: the

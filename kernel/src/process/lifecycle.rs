@@ -176,7 +176,7 @@ pub(crate) fn serve_lifecycle(
                 }
             };
         match crate::scheduler::spawn_process(path, arguments) {
-            Some(pid) => {
+            Ok(pid) => {
                 // The one line that says the machine grew: the caller, the
                 // file it named, and the pid the kernel answered, the
                 // number a later wait carries.
@@ -189,12 +189,12 @@ pub(crate) fn serve_lifecycle(
                 arch::serial::write_str("\n");
                 return Some(CallOutcome::Return(pid as usize));
             }
-            // The same answer exec gives for a machine that could not: no
-            // scheduler, no file, or a pool too empty to build the space.
-            None => {
-                return Some(CallOutcome::Return(abi::syscall::encode_error(
-                    abi::Error::OutOfMemory,
-                )));
+            // The error that happened, which the caller acts on differently:
+            // a missing program is its path, a malformed one is the file's
+            // shape, and only the third is the pool.  Answering one code for
+            // all three is what this used to do.
+            Err(error) => {
+                return Some(CallOutcome::Return(abi::syscall::encode_error(error)));
             }
         }
     }
@@ -226,7 +226,7 @@ pub(crate) fn serve_lifecycle(
             };
         return Some(
             match crate::scheduler::exec_current(frame, path, arguments) {
-                Some(pid) => {
+                Ok(pid) => {
                     // The one line that says the mechanism ran: the task that
                     // called is the task named, and the file is the one it
                     // asked to become.  A reader can pair this with the exit
@@ -240,7 +240,13 @@ pub(crate) fn serve_lifecycle(
                     arch::serial::write_str("\n");
                     CallOutcome::Return(0)
                 }
-                None => CallOutcome::Return(abi::syscall::encode_error(abi::Error::OutOfMemory)),
+                // The error that happened, and it is the scheduler's rather
+                // than this branch's to choose: the loader names an image it
+                // will not map, the filesystem names a path it cannot read,
+                // and the pool names itself.  Collapsing them into one code
+                // told a program its memory was full when its file was not a
+                // program.
+                Err(error) => CallOutcome::Return(abi::syscall::encode_error(error)),
             },
         );
     }

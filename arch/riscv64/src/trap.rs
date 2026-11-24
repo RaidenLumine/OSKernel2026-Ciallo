@@ -252,7 +252,7 @@ static PREEMPT_SINK: cell::SyncUnsafeCell<Option<PreemptSink>> = cell::SyncUnsaf
 /// preempt sinks, the machine knows where a fault happened, and only the
 /// kernel knows what a process is.
 #[cfg(target_os = "none")]
-pub type FaultSink = fn(&mut ExceptionFrame, usize, usize);
+pub type FaultSink = fn(&mut ExceptionFrame, usize, usize, Option<bool>);
 
 #[cfg(target_os = "none")]
 static FAULT_SINK: cell::SyncUnsafeCell<Option<FaultSink>> = cell::SyncUnsafeCell::new(None);
@@ -718,7 +718,12 @@ pub unsafe extern "C" fn riscv64_trap_dispatch(frame: *mut ExceptionFrame) {
         if crate::is_user_context(frame)
             && let Some(sink) = fault_sink()
         {
-            sink(frame, cause.code, frame.stval as usize);
+            sink(
+                frame,
+                cause.code,
+                frame.stval as usize,
+                Some(cause.code == STORE_PAGE_FAULT),
+            );
             return;
         }
         crate::serial::write_str("protofire: unhandled exception ");

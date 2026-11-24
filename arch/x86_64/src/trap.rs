@@ -96,7 +96,7 @@ static PREEMPT_SINK: cell::SyncUnsafeCell<Option<PreemptSink>> = cell::SyncUnsaf
 /// the same reason, the machine knows where a fault happened, and only the
 /// kernel knows what a process is.
 #[cfg(target_os = "none")]
-pub type FaultSink = fn(&mut Context, usize, usize);
+pub type FaultSink = fn(&mut Context, usize, usize, Option<bool>);
 #[cfg(target_os = "none")]
 static FAULT_SINK: cell::SyncUnsafeCell<Option<FaultSink>> = cell::SyncUnsafeCell::new(None);
 
@@ -372,7 +372,11 @@ fn finish_interrupt(frame: &mut Context) {
             // SAFETY: as above, and this is the same fault the frame above
             // already asked about, so the register is the one it wrote.
             let address = unsafe { fault_address() };
-            sink(frame, frame.vector as usize, address);
+            // The direction is the one `shared` was built with a few lines up,
+            // and it is passed rather than recomputed: the error code's `W/R`
+            // bit is read once, at the boundary where the frame stops being the
+            // machine's, which is the reason that boundary exists.
+            sink(frame, frame.vector as usize, address, shared.write);
             return;
         }
         // Not fatal: a device with no driver raises its line whether or not

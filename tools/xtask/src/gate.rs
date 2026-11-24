@@ -77,6 +77,13 @@ impl Machine {
                     "20 -> 0,",
                     "21 -> 96",
                 ],
+                // The fault handler was told the **direction** of the fault it
+                // answered.  The pair is one line: the handler's own report
+                // plus the direction the machine computed, which the kernel
+                // used to replace with a constant zero.  A read would print
+                // `, a read` on the same line, so this is the one assertion
+                // that can tell the two apart.
+                &[" handled its own fault at ", ", a write"],
                 // A task was placed on a CPU other than the one it last ran
                 // on.  The line names the move when there was one, and **there
                 // is not always one**: placement depends on which CPU reaches
@@ -116,6 +123,13 @@ impl Machine {
                     "20 -> 0,",
                     "21 -> 96",
                 ],
+                // The fault handler was told the **direction** of the fault it
+                // answered.  The pair is one line: the handler's own report
+                // plus the direction the machine computed, which the kernel
+                // used to replace with a constant zero.  A read would print
+                // `, a read` on the same line, so this is the one assertion
+                // that can tell the two apart.
+                &[" handled its own fault at ", ", a write"],
                 // The second CPU, on one line: the slot the kernel numbered it
                 // with, the hart the machine named, that it takes its own
                 // interrupts, and the interrupt this boot aimed at it.
@@ -167,6 +181,13 @@ impl Machine {
                     "20 -> 0,",
                     "21 -> 96",
                 ],
+                // The fault handler was told the **direction** of the fault it
+                // answered.  The pair is one line: the handler's own report
+                // plus the direction the machine computed, which the kernel
+                // used to replace with a constant zero.  A read would print
+                // `, a read` on the same line, so this is the one assertion
+                // that can tell the two apart.
+                &[" handled its own fault at ", ", a write"],
                 &["cpu 1 id ", ", ticking, "],
                 &["hart ", " online"],
                 // The controller is the **IMSIC**, because that is what claims

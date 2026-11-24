@@ -125,19 +125,29 @@ pub const FAULT_STATUS: usize = 139;
 /// Kill the running process: its task becomes `Finished` with
 /// [`FAULT_STATUS`], and whatever runs next is installed into the frame.
 ///
-/// Called from the machines' fault tails, with the fault's vector and the
-/// address it named, after the diagnostic has printed, the line above the
-/// death says what the access was; this line says who paid for it.  A fault
-/// in **kernel** code never reaches here: the machines' tails ask
-/// `is_user_context` first, and a fault the kernel takes is still the machine
-/// stopping, because a kernel that cannot trust its own translations has
-/// nothing left to schedule for.
+/// Called from the machines' fault tails, with the fault's vector, the
+/// address it named and whether the access was a write, after the diagnostic
+/// has printed; the line above the death says what the access was, this line
+/// says who paid for it.  A fault in **kernel** code never reaches here: the
+/// machines' tails ask `is_user_context` first, and a fault the kernel takes
+/// is still the machine stopping, because a kernel that cannot trust its own
+/// translations has nothing left to schedule for.
+///
+/// The direction is `Option` and it is the machine's answer, not this
+/// function's: a device's line has none, a page fault has one, and a handler
+/// that was told "read" for a write is a handler a copy-on-write cannot be
+/// built on.
 ///
 /// The task's space is **not** released here.  The CPU taking the fault has
 /// the task's root installed, and the exclusion the exits rely on, every
 /// task finished, every other CPU told, does not hold; the space goes back
 /// with the rest at the machine's end, the same deferral an exit takes.
-pub fn die_from_fault(frame: &mut arch::Context, vector: usize, address: usize) {
+pub fn die_from_fault(
+    frame: &mut arch::Context,
+    vector: usize,
+    address: usize,
+    write: Option<bool>,
+) {
     // The fact is recorded before either path takes it, because both are
     // faults: one a program's handler answered and one that killed it.  The
     // listing reports both and says which, which is the difference between a
@@ -156,7 +166,7 @@ pub fn die_from_fault(frame: &mut arch::Context, vector: usize, address: usize) 
     // frame is replaced with one that resumes at the handler, so the trap
     // path's own restore returns **into the program's handler** rather than
     // into the instruction that faulted.
-    if hand_the_fault_to_the_program(frame, vector, address) {
+    if hand_the_fault_to_the_program(frame, vector, address, write) {
         // The handler took it, and the record says so: the fault is not the
         // program's death, and a listing that could not tell the two apart
         // would report every handled fault as a death.
@@ -424,7 +434,12 @@ pub fn return_from_exception(resume: usize, answer: usize, frame: &mut arch::Con
 /// and a handler that recurses into its own fault runs out of stack the way
 /// any runaway does.
 #[cfg(target_os = "none")]
-fn hand_the_fault_to_the_program(frame: &mut arch::Context, vector: usize, address: usize) -> bool {
+fn hand_the_fault_to_the_program(
+    frame: &mut arch::Context,
+    vector: usize,
+    address: usize,
+    write: Option<bool>,
+) -> bool {
     // The handler is **taken**, not read: one lock acquisition answers "was one
     // installed" and clears it, because the two facts are one decision.  The
     // doc comment on `install_exception_handler` states the contract this
@@ -452,15 +467,21 @@ fn hand_the_fault_to_the_program(frame: &mut arch::Context, vector: usize, addre
     arch::serial::write_hex(address as u64);
     arch::serial::write_str(" (vector ");
     arch::serial::write_u32(vector as u32);
-    arch::serial::write_str(")\n");
 
     // The handler is entered as a function call with four arguments in the
     // ABI's argument registers:
     //
     // 0. the exception vector,
     // 1. the faulting address,
-    // 2. the direction (`1` for a write),
+    // 2. the direction (`1` for a write, `0` for a read),
     // 3. the address of the instruction that faulted.
+    //
+    // The second is the machine's answer and it used to be a constant zero,
+    // which is the defect this line fixes: a handler was told every fault was
+    // a read, so a copy-on-write handler could not tell the event it exists
+    // for from a program reaching an address it was never given.  All three
+    // machines compute the direction already; it was dropped at the sink
+    // boundary and nothing downstream could recover it.
     //
     // The fourth is why the kernel does not compute a resume itself.
     //
@@ -478,9 +499,22 @@ fn hand_the_fault_to_the_program(frame: &mut arch::Context, vector: usize, addre
     let faulting_instruction = arch::resume_address(frame);
     arch::set_return_value(frame, vector);
     arch::set_argument(frame, 1, address);
-    arch::set_argument(frame, 2, 0);
+    arch::set_argument(frame, 2, write.unwrap_or(false) as usize);
     arch::set_argument(frame, 4, faulting_instruction);
     arch::set_resume_address(frame, handler);
+    // The direction, read **back out of the frame** rather than from the
+    // variable the line above wrote from.  It is the difference between a log
+    // line that reports what this function meant to do and one that reports
+    // what the handler will actually find: writing `0` into argument 2 while
+    // logging `write` would pass a check on the variable and fail the program
+    // it was meant to inform.  Measured: with the argument set to a constant
+    // and this line reading the variable, the line still said `, a write`
+    // while the handler was told every fault was a read.
+    arch::serial::write_str(if arch::argument(frame, 2) != 0 {
+        "), a write\n"
+    } else {
+        "), a read\n"
+    });
     true
 }
 
@@ -490,6 +524,7 @@ fn hand_the_fault_to_the_program(
     _frame: &mut arch::Context,
     _vector: usize,
     _address: usize,
+    _write: Option<bool>,
 ) -> bool {
     false
 }
@@ -1534,24 +1569,37 @@ pub fn fork_current(_frame: &arch::Context) -> Option<u32> {
 /// Replace the running process's image with the file at `path`, and answer
 /// its pid.
 ///
-/// `None` when the machine cannot serve it: no scheduler, no task running,
-/// the file missing or malformed, or a pool too empty to build the new space.
-/// The caller answers an error rather than inventing a pid, and the process
-/// keeps running the program it was running.
+/// The error is the one that happened, not a single answer for all of them:
+/// `NotFound` for a path nothing answers, `PermissionDenied` for an identity
+/// the policy refuses, `InvalidArgument` for an image the loader will not map
+/// or a call a spawned thread may not make, and `OutOfMemory` when the pool
+/// cannot hold the new space.  The caller answers it rather than inventing a
+/// pid, and the process keeps running the program it was running.  A single
+/// answer for every failure is what this used to do, and it told a program
+/// with a path typo that its memory was full.
 #[cfg(target_os = "none")]
-pub fn exec_current(frame: &mut arch::Context, path: &str, arguments: &str) -> Option<u32> {
+pub fn exec_current(
+    frame: &mut arch::Context,
+    path: &str,
+    arguments: &str,
+) -> Result<u32, abi::Error> {
     let cpu = this_cpu();
     with_scheduler(|scheduler| {
-        scheduler
-            .as_mut()?
-            .exec_current(cpu, frame, path, arguments)
+        let Some(scheduler) = scheduler.as_mut() else {
+            return Err(abi::Error::NotImplemented);
+        };
+        scheduler.exec_current(cpu, frame, path, arguments)
     })
 }
 
 /// A host has no file to become and no window to become it in.
 #[cfg(not(target_os = "none"))]
-pub fn exec_current(_frame: &mut arch::Context, _path: &str, _arguments: &str) -> Option<u32> {
-    None
+pub fn exec_current(
+    _frame: &mut arch::Context,
+    _path: &str,
+    _arguments: &str,
+) -> Result<u32, abi::Error> {
+    Err(abi::Error::NotImplemented)
 }
 
 /// Start a new process running the program at `path`, and answer its pid.
@@ -1559,17 +1607,27 @@ pub fn exec_current(_frame: &mut arch::Context, _path: &str, _arguments: &str) -
 /// The caller is the parent, which is what makes the child a process the
 /// caller can wait for: [`WaitProcessOf`] names a pid, and a supervisor that
 /// started the child is the caller that knows which pid to name.
+///
+/// The error travels unchanged from [`Scheduler::spawn_from_file`], for the
+/// reason `exec_current`'s doc states.
 #[cfg(target_os = "none")]
-pub fn spawn_process(path: &str, arguments: &str) -> Option<u32> {
-    let caller = current_pid()?;
-    with_scheduler(|scheduler| scheduler.as_mut()?.spawn_from_file(path, arguments, caller))
+pub fn spawn_process(path: &str, arguments: &str) -> Result<u32, abi::Error> {
+    let Some(caller) = current_pid() else {
+        return Err(abi::Error::NotImplemented);
+    };
+    with_scheduler(|scheduler| {
+        let Some(scheduler) = scheduler.as_mut() else {
+            return Err(abi::Error::NotImplemented);
+        };
+        scheduler.spawn_from_file(path, arguments, caller)
+    })
 }
 
 /// A host has no scheduler to grow and no filesystem to read the program
 /// from.
 #[cfg(not(target_os = "none"))]
-pub fn spawn_process(_path: &str, _arguments: &str) -> Option<u32> {
-    None
+pub fn spawn_process(_path: &str, _arguments: &str) -> Result<u32, abi::Error> {
+    Err(abi::Error::NotImplemented)
 }
 
 /// Queue a signal for `pid`, from the running process, and wake what waits.

@@ -70,7 +70,7 @@ static PREEMPT_SINK: cell::SyncUnsafeCell<Option<PreemptSink>> = cell::SyncUnsaf
 /// preempt sinks, the machine knows where a fault happened, and only the
 /// kernel knows what a process is.
 #[cfg(target_os = "none")]
-pub type FaultSink = fn(&mut ExceptionFrame, usize, usize);
+pub type FaultSink = fn(&mut ExceptionFrame, usize, usize, Option<bool>);
 
 #[cfg(target_os = "none")]
 static FAULT_SINK: cell::SyncUnsafeCell<Option<FaultSink>> = cell::SyncUnsafeCell::new(None);
