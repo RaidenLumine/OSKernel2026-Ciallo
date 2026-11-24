@@ -2741,7 +2741,7 @@ fn build_bitmap_volume() -> Vec<u8> {
         write_node_header(leaf, BITMAP_FREE_SPACE_ADDR, 1, 2, FREE_SPACE_TREE_OBJECTID);
 
         let mut info = vec![0u8; 8];
-        put_u32(&mut info, 0, 1); // one bitmap item
+        put_u32(&mut info, 0, 2); // two bitmap items, as a 16 MiB group has
         put_u32(&mut info, 4, 1); // BTRFS_FREE_SPACE_USING_BITMAPS
         write_deep_item(
             leaf,
@@ -2753,26 +2753,43 @@ fn build_bitmap_volume() -> Vec<u8> {
             &info,
         );
 
-        // 32 sectors, 4 bytes, set means free and the low bit is sector 0.
-        // Sectors 0..3 and 16..19 are used, so the free space is **two** runs:
-        // 4..15 and 20..31.  Two runs is what a fragmented group looks like and
-        // what one extent cannot express, which is the case this fixture is
-        // here for.  Eight used sectors is the group's `used`, so its
-        // arithmetic closes.
-        let mut bits = vec![0u8; 4];
-        bits[0] = 0b1111_0000; // sectors 0..3 used, 4..7 free
-        bits[1] = 0xff; // sectors 8..15 free
-        bits[2] = 0b0000_1111; // sectors 16..19 used, 20..23 free
-        bits[3] = 0xff; // sectors 24..31 free
+        // The group is 32 sectors and its free space is **two** bitmap items
+        // of 16 sectors each, which is the shape a real group larger than one
+        // bitmap carries: an item covers a span, its key objectid is the
+        // group's start plus the byte offset it covers, and its key offset is
+        // that span's length.  A decoder that looked for the single item whose
+        // objectid equalled the group's start found the first half and lost
+        // the second, which is the defect this fixture now pins.
+        //
+        // Set means free and the low bit is a sector.  The first half has
+        // sectors 0..3 used, the second has 0..3 of its own used, so the free
+        // space is two runs on either side of the second item's start.  Eight
+        // used sectors is the group's `used`, so the arithmetic closes.
+        let mut first = vec![0u8; 2];
+        first[0] = 0b1111_0000; // sectors 0..3 used, 4..7 free
+        first[1] = 0xff; // sectors 8..15 free
         write_deep_item(
             leaf,
             1,
             &mut cursor,
             BITMAP_GROUP_START,
             KEY_FREE_SPACE_BITMAP,
-            BITMAP_GROUP_LENGTH,
-            &bits,
+            16 * 4096,
+            &first,
         );
+        let mut second = vec![0u8; 2];
+        second[0] = 0b1111_0000; // sectors 16..19 used, 20..23 free
+        second[1] = 0xff; // sectors 24..31 free
+        write_deep_item(
+            leaf,
+            2,
+            &mut cursor,
+            BITMAP_GROUP_START + 16 * 4096,
+            KEY_FREE_SPACE_BITMAP,
+            16 * 4096,
+            &second,
+        );
+        put_u32(leaf, 96, 3); // three items now: info and two bitmaps
     }
 
     for addr in [

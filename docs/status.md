@@ -4004,9 +4004,19 @@ writer agreed with each other and with no real volume.
 
 Measured on a 64 MiB volume fragmented by creating 120 files and deleting
 every other one: four groups, one of them 16 MiB with two bitmap items, and an
-extent tree of three leaves under one interior node.  Every group now reports
+extent tree of three leaves under one interior node.  Every group reports
 `length - sum(free lengths) == used`, and the two-level test fails if the
 interior stride goes back to 25.
+
+**The split-bitmap fix first landed without a test that could catch it.**  The
+fixture had one bitmap item, keyed at its group's start, and a decoder that
+looked for exactly that one item passed it -- the bug only shows when a group
+carries a second item starting further in.  The fixture now splits the group's
+16 sectors into two 16-sector bitmap items, and reverting the fix makes the
+group's arithmetic read 81920 used where it holds 32768.  Recording this
+because the commit that fixed it claimed a mutation would fail, and that claim
+was wrong until the fixture changed: a fix whose regression test passes
+without the fix is a fix nothing guards.
 
 `xfs` writes into the extents a file already has, and nothing else.  Its own
 module header names what a **full** write path needs -- "allocation,
