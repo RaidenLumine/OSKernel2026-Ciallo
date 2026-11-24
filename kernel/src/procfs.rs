@@ -1,0 +1,376 @@
+//! kernel/src/procfs.rs
+//!
+//! `/proc`: a read-only view over the kernel's own state, presented through
+//! the filesystem interface.
+//!
+//! ## Why it is here and not in `fs`
+//!
+//! A synthetic filesystem answers lookups and directory listings and refuses
+//! every mutation, which `fs::ReadOnlyFileSystem` supplies without an
+//! implementation declaring a single refusal.  What makes this one belong to
+//! the **kernel** rather than to `fs` is the other half: every byte it serves
+//! comes from the scheduler, the clock or the mount table, and `fs` is a layer
+//! below all three.  A `/proc` inside `fs` would make the filesystem depend on
+//! the scheduler, which is the edge `scripts/layering.txt` refuses by name.
+//!
+//! So the shape is the one `/btrfs` and `/cdrom` already have -- an
+//! `impl FileSystem` mounted by the boot -- and the difference is where the
+//! bytes come from.  A disk-backed volume reads a device; this reads the
+//! kernel.
+//!
+//! ## What it serves, and why each node exists
+//!
+//! | path | content | read from |
+//! |---|---|---|
+//! | `version` | `protofire abi <n>` | `abi::system::ABI_VERSION` |
+//! | `uptime` | ticks since boot | `tick::TIMER_TICKS` |
+//! | `mounts` | one line per mount | `fs::MountTable::mounts` |
+//! | `processes` | how many processes exist | `scheduler::process_listing` |
+//!
+//! Each node **computes its bytes at `read`**, not at lookup.  That is the one
+//! thing this cannot share with `fs::StaticFileSystem`, whose entries are
+//! `&'static [u8]`: an uptime that was frozen when the table was built would be
+//! a file that lies.  The node therefore holds a producer, and the producer is
+//! a function pointer rather than a closure so a node stays `Send + Sync` and
+//! the type stays one line.
+//!
+//! ## What it does not serve, and why
+//!
+//! The old tree's `/proc` had a directory per pid and `/proc/self` as a
+//! symlink into it.  This tree's `ProcessSnapshot` carries the pid, tid,
+//! parent, state, uid, gid, status and last CPU, but **not** a process name,
+//! its working directory or its arguments, and a `/proc/<pid>/` whose files
+//! answered "unknown" for half of what a reader expects would be a directory
+//! that pretends.  The per-process view is a step of its own, and the reason it
+//! is absent is stated rather than left to look unbuilt: what is missing is
+//! three fields on a snapshot, not a filesystem.
+
+use alloc::format;
+use alloc::string::String;
+use alloc::string::ToString;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+
+use fs::DirectoryEntry;
+use fs::NodeKind;
+use fs::ReadOnlyFileSystem;
+use fs::VNode;
+
+use abi::Error;
+use abi::Result;
+
+/// The name this filesystem reports, which is what a `mount` line says.
+pub const FS_NAME: &str = "procfs";
+
+/// The device a mount line names for it.  A synthetic filesystem has no
+/// device, and the field is not optional in a mount record: this is the name
+/// that says "the kernel's own state" rather than a path to something.
+pub const MOUNT_DEVICE: &str = "/dev/protofire-procfs";
+
+/// The bytes `version` serves.
+///
+/// Two facts and no more: a build name and the ABI number, which is what a
+/// program checks before it relies on a call.  A version string that changed
+/// per commit would be one a program could not compare against anything.
+///
+/// A constant rather than a formatted string, because two callers need the
+/// same bytes for different reasons: the filesystem serves them, and the boot
+/// compares what it reads back against them.  A second definition in the boot
+/// would be a boot asserting against itself instead of against what the
+/// filesystem says.
+pub const VERSION: &[u8] = b"protofire abi 1\n";
+
+fn version_bytes() -> Vec<u8> {
+    VERSION.to_vec()
+}
+
+/// The bytes `uptime` serves: the tick count, which is the only clock this
+/// kernel keeps without a machine telling it a rate.
+fn uptime_bytes() -> Vec<u8> {
+    let ticks = crate::tick::TIMER_TICKS.load(core::sync::atomic::Ordering::Acquire);
+    format!("{ticks}\n").into_bytes()
+}
+
+/// The bytes `processes` serves: how many tasks the scheduler holds.
+fn process_bytes() -> Vec<u8> {
+    let count = crate::scheduler::process_listing().len();
+    format!("{count}\n").into_bytes()
+}
+
+/// The root's entries, in the order a listing answers them.
+///
+/// A fixed list rather than a table the filesystem stores, because the set of
+/// names is this module's decision and its bytes are computed per read.
+const ENTRIES: [&str; 4] = ["version", "uptime", "mounts", "processes"];
+
+/// A file whose bytes come from a function, computed when it is read.
+struct ProducedVNode {
+    name: &'static str,
+    produce: fn() -> Vec<u8>,
+}
+
+impl VNode for ProducedVNode {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    fn kind(&self) -> NodeKind {
+        NodeKind::File
+    }
+
+    /// The size is the producer's answer this instant, which is what `stat`
+    /// on `/proc/uptime` should say: the file is not a length, it is a value.
+    fn size(&self) -> usize {
+        (self.produce)().len()
+    }
+
+    fn read(&self, offset: u64, buffer: &mut [u8]) -> Result<usize> {
+        let bytes = (self.produce)();
+        let start = usize::try_from(offset).map_err(|_| Error::InvalidArgument)?;
+        if start >= bytes.len() {
+            return Ok(0);
+        }
+        let available = &bytes[start..];
+        let count = available.len().min(buffer.len());
+        buffer[..count].copy_from_slice(&available[..count]);
+        Ok(count)
+    }
+}
+
+/// The root of the filesystem.
+struct RootVNode;
+
+impl VNode for RootVNode {
+    fn name(&self) -> &str {
+        "/"
+    }
+
+    fn kind(&self) -> NodeKind {
+        NodeKind::Directory
+    }
+
+    fn size(&self) -> usize {
+        0
+    }
+
+    fn read(&self, _offset: u64, _buffer: &mut [u8]) -> Result<usize> {
+        Err(Error::InvalidArgument)
+    }
+}
+
+/// `/proc`, and the only value a caller needs to mount it.
+pub struct ProcFs;
+
+impl ProcFs {
+    /// A new view.  It holds no state: every answer is read from the kernel
+    /// when it is asked for, so two `ProcFs` values are the same view.
+    pub const fn new() -> Self {
+        Self
+    }
+}
+
+impl Default for ProcFs {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The path as this filesystem compares it: leading slash optional, no
+/// trailing slash, `/` for the root.
+///
+/// `fs::filesystem`'s own normaliser is private to that module, and a copy
+/// here is four lines against an edge to make it public.  What this does not
+/// do is resolve `.` or `..`, because the mount table has already done that
+/// before a path reaches a filesystem.
+fn relative(path: &str) -> &str {
+    let trimmed = path.trim_start_matches('/');
+    trimmed.trim_end_matches('/')
+}
+
+/// The producer for a name, or `None` when the name is not one this serves.
+fn producer_for(name: &str) -> Option<fn() -> Vec<u8>> {
+    match name {
+        "version" => Some(version_bytes),
+        "uptime" => Some(uptime_bytes),
+        "processes" => Some(process_bytes),
+        // `mounts` is the one node that needs a caller-supplied view of the
+        // table, and a function pointer cannot carry it.  It is produced for
+        // the boot by `mounts_bytes`, which the mount path calls; a lookup
+        // through the filesystem answers the live table by the same route.
+        "mounts" => Some(mounts_bytes),
+        _ => None,
+    }
+}
+
+/// The bytes `mounts` serves.
+///
+/// The table is the one the boot mounted everything into, reached through the
+/// registry: the filesystem was created before that table existed, so it
+/// cannot hold it.  An empty answer here is a real state -- the call before
+/// the boot installed the registry -- and one line saying so is better than a
+/// silent empty file.
+fn mounts_bytes() -> Vec<u8> {
+    let Some(mounts) = crate::syscall::table::mount_listing() else {
+        return b"no mount table yet\n".to_vec();
+    };
+    let mut text = String::new();
+    for mount in mounts {
+        text.push_str(&format!(
+            "{} {} {}\n",
+            mount.path, mount.fs_name, mount.device
+        ));
+    }
+    text.into_bytes()
+}
+
+impl ReadOnlyFileSystem for ProcFs {
+    fn name(&self) -> &str {
+        FS_NAME
+    }
+
+    fn lookup(&self, path: &str) -> Result<Arc<dyn VNode>> {
+        let relative = relative(path);
+        if relative.is_empty() {
+            return Ok(Arc::new(RootVNode));
+        }
+        let Some(produce) = producer_for(relative) else {
+            return Err(Error::NotFound);
+        };
+        Ok(Arc::new(ProducedVNode {
+            name: ENTRIES
+                .iter()
+                .find(|name| **name == relative)
+                .copied()
+                .unwrap_or("procfs"),
+            produce,
+        }))
+    }
+
+    fn read_dir(&self, path: &str, index: usize) -> Result<DirectoryEntry> {
+        if !relative(path).is_empty() {
+            return Err(Error::InvalidArgument);
+        }
+        let name = ENTRIES.get(index).ok_or(Error::NotFound)?;
+        Ok(DirectoryEntry::new(NodeKind::File, 0, name.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The filesystem over the kernel's own state, exercised on the host.
+    //!
+    //! What a host build can check here is the shape: which paths exist, what
+    //! kind each is, what a listing answers and what an unknown path refuses.
+    //! The bytes themselves come from the scheduler and the clock, and those
+    //! are a boot's to prove -- the boot reads `version` back through the
+    //! mount, which is the one node whose content is a constant of the build.
+
+    use super::ProcFs;
+    use fs::NodeKind;
+    use fs::ReadOnlyFileSystem;
+
+    #[test]
+    fn the_root_is_a_directory_that_lists_four_entries() {
+        let fs = ProcFs::new();
+        let root = ReadOnlyFileSystem::lookup(&fs, "/").expect("root");
+        assert_eq!(root.kind(), NodeKind::Directory);
+
+        let mut names = alloc::vec::Vec::new();
+        let mut index = 0;
+        while let Ok(entry) = ReadOnlyFileSystem::read_dir(&fs, "/", index) {
+            names.push(entry.name);
+            index += 1;
+        }
+        assert_eq!(names, ["version", "uptime", "mounts", "processes"]);
+    }
+
+    #[test]
+    fn every_listed_name_is_a_file_that_answers_a_read() {
+        let fs = ProcFs::new();
+        for name in ["version", "uptime", "processes"] {
+            let path = alloc::format!("/{name}");
+            let node = ReadOnlyFileSystem::lookup(&fs, &path).expect(path.as_str());
+            assert_eq!(node.kind(), NodeKind::File, "{path}");
+            let mut buffer = [0u8; 64];
+            let count = node.read(0, &mut buffer).expect(path.as_str());
+            assert!(count > 0, "{path} answered no bytes");
+        }
+    }
+
+    #[test]
+    fn version_names_the_abi_this_build_serves() {
+        let fs = ProcFs::new();
+        let node = ReadOnlyFileSystem::lookup(&fs, "/version").expect("version");
+        let mut buffer = [0u8; 64];
+        let count = node.read(0, &mut buffer).expect("read");
+        let text = core::str::from_utf8(&buffer[..count]).expect("utf-8");
+        assert_eq!(
+            text,
+            alloc::format!("protofire abi {}\n", abi::system::ABI_VERSION)
+        );
+    }
+
+    /// `VERSION` is a `const` and cannot format the number in, so the two could
+    /// drift: a change that bumped the ABI and not this string would leave
+    /// `/proc/version` naming an interface the build no longer serves.  This is
+    /// the check that makes the constant safe to keep.
+    #[test]
+    fn the_version_constant_names_the_number_the_abi_holds() {
+        let expected = alloc::format!("protofire abi {}\n", abi::system::ABI_VERSION);
+        assert_eq!(super::VERSION, expected.as_bytes());
+    }
+
+    #[test]
+    fn a_read_past_the_end_answers_zero_rather_than_failing() {
+        let fs = ProcFs::new();
+        let node = ReadOnlyFileSystem::lookup(&fs, "/processes").expect("processes");
+        let mut buffer = [0u8; 8];
+        assert_eq!(node.read(4096, &mut buffer).expect("past the end"), 0);
+    }
+
+    #[test]
+    fn an_unknown_path_is_not_found() {
+        let fs = ProcFs::new();
+        assert_eq!(
+            ReadOnlyFileSystem::lookup(&fs, "/no-such-node").err(),
+            Some(abi::Error::NotFound)
+        );
+    }
+
+    #[test]
+    fn a_listing_past_the_last_entry_is_not_found() {
+        let fs = ProcFs::new();
+        assert_eq!(
+            ReadOnlyFileSystem::read_dir(&fs, "/", 4).err(),
+            Some(abi::Error::NotFound)
+        );
+    }
+
+    #[test]
+    fn reading_a_directory_is_refused() {
+        let fs = ProcFs::new();
+        let root = ReadOnlyFileSystem::lookup(&fs, "/").expect("root");
+        let mut buffer = [0u8; 8];
+        assert_eq!(
+            root.read(0, &mut buffer).err(),
+            Some(abi::Error::InvalidArgument)
+        );
+    }
+
+    #[test]
+    fn every_mutation_is_refused_by_the_read_only_skeleton() {
+        let fs = ProcFs::new();
+        assert_eq!(
+            fs::FileSystem::create_file(&fs, "/new").err(),
+            Some(abi::Error::PermissionDenied)
+        );
+        assert_eq!(
+            fs::FileSystem::remove_path(&fs, "/version").err(),
+            Some(abi::Error::PermissionDenied)
+        );
+        assert_eq!(
+            fs::FileSystem::rename(&fs, "/version", "/v").err(),
+            Some(abi::Error::PermissionDenied)
+        );
+    }
+}

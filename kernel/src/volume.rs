@@ -190,6 +190,7 @@ pub fn mount_everything() -> fs::MountTable {
     mount_disc(&mut namespace);
     mount_nvme(&mut namespace);
     mount_btrfs(&mut namespace);
+    mount_virtual(&mut namespace);
 
     arch::serial::write_str("protofire: namespace: ");
     arch::serial::write_str(&fs::mount::describe(&namespace));
@@ -198,7 +199,125 @@ pub fn mount_everything() -> fs::MountTable {
     read_the_disc(&namespace);
     read_the_nvme(&namespace);
     read_the_btrfs(&namespace);
+    read_the_virtual(&namespace);
     namespace
+}
+
+/// Read `/service` once the table has been filled.
+///
+/// This is separate from the mount-time read because of **when** it can run:
+/// the three filesystems are mounted before the service table is installed,
+/// and a `/service` read at mount time would count an empty table and report
+/// zero services on a boot that installed two.  The filesystem itself is fine
+/// either way -- its source is a function, so it answers the table's current
+/// state -- but the boot's evidence has to be taken after the table is full,
+/// or the line proves the wrong thing.
+pub fn read_the_service() {
+    let Some(namespace) = crate::syscall::table::mounted_table() else {
+        return;
+    };
+    let services = count_entries(&namespace, "/service");
+    arch::serial::write_str("protofire: /service lists ");
+    arch::serial::write_u32(services as u32);
+    arch::serial::write_str(" service(s), installed and frozen\n");
+}
+
+/// Mount the three synthetic filesystems: system state, not storage.
+///
+/// These have no device and nothing to open: every byte they serve is computed
+/// from the kernel at the moment it is read, which is why they are mounted here
+/// -- after the scheduler, the clock and the block device registry all exist --
+/// and not by `fs`, which is the layer below every one of those.
+///
+/// The order is the order a reader expects to find them: what the build is,
+/// what is running, what the disks are.
+fn mount_virtual(namespace: &mut fs::MountTable) {
+    namespace
+        .mount(
+            "/proc",
+            crate::procfs::FS_NAME,
+            crate::procfs::MOUNT_DEVICE,
+            alloc::sync::Arc::new(crate::procfs::ProcFs::new()),
+        )
+        .unwrap_or_else(|_| halt());
+    namespace
+        .mount(
+            "/service",
+            crate::servicefs::FS_NAME,
+            crate::servicefs::MOUNT_DEVICE,
+            alloc::sync::Arc::new(crate::servicefs::ServiceFs::new()),
+        )
+        .unwrap_or_else(|_| halt());
+    namespace
+        .mount(
+            "/dev",
+            crate::devfs::FS_NAME,
+            crate::devfs::MOUNT_DEVICE,
+            alloc::sync::Arc::new(crate::devfs::DevFs::new()),
+        )
+        .unwrap_or_else(|_| halt());
+}
+
+/// Read one node out of each synthetic filesystem, so the boot proves the view
+/// answers rather than only that it mounted.
+///
+/// `/proc/version` is the one whose content is a constant of the build, which
+/// makes it the node a boot can assert against exactly; the other two are
+/// counted, because their contents are whatever this boot happens to have.
+fn read_the_virtual(namespace: &fs::MountTable) {
+    arch::serial::write_str("protofire: /proc/version ");
+    match namespace.lookup("/proc/version") {
+        Ok(node) => {
+            let mut buffer = [0u8; 64];
+            match node.read(0, &mut buffer) {
+                // Asserted against the **ABI's** number rather than against
+                // `procfs::VERSION`, which is the bytes the filesystem just
+                // served: comparing a value with itself cannot fail, and the
+                // first version of this line did exactly that.  Measured: with
+                // the constant set to `wrong`, a self-comparison still printed
+                // "reads back" and the boot stayed green.
+                Ok(count) if is_the_builds_version(&buffer[..count]) => {
+                    arch::serial::write_str("reads back from the kernel\n")
+                }
+                Ok(_) => arch::serial::write_str("reads other bytes than the build's\n"),
+                Err(_) => arch::serial::write_str("FAILED to read\n"),
+            }
+        }
+        Err(_) => arch::serial::write_str("FAILED to find\n"),
+    }
+
+    let devices = count_entries(namespace, "/dev");
+    arch::serial::write_str("protofire: /dev lists ");
+    arch::serial::write_u32(devices as u32);
+    arch::serial::write_str(" device(s)\n");
+}
+
+/// Whether `bytes` is what `/proc/version` should say, derived from the ABI
+/// rather than from the filesystem that served it.
+fn is_the_builds_version(bytes: &[u8]) -> bool {
+    let mut expected = alloc::format!("protofire abi {}\n", abi::system::ABI_VERSION);
+    let matches = expected.as_bytes() == bytes;
+    expected.clear();
+    matches
+}
+
+/// How many entries a directory answers, which is what a synthetic filesystem's
+/// listing is evidence of: a view that mounted but listed nothing would be a
+/// mount with nothing behind it.
+///
+/// The table answers a *path* to a node; a listing is a filesystem's, so the
+/// path is resolved to its mount and relative path first.  That is the same
+/// two steps a call through the registry takes, done here because this runs
+/// before the registry exists.
+fn count_entries(namespace: &fs::MountTable, path: &str) -> usize {
+    let Ok((filesystem, relative)) = namespace.resolve(path) else {
+        return 0;
+    };
+    let mut count = 0;
+    while filesystem.read_dir(&relative, count).is_ok() {
+        count += 1;
+    }
+    count
 }
 
 /// Pick the device the volume mounts on, and say where it came from.

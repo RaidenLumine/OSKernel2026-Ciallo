@@ -3716,6 +3716,39 @@ three harnesses that make the volume with the format's own tool, and the
 evidence is named here so a reader can re-run it rather than take the word
 "ported".
 
+**Three synthetic filesystems are mounted too, and they are not among the
+ten.**  `/proc`, `/service` and `/dev` are views over the kernel's own state
+rather than storage: every byte is computed at the moment it is read, and none
+of them writes.  They live in `kernel/src/` and not in `fs/`, because each
+reads something `fs` is a layer below -- the scheduler, the service table, the
+block device registry -- and `fs` naming the kernel is the edge
+`scripts/layering.txt` refuses by name.
+
+- **`kernel/src/procfs.rs`** serves `version`, `uptime`, `mounts` and
+  `processes`.  Verified by `protofire: /proc/version reads back from the
+  kernel`, a line the boot compares against the bytes derived from
+  `ABI_VERSION` rather than against the constant the filesystem served.
+- **`kernel/src/servicefs.rs`** lists the installed services and answers
+  `installed` or `frozen` for each.  Verified by `protofire: /service lists 2
+  service(s), installed and frozen`.
+- **`kernel/src/devfs.rs`** lists the block devices the boot recorded, with
+  each one's size, block size, block count and mode.  Verified by
+  `protofire: /dev lists 4 device(s)` on x86_64 and `1 device(s)` on the other
+  two, which is the machine's own device count.
+
+The two counts are `nonzero_lines` in the gate rather than required-line
+prefixes, and that is a measured decision: a prefix match accepts
+`lists 0 device(s)`, and emptying `/dev`'s listing left the gate green until
+the counts were moved.  What the views prove is that the mount resolves to a
+filesystem that answers, not that a line was printed.
+
+**`/dev` is the read-only half of the old tree's devfs.**  It answers a
+device's facts and nothing else: opening `/dev/console` and writing to it needs
+a device vnode with a dispatch table, and this tree has no such mechanism --
+a `VNode` here is bytes in an address space.  That half is absent rather than
+unfinished, and it is named here so a reader comparing the two trees sees
+which half is present.
+
 **All ten formats write, in four different scopes, and the FUSE client is
 the protocol.**  `ext4`, `f2fs`, `fat32`, `exfat`, `iso9660` and `ntfs`
 implement `FileSystem` and answer creates, removals and writes; `erofs` writes

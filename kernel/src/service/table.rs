@@ -188,6 +188,28 @@ impl Table {
         self.frozen
     }
 
+    /// The names installed in this table, in the order they were installed.
+    ///
+    /// A listing and not an iterator, because the caller that needs one is a
+    /// filesystem rendering `/service` and what it does with the answer is
+    /// build a directory.  The slots that are empty are `None` rather than
+    /// being skipped, so a caller's index into the array is the index into
+    /// `entries` and no second count has to be kept in step.
+    ///
+    /// The name is `&'static str` because that is what `install` takes, which
+    /// is also why this can answer without holding the lock past the call: the
+    /// strings live in the image, and only the table's decision to hold them
+    /// is behind the lock.
+    pub fn names(&self) -> [Option<&'static str>; MAX_SERVICES] {
+        let mut names = [None; MAX_SERVICES];
+        for (slot, entry) in names.iter_mut().zip(self.entries.iter()) {
+            if let Some(entry) = entry {
+                *slot = Some(entry.name);
+            }
+        }
+        names
+    }
+
     /// The service answering to `name` in this table.
     pub fn lookup(&self, name: &str) -> Option<Shared> {
         self.find(name).cloned()
@@ -279,6 +301,15 @@ pub fn is_frozen() -> bool {
 /// How many services are installed.
 pub fn installed() -> usize {
     SERVICES.lock().installed()
+}
+
+/// The names installed in the table, in installation order.
+///
+/// The free function a filesystem rendering `/service` calls: it is the same
+/// lock and the same call [`Table::names`] is, so a host test that installs
+/// into its own table is checking the code a boot runs.
+pub fn names() -> [Option<&'static str>; MAX_SERVICES] {
+    SERVICES.lock().names()
 }
 
 /// The service answering to `name`, or `None`.

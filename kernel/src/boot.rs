@@ -232,6 +232,12 @@ pub fn kernel_main() -> ! {
         arch::serial::write_u32(installed as u32);
         arch::serial::write_str(", frozen\n");
 
+        // `/service` read **through its own mount**, after the table is full.
+        // The filesystem was mounted before this line and answers the table's
+        // current state, so the read here is what proves the view and the table
+        // agree rather than that the view mounted.
+        crate::volume::read_the_service();
+
         // The self-test goes **through the table** rather than calling the
         // service: a boot that called `Clock` directly would exercise none of
         // what this change added.

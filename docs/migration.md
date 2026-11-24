@@ -113,10 +113,11 @@ is the authority on the count.
 
 ## Filesystems
 
-**Five things are mounted on a boot**, and two of them are among the ten
+**Eight things are mounted on a boot**, and two of them are among the ten
 formats: PyroFS at `/`, tmpfs at `/tmp`, an ISO 9660 disc at `/cdrom`, Btrfs at
-`/btrfs` -- a volume the boot **builds** rather than ships -- and PyroFS again
-at `/data`, on the one machine with an NVMe controller.
+`/btrfs` -- a volume the boot **builds** rather than ships -- PyroFS again at
+`/data` on the one machine with an NVMe controller, and the three synthetic
+filesystems `/proc`, `/service` and `/dev`.
 
 The order they arrived in is the reason each is there.  tmpfs came second
 because the namespace needed a second entry: a table with one entry has never
@@ -136,6 +137,19 @@ disk now carries a GPT with the PyroFS volume in its first partition at sector
 begins where the partition does.  A boot that took the device from byte zero
 reads a protective MBR where a superblock should be, which is the mutation the
 gate was checked against.
+
+**The last three are views, not storage, and they live in `kernel/`.**  `/proc`,
+`/service` and `/dev` compute every byte from the kernel when it is read -- the
+clock, the process listing, the mount table, the service table, the block
+device registry -- so nothing about them is a device and nothing is cached.
+Their crate placement is the load-bearing part: `fs` is layer 7 and `kernel` is
+layer 9, so a `/proc` inside `fs` would have made the filesystem depend on the
+scheduler, which is the exact edge `scripts/layering.txt` refuses by name and
+the reason the old tree moved its own two out of `fs`.  What makes the port
+small is `fs::ReadOnlyFileSystem`: a synthetic filesystem implements four read
+methods and the blanket `FileSystem` implementation supplies every mutation as
+a refusal, so a view has nowhere to declare a write, let alone forget to refuse
+one.
 
 `fs/src/vnode.rs` and `fs/src/filesystem.rs` carry the *contract*: what a node
 is and what a filesystem answers.  The namespace is `fs/src/mount.rs` and

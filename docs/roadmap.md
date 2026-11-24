@@ -215,7 +215,7 @@ before assuming the tree is complete.
 **Nothing.**  Ten levels, all done; the last item was threads, and it landed.
 The table at the top says every level is complete, and
 [Not in this tree](#not-in-this-tree) is the other answer to a different
-question: 577K of the old tree that was never brought over, in four groups,
+question: what the old tree carried and this one does not, in four groups,
 none of which any level names.
 
 - **Threads.**  [RFC 0018](rfcs/0018-let-a-process-have-a-second-thread.md) is
@@ -238,7 +238,7 @@ time and each is refused for the reason it is malformed.
 
 **What that leaves is not work.**  A reader who wants the next thing to build
 is asking the wrong question of this page: the levels are not a backlog with
-items left in them, they are finished, and what remains is 577K of modules this
+items left in them, they are finished, and what remains is the old tree's modules this
 tree has no counterpart for.  Whether any of it should be built is a decision
 nobody has taken, and [Not in this tree](#not-in-this-tree) states each group
 with what it is and what it would take.
@@ -268,7 +268,7 @@ against the record -- not a commit that serves the number.
 
 ### Not in this tree
 
-**577K of the old tree, in four groups, and none of it is owed.**  This is the
+**506K of the old tree, in four groups, and none of it is owed.**  This is the
 answer to a question "every level is done" invites and does not give: the
 levels are complete, and they were never the whole of `../protofire`.  What
 follows is measured -- each size is the old module's own bytes, and "absent"
@@ -276,27 +276,34 @@ means a search of this tree finds no implementation, not that the name is
 spelled differently.
 
 They are not a backlog, and the difference matters: work is scheduled, and
-nothing here is scheduled.  The total is 591,323 bytes, which is 577K; the four
-group figures below are each **rounded down**, so they add up to 576, and the
+nothing here is scheduled.  The total is 518,274 bytes, which is 506K; the four
+group figures below are each **rounded down**, so they add up to 505, and the
 difference is that rounding rather than an unaccounted module.  The command
 that re-takes the list, and the caveat about reading its output, are at the
 end.
+
+**Three modules have left this list**, and they are the reason its size moved:
+`procfs`, `servicefs` and `devfs` are mounted on every boot now, under
+`kernel/src/`, and `docs/status.md` carries the lines that prove it.  `devfs`
+left as its **read-only half** -- a device's facts as files, not an openable
+node -- and the difference is stated where the filesystem is described.  They
+were 75K of the 145K that the storage-adjacent and kernel-services rows used to
+carry.
 
 #### The four groups
 
 | group | size | what it is |
 |---|---|---|
-| storage-adjacent machinery | **145K** | installer, LUKS2 and the crypto device it opens, `devfs`, the A/B system image and the zone layout |
+| storage-adjacent machinery | **128K** | installer, LUKS2 and the crypto device it opens, the A/B system image and the zone layout |
 | network long tail | **219K** | SCTP, multipath routing, WireGuard, PPP and PPPoE, mDNS, NTP, the network profiler |
-| kernel services | **113K** | `procfs`, `servicefs`, an OOM killer, a maintenance loop, NMI, softirqs, CPU topology, a heartbeat, a workload generator, a perf-baseline harness |
+| kernel services | **59K** | an OOM killer, a maintenance loop, NMI, softirqs, CPU topology, a heartbeat, a workload generator, a perf-baseline harness |
 | drivers | **99K** | Intel HDA audio, and the standalone keyboard and mouse drivers the old tree had before its USB input path |
 
 **Storage-adjacent machinery** (old `fs/`).  An installer (51K) that adds this
 kernel's zones to a disk whose partition table another tool wrote, LUKS2 (30K)
-with the crypto device it opens (7K), `devfs` (16K) exposing the device
-registry as VFS nodes, the A/B system image (25K) that commits and switches a
-read-only `/system` slot, and the installer's two arithmetic modules -- the
-zone layout (9K) and the write locations (4K).  This tree formats the two
+with the crypto device it opens (7K), the A/B system image (25K) that commits
+and switches a read-only `/system` slot, and the installer's two arithmetic
+modules -- the zone layout (9K) and the write locations (4K).  This tree formats the two
 volumes a boot needs, PyroFS and Btrfs, and mounts them; what it has nothing
 of is a machine's **disk** as a thing with an owner, a table somebody else
 wrote, and a running system on it.  The partition table used to be on this
@@ -316,19 +323,36 @@ a link layer for a serial port this tree does not drive, and mDNS and NTP are
 servers to talk to.  A group member becomes worth building the day a program
 here needs to speak it.
 
-**Kernel services** (old `kernel/`).  `procfs` (30K) and `servicefs` (23K), the
-two synthetic filesystems the old tree exposed state through; the OOM killer
-(6K); the maintenance loop (16K); NMI handling (3K); softirqs (2K); CPU
-topology (2K); a heartbeat (2K); a workload generator (11K); and the
-perf-baseline harness (12K).  This tree exposes the same state as calls
-instead -- `ListProcesses`, `ListThreads`, `ListProcessFaults` and
-`KernelLog` -- so what is missing is a `/proc`-shaped namespace, not the
-ability to ask.  The rest split two ways: the OOM killer and the maintenance
-loop are things this tree's pool and its timer design have not needed, and the
-measurement machinery (heartbeat, workload, perf baseline) exists once already
-as `tools/xtask`'s gate, which measures from outside the machine rather than
-inside it -- a better place for a measurement, because a probe inside the
-kernel perturbs what it measures.
+**Kernel services** (old `kernel/`).  The OOM killer (6K); the maintenance loop
+(16K); NMI handling (3K); softirqs (2K); CPU topology (2K); a heartbeat (2K); a
+workload generator (11K); and the perf-baseline harness (12K).  Each is a
+mechanism this tree does not have rather than a module it did not copy, and
+each has a reason:
+
+- **The OOM killer** selects a victim when the frame pool is exhausted.  This
+  tree's pool answers `None` and every caller propagates `OutOfMemory`; there
+  is no demand paging and no swap, so the condition the old killer existed for
+  is one this tree answers with an error instead of a death.
+- **The maintenance loop** was a kernel thread that drove block-cache
+  write-back and audit persistence.  This tree has neither: durability is
+  on-demand (`sync`), and `libs/audit` says in its own header that persistence
+  is deliberately not there.
+- **NMI handling** and **softirqs** are the two halves of "work that must not
+  run in the interrupted context".  This tree has no NMI registry -- vector 2
+  reaches the generic path and is reported unhandled -- and it does the
+  opposite of a softirq: high-frequency device polling runs **inside** the
+  timer interrupt.  That is a shape worth naming rather than a gap to close
+  quietly, and it is the one item on this list where the difference is a
+  design question rather than an absence.
+- **CPU topology** (NUMA nodes and distances) has no counterpart: this tree
+  collects discontiguous memory banks and has no CPU-to-node mapping.
+- **The measurement machinery** -- heartbeat, workload, perf baseline -- is
+  partly replaced by `tools/xtask`'s gate, which asserts exact counter lines
+  from outside the machine.  It is **not** fully replaced: the old design
+  compared counters against a recorded baseline with a per-row tolerance, and
+  this tree has no such file.  That is a real difference and it is stated
+  rather than glossed: what exists is a stronger check on the lines that are
+  asserted and a weaker one on the ones that are not.
 
 **Drivers** (old `drivers/`).  Intel HDA audio (33K plus a 29K protocol
 module), and the standalone PS/2 keyboard (27K) and mouse (7K) drivers.  This

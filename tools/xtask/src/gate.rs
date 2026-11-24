@@ -340,9 +340,18 @@ impl Machine {
     /// identity, so completions arriving before the first is claimed collapse
     /// into one trap, so the claim is the one the mechanism makes: at least
     /// one device message reached a handler.
+    ///
+    /// The synthetic filesystems' two counts are here for the same reason and
+    /// a different one: a view that mounted and listed nothing prints
+    /// `lists 0 service(s)` and `lists 0 device(s)`, which a prefix match
+    /// accepts.  Measured: emptying `/dev`'s listing left the gate green until
+    /// these lines moved out of `required_lines` and into this list, because
+    /// the only thing a prefix asserts is that the line was printed.
     pub(crate) fn nonzero_lines(self) -> &'static [&'static str] {
         match self {
-            Self::X8664 | Self::Aarch64 | Self::Riscv64 => &[],
+            Self::X8664 | Self::Aarch64 | Self::Riscv64 => {
+                &["protofire: /service lists ", "protofire: /dev lists "]
+            }
             // The two devices' messages.  The block device's line is the one a
             // boot whose wiring ran before the driver's reset prints as `= 0`,
             // which is the defect this gate exists to catch.  The card's is
@@ -353,6 +362,8 @@ impl Machine {
             Self::Riscv64Aia => &[
                 "protofire: block completion message(s) taken = ",
                 "protofire: network message(s) taken = ",
+                "protofire: /service lists ",
+                "protofire: /dev lists ",
             ],
         }
     }
@@ -969,9 +980,17 @@ impl Machine {
                 ("protofire: process 1 wrote 9 byte(s) to a stream", true),
                 ("protofire: process 8 read 9 byte(s) from a stream", true),
                 (
-                    "protofire: namespace: pyrofs on / (protofire), tmpfs on /tmp (memory), iso9660 on /cdrom (bootdisc), pyrofs on /data (nvme0n1), btrfs on /btrfs (protofire-btrfs)",
+                    "protofire: namespace: pyrofs on / (protofire), tmpfs on /tmp (memory), iso9660 on /cdrom (bootdisc), pyrofs on /data (nvme0n1), btrfs on /btrfs (protofire-btrfs), procfs on /proc (/dev/protofire-procfs), servicefs on /service (/dev/protofire-servicefs), devfs on /dev (/dev/protofire-devfs)",
                     true,
                 ),
+                // The three synthetic filesystems: system state exposed as
+                // files. Each line is a read **through its own mount**, so a
+                // view that mounted and answered nothing would fail here.
+                // `/proc/version` is asserted against the bytes the build
+                // defines, which is the one node whose content is a constant;
+                // the counts are prefixes because what they count is the
+                // machine's (four block devices on x86_64, one elsewhere).
+                ("protofire: /proc/version reads back from the kernel", true),
                 // The volume the boot **built**, mounted and read through the
                 // table.  RFC 0016: a boot has no mkfs, so the formatter is
                 // what makes a Btrfs mount possible, and this line is the
@@ -2519,9 +2538,18 @@ impl Machine {
                     // what turns "the driver asked" into "the device answered".
                     ("protofire: virtio-blk negotiated flush=", false),
                     (
-                        "protofire: namespace: pyrofs on / (protofire), tmpfs on /tmp (memory), iso9660 on /cdrom (bootdisc), btrfs on /btrfs (protofire-btrfs)",
+                        "protofire: namespace: pyrofs on / (protofire), tmpfs on /tmp (memory), iso9660 on /cdrom (bootdisc), btrfs on /btrfs (protofire-btrfs), procfs on /proc (/dev/protofire-procfs), servicefs on /service (/dev/protofire-servicefs), devfs on /dev (/dev/protofire-devfs)",
                         true,
                     ),
+                    // The three synthetic filesystems: system state exposed as
+                    // files. Each line is a read **through its own mount**, so
+                    // a view that mounted and answered nothing would fail here.
+                    // `/proc/version` is asserted against the bytes the build
+                    // defines, which is the one node whose content is a
+                    // constant; the counts are prefixes because what they count
+                    // is the machine's (four block devices on x86_64, one
+                    // elsewhere).
+                    ("protofire: /proc/version reads back from the kernel", true),
                     (
                         "protofire: /btrfs/greeting.txt reads back what the boot wrote through the volume it built",
                         true,
@@ -3082,9 +3110,17 @@ impl Machine {
                 // other's.
                 ("protofire: network message(s) taken = ", false),
                 (
-                    "protofire: namespace: pyrofs on / (protofire), tmpfs on /tmp (memory), iso9660 on /cdrom (bootdisc), btrfs on /btrfs (protofire-btrfs)",
+                    "protofire: namespace: pyrofs on / (protofire), tmpfs on /tmp (memory), iso9660 on /cdrom (bootdisc), btrfs on /btrfs (protofire-btrfs), procfs on /proc (/dev/protofire-procfs), servicefs on /service (/dev/protofire-servicefs), devfs on /dev (/dev/protofire-devfs)",
                     true,
                 ),
+                // The three synthetic filesystems: system state exposed as
+                // files. Each line is a read **through its own mount**, so a
+                // view that mounted and answered nothing would fail here.
+                // `/proc/version` is asserted against the bytes the build
+                // defines, which is the one node whose content is a constant;
+                // the counts are prefixes because what they count is the
+                // machine's (four block devices on x86_64, one elsewhere).
+                ("protofire: /proc/version reads back from the kernel", true),
                 (
                     "protofire: /btrfs/greeting.txt reads back what the boot wrote through the volume it built",
                     true,

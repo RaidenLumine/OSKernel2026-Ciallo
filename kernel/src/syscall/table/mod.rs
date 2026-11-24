@@ -2287,6 +2287,21 @@ pub fn lookup_path(path: &str) -> Option<()> {
 /// mounts its namespace.  A copy rather than a borrow, because the caller
 /// writes the records into a program's buffer and the table's lock must not be
 /// held across that.
+/// The mount table the registry holds, cloned so a caller outside the
+/// registry's lock can resolve against it.
+///
+/// `mount_listing` is the same call one level up -- it answers each mount as a
+/// record -- and this answers the table itself, for a caller that needs to
+/// *resolve* a path rather than print one.  The boot's `/service` read is that
+/// caller: it asks the filesystem behind the mount, which needs the table and
+/// not a list of its entries.
+pub fn mounted_table() -> Option<alloc::sync::Arc<fs::MountTable>> {
+    REGISTRY
+        .lock()
+        .as_ref()
+        .and_then(|table| table.namespace().cloned())
+}
+
 pub fn mount_listing() -> Option<alloc::vec::Vec<fs::MountInfo>> {
     REGISTRY
         .lock()
