@@ -1117,8 +1117,20 @@ impl BtrfsVolume {
         // The node fields a chunk item needs: its `chunk_tree_uuid` is the
         // volume's, and it is read off a node rather than the superblock
         // because that is where the format keeps it.
-        let chunk_bytes = reader.read(chunk_at, node_size)?.2;
-        let fields = fs::fields_of(&chunk_bytes).ok_or(Error::InvalidArgument)?;
+        // The stripe's `dev_uuid` is the **device's**, not the chunk tree's.
+        // Measured, and it is the field that decides whether a reader finds
+        // the device at all: a chunk written with the chunk-tree uuid makes
+        // `btrfs check` answer `device 1 is missing` and stop, because it
+        // matches stripes against devices by this uuid.  It lives in the
+        // superblock's `dev_item`, 66 bytes in.
+        let dev_uuid = {
+            let mut raw = [0u8; fs::SUPERBLOCK_SIZE];
+            fs::read_superblock_bytes(&self.devices[0], &mut raw)?;
+            let at = super::types::SUPERBLOCK_DEV_ITEM_OFFSET + 66;
+            raw[at..at + 16]
+                .try_into()
+                .map_err(|_| Error::InvalidArgument)?
+        };
         let read_items = |at: u64| -> core::result::Result<Vec<fs::LeafItem>, Error> {
             fs::items_of(&reader.read(at, node_size)?.2, node_size)
         };
@@ -1130,7 +1142,7 @@ impl BtrfsVolume {
             &read_items(fst_root.root_bytenr)?,
             &self.device_extents()?,
             self.sb.total_bytes,
-            fields.chunk_tree_uuid,
+            dev_uuid,
             1,
             logical_start,
             length,

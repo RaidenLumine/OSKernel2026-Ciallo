@@ -4088,9 +4088,20 @@ bootstrap cannot see it.
 
 Two versions of `commit_chunk` were written and reverted: the first would have
 produced a volume whose new group reads back as `None`, the second a volume
-`btrfs check` cannot open.  What the next attempt needs is a block allocator for
-the **system** chunk, which is a narrower question than `choose_metadata_block`
-answers.
+`btrfs check` cannot open.  A third attempt found the reason for that: **a
+chunk stripe's `dev_uuid` is the device's uuid, not the chunk tree's.**  The
+planner passed the chunk-tree uuid, so the new chunk named its stripe with
+something no device matched, and `btrfs check` answered `device 1 is missing`
+and stopped before checking anything.  Patching that one field in a produced
+image made both messages vanish and the check reach the extent tree, which is
+how the cause was confirmed rather than guessed.  The planner takes the device
+uuid now, from the superblock's `dev_item` 66 bytes in, and the real-volume
+test asserts it: zeroing the uuid fails that test.
+
+With the uuid fixed the judge reports ref and backref mismatches for the six
+leaves a chunk transaction moves -- `ref mismatch`, `has no backref item in
+extent tree`, `owning root ... has no tree block found` -- so what remains is
+the extent tree's bookkeeping for moved leaves, not the chunk's own items.
 
 What the planning half proves is the items are right by the format's arithmetic
 as this driver reads it.  It does **not** prove a volume carrying them is

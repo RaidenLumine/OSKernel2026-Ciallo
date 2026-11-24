@@ -356,9 +356,21 @@ yet.**  The steps below are in the tree; the transaction is not.
   3. **A new chunk's logical address has to follow the chunks already present**,
      because `btrfs check` derives what it can address from those spans.
 
-  Even with all three corrected the transaction did not produce a volume
-  `btrfs check` accepts: it reported `device 1 is missing` and stopped, and the
-  cause was not found in the time the attempt had.  Every structure that was
+  4. **A chunk stripe's `dev_uuid` is the device's uuid, not the chunk tree's.**
+     The planner passed `fields.chunk_tree_uuid`, so the new chunk named its
+     stripe with the wrong uuid, and `btrfs check` matched no device for it:
+     `device 1 is missing`, then `dev extent ... beyond device boundary 0`, then
+     it stopped before checking anything.  This was found by patching the field
+     in a produced image and re-running the judge: the two messages vanished
+     and the check reached the extent tree.  The uuid is the superblock's
+     `dev_item.uuid`, 66 bytes into the device item.
+
+  Even with all four corrected the transaction did not produce a volume
+  `btrfs check` accepts: with the uuid fixed the judge reports ref and backref
+  mismatches for the leaves the transaction moved -- `ref mismatch`, `has no
+  backref item in extent tree`, `owning root ... has no tree block found` --
+  so the extent tree's bookkeeping for six moved leaves is the remaining work,
+  not the chunk's own items.  Every structure that was
   inspected was right -- the chunk tree's five items, its `DEV_ITEM`, its
   checksum, the superblock's `chunk_root` and generations, the device tree's
   six `DEV_EXTENT`s, and `sys_chunk_array` byte for byte -- so the next attempt

@@ -3246,7 +3246,7 @@ fn a_real_volume_plans_a_chunk_from_its_own_trees() {
     let path = std::env::var("PROTOFIRE_BTRFS_IMAGE").expect("the volume path");
     let image = std::fs::read(&path).expect("read the volume");
     let device: Arc<dyn BlockDevice> = MemoryBlockDevice::new("plan", image, false);
-    let volume = BtrfsVolume::open(vec![device]).expect("open");
+    let volume = BtrfsVolume::open(vec![device.clone()]).expect("open");
 
     // Above every chunk this volume has, which the plan refuses if it overlaps.
     let start = 0x4000_0000u64;
@@ -3270,6 +3270,22 @@ fn a_real_volume_plans_a_chunk_from_its_own_trees() {
     assert_eq!(
         u64::from_le_bytes(chunk.data[0..8].try_into().unwrap()),
         0x4000
+    );
+
+    // The stripe's `dev_uuid` is the **device's**, not the chunk tree's.  This
+    // is the field that decides whether a reader finds the device at all: a
+    // chunk written with the chunk-tree uuid made `btrfs check` answer
+    // `device 1 is missing` and stop before it checked anything.  Asserted
+    // against the superblock's own `dev_item.uuid`, which is where a reader
+    // looks for it.
+    let mut raw = [0u8; super::types::SUPERBLOCK_SIZE];
+    crate::btrfs::fs::read_superblock_bytes(&device, &mut raw).expect("superblock bytes");
+    let at = super::types::SUPERBLOCK_DEV_ITEM_OFFSET + 66;
+    let device_uuid: [u8; 16] = raw[at..at + 16].try_into().unwrap();
+    assert_eq!(
+        chunk.data[64..80],
+        device_uuid,
+        "the stripe names the device by its own uuid"
     );
 
     // The device location is inside the device, and no extent covers it.
