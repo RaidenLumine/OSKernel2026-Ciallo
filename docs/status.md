@@ -4236,8 +4236,8 @@ should be.  The writer lives in `fs/src/partition.rs` beside the reader, so one
 opinion about the format writes the table the same crate's reader takes apart.
 
 **Three foreign judges.**  `sh scripts/check-ext4-image.sh` is the third, and
-the one the roadmap's "load-bearing" argument asked for: `mke2fs` makes a
-volume, `debugfs` injects a file this tree never wrote, the driver reads it and
+the one the roadmap's format question asked for: `mke2fs` makes a volume,
+`debugfs` injects a file this tree never wrote, the driver reads it and
 creates one of its own, and `e2fsck -fn` with `debugfs` judge the result.  It
 found three real defects that no fixture could, because every ext4 fixture is a
 volume `Ext4Volume::make` wrote and the reader agreed with the writer by

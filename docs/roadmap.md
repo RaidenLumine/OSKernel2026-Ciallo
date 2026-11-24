@@ -49,8 +49,9 @@ read one sentence too few, which is why the two answers are stated apart.
 A third answer follows from the same distinction: some questions are not
 asked until the migration is over, because until then a format or a mechanism
 is being brought over rather than chosen.  [After the
-migration](#after-the-migration) keeps those, the largest being which of the
-ten formats a machine would actually have to read.
+migration](#after-the-migration) keeps those.  It held one, which of the ten
+formats a machine would actually have to read, and that one is answered: all
+ten stay.
 
 ## The measurement, and when it was taken
 
@@ -386,19 +387,26 @@ The day a row goes from "none" to "done" it comes off this file and
 
 ## After the migration
 
-Decisions that cannot be taken yet, and are written down so that the end of
-the migration is not mistaken for the end of the questions.  Nothing here is
-owed: the migration is what these wait for, and a level that finished did not
-settle any of them.
+Questions that cannot be answered yet, and are written down so that the end of
+the migration is not mistaken for the end of them.  Nothing here is owed: the
+migration is what these wait for, and a level that finished did not settle any
+of them.  The one this section opened with is now answered, and its entry says
+so rather than disappearing, because a suggestion withdrawn is worth more to a
+reader than a section that looks as though it never asked.
 
-### Which of the ten formats a machine would have to read
+### All ten formats stay
 
-Level 6 moved ten formats and gave every one of them a write.  Which of the
-ten a kernel needs is a different question, and it is answerable only after
-the migration finishes, because until then each format is being brought over
-rather than chosen.
+This section used to ask which of the ten formats a machine would actually
+have to read, and it recorded a suggestion to cull three of them.  **That
+suggestion is withdrawn, and the ten stay.**  The question is not answered by
+what a boot opens: a format in this tree is a driver that reads and writes
+volumes a machine meets, and the last several RFCs of Level 6 are the work of
+making each one answer, so deleting one would delete working code and the
+evidence with it.  None of them is a placeholder, and none carries a
+same-purpose twin whose removal would remove a decision.
 
-The measurement, from the tree rather than from memory:
+The measurement that used to surround the suggestion is kept because it says
+something about the ten that is true, not because it argues for a cut:
 
 - **The kernel image opens two of them.**  `iso9660` at `/cdrom` and `btrfs`
   at `/btrfs`; the other eight are reached from the host suite and from no
@@ -411,22 +419,11 @@ The measurement, from the tree rather than from memory:
   `scripts/check-ntfs-image.sh` names in its own
   header as the weakness it was written to remove.
 
-What that suggests is a suggestion, not a decision:
-
-- **Load-bearing.**  `fat32`, because every UEFI system partition is one;
-  `iso9660`, the only removable-media format a boot here already mounts; and
-  `ext4`, the default a Linux-adjacent kernel is asked to read.  The first two
-  are also the least judged: `fat32` has no judge that did not write the
-  volume and no boot that mounts it, and `iso9660`'s judge is the boot, on a
-  disc this tree builds.  `ext4` and `btrfs` have their foreign judges now, and
-  `ntfs` had one first.
-- **Overlapping.**  `squashfs` and `erofs` are both read-only compressed
-  release formats serving the same purpose, each writing one block at most.
-  Keeping both is the clearest redundancy among the ten.
-- **Narrow.**  `exfat` is the thinnest driver here at six tests and `fat32`
-  covers almost every purpose it serves.  `f2fs` is a flash-oriented format a
-  general kernel rarely meets.  `xfs`'s write scope is a file's existing
-  extents, which makes it a reader with a caveat.
+What that measurement argues for is not a cut but a **judge**: a format is
+better proved by the tool that owns it than by a fixture its own driver built,
+and the seven without one are where that work lies, `fat32` and `iso9660`
+first because they are the ones a machine meets before it reaches a filesystem.
+It is not owed by a level, and no format's absence is a plan.
 
 **The absence one level down is closed.**  There was no partition table
 parser, so even a perfect `ext4` driver could not mount the second partition of
