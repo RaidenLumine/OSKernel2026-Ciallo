@@ -328,7 +328,7 @@ The two attempts before the last were reverted rather than kept.  Their record
 is the list above: each rule is something a volume `btrfs check` wrote taught,
 and none of them is visible in the format's prose.
 
-## Unresolved questions## Unresolved questions
+## Unresolved questions
 
 - **Whether a `single` chunk should be the only shape.**  This document makes
   `single` chunks and says why.  A second device, or a volume with room for
