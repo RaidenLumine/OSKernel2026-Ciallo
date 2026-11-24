@@ -414,13 +414,13 @@ What that suggests is a suggestion, not a decision:
   general kernel rarely meets.  `xfs`'s write scope is a file's existing
   extents, which makes it a reader with a caveat.
 
-**The larger absence sits one level down.**  There is no partition table
-parser, so even a perfect `ext4` driver cannot mount the second partition of a
-real disk: every device this boot mounts is one filesystem from its first
-byte.  That is what stands between this tree and a machine with a real disk,
-and it is worth more than any single added format.  It is recorded as an
-absence rather than owed, for the reason [Not in this
-tree](#not-in-this-tree) gives about the same 68K module.
+**The absence one level down is closed.**  There was no partition table
+parser, so even a perfect `ext4` driver could not mount the second partition of
+a real disk.  `fs/src/partition.rs` reads an MBR, the EBR chain behind an
+extended one, and a GPT, and `scripts/check-partition-image.sh` proves it on
+tables `sfdisk` wrote -- which is how the IEEE-vs-Castagnoli checksum and the
+inclusive `last_lba` were found.  What remains is the boot using it: every mount
+in this tree still takes one device from its first byte.
 
 ## The order
 

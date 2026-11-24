@@ -50,6 +50,7 @@ pub mod fuse;
 pub mod iso9660;
 pub mod mount;
 pub mod ntfs;
+pub mod partition;
 pub mod path;
 pub mod profiler;
 pub mod pyrofs;

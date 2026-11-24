@@ -4191,6 +4191,25 @@ and mount it, so no test depends on an image nobody rebuilt:
 - `cargo test -p fs xfs`, `squashfs`, `erofs`, `btrfs`, 16, 46, 26 and 37, and
   Btrfs has nine more `#[ignore]`d that the image check below drives.
 
+**A disk's partition table is read.**  `fs/src/partition.rs` answers an MBR's
+four primaries, the EBR chain behind an extended one, and a GPT's entries.  It
+is what stands between this tree and a real disk: every filesystem here mounts
+one device from its first byte, and a real disk holds a table first.
+
+The layouts were measured, and the measurement corrected two things a first
+draft had wrong.  A **GPT's checksum is the IEEE CRC32**, not the Castagnoli
+one Btrfs uses -- a host fixture built with the wrong function agreed with
+itself and passed, and the table `sfdisk` wrote was refused until it was
+switched.  And a GPT entry's `last_lba` is **inclusive**, so a count is one more
+than the difference, while an MBR entry names a count directly: one arithmetic
+for both is wrong by one sector on every GPT partition.
+
+Run here:
+
+```
+partition image check passed: read an MBR and a GPT sfdisk wrote, each at the start and size sfdisk printed
+```
+
 **Three foreign judges.**  `sh scripts/check-ext4-image.sh` is the third, and
 the one the roadmap's "load-bearing" argument asked for: `mke2fs` makes a
 volume, `debugfs` injects a file this tree never wrote, the driver reads it and
