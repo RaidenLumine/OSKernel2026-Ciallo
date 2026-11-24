@@ -123,14 +123,18 @@ sizes maintained by hand is wrong within a month, and this one was.  Two
 commands answer what it used to:
 
 ```sh
-sh scripts/check-crate-tests.sh            # every crate, its lines, its tests
+sh scripts/check-crate-tests.sh            # every crate, its tests
 sh scripts/check-layering.sh               # the crates and their layers
+find . -name '*.rs' -not -path './target/*' -not -path './vendor/*' \
+  | xargs cat | wc -l                      # the tree's size in lines
 ```
 
-The tree is 222,514 lines of Rust across 47 crates, which is
-`find . -name '*.rs' -not -path './target/*' -not -path './vendor/*' | xargs cat | wc -l`
-and not the census's sum: that one walks each crate's directory and so counts
-the three machine crates twice, inside `arch/` and on their own.
+The tree's size is the third command's answer, which is why none is written
+here: the paragraph above says a hand-maintained count is wrong within a month,
+and this sentence carried one that was.  The crate count is the stable half,
+47, which `check-crate-tests.sh` states and holds still.  Its number and the
+third command's differ because the census walks each crate's directory and so
+counts the three machine crates twice, inside `arch/` and on their own.
 
 ### The foundation
 
@@ -261,15 +265,20 @@ is the old module's, and "absent" means a search of this tree finds no
 implementation, not that the name is spelled differently.  The command that
 finds candidates is at the end of the section.
 
-**Storage-adjacent machinery** (old `fs/`): partition tables (68K), an
-installer (52K), LUKS2 (32K) and the crypto device it opens (8K), a device
-filesystem (20K), and the two arithmetic modules the installer used -- the
-image layout and the write locations.  This tree has one volume the boot
-builds and formats through PyroFS, and nothing that would manage a disk an
-installer had laid out.  None of these is a level, and each would need a
-device model this tree has not decided it wants.  The partition table is also
-the one absence with a bearing on the formats this tree *does* have, which
-[After the migration](#after-the-migration) takes up.
+**Storage-adjacent machinery** (old `fs/`): an installer (52K), LUKS2 (32K)
+and the crypto device it opens (8K), a device filesystem (20K), and the two
+arithmetic modules the installer used -- the image layout and the write
+locations.  This tree formats the two volumes a boot needs -- PyroFS and Btrfs
+-- and mounts them, and has nothing that would manage a disk an installer had
+laid out.  None of these is a level, and each would need a device model this
+tree has not decided it wants.
+
+**The partition table left this list.**  It was cited here at 68K and it is the
+one absence this page called worth more than any added format.  `fs/src/partition.rs`
+reads an MBR, the EBR chain behind an extended one and a GPT, writes a GPT, and
+the x86_64 boot mounts `/data` from a partition; [After the
+migration](#after-the-migration) records the step and what it means for the
+formats this tree has.
 
 **Network protocols** (old `network/`): SCTP (32K), multipath routing (56K),
 WireGuard (56K), PPP (48K) and PPPoE (24K), mDNS (12K), NTP (8K) and the
@@ -391,21 +400,26 @@ rather than chosen.
 
 The measurement, from the tree rather than from memory:
 
-- **The kernel image opens three of them.**  `pyrofs` at `/` and `/data`,
-  `iso9660` at `/cdrom`, `btrfs` at `/btrfs`.  The other seven are reached
-  from the host suite and from no boot.
-- **Two have a judge that did not write the volume**: `btrfs check
-  --check-data-csum`, and `mkntfs` with `ntfscp`, behind nine and two ignored
-  tests.  The other eight are tested against fixtures their own drivers
-  build, which is the shape `scripts/check-ntfs-image.sh` names in its own
+- **The kernel image opens two of them.**  `iso9660` at `/cdrom` and `btrfs`
+  at `/btrfs`; the other eight are reached from the host suite and from no
+  boot.  The other two mounts a boot makes are `pyrofs` at `/` and `/data` and
+  `tmpfs` at `/tmp`, and those are this tree's own, not among the ten.
+- **Three have a judge that did not write the volume**: `btrfs check
+  --check-data-csum`, `mkntfs` with `ntfscp`, and `mke2fs` with `debugfs` and
+  `e2fsck`, behind twelve, two and one ignored tests.  The other seven are
+  tested against fixtures their own drivers build, which is the shape
+  `scripts/check-ntfs-image.sh` names in its own
   header as the weakness it was written to remove.
 
 What that suggests is a suggestion, not a decision:
 
 - **Load-bearing.**  `fat32`, because every UEFI system partition is one;
   `iso9660`, the only removable-media format a boot here already mounts; and
-  `ext4`, the default a Linux-adjacent kernel is asked to read.  `ntfs` needs
-  nothing: it is the best-judged of the ten already.
+  `ext4`, the default a Linux-adjacent kernel is asked to read.  The first two
+  are also the least judged: `fat32` has no judge that did not write the
+  volume and no boot that mounts it, and `iso9660`'s judge is the boot, on a
+  disc this tree builds.  `ext4` and `btrfs` have their foreign judges now, and
+  `ntfs` had one first.
 - **Overlapping.**  `squashfs` and `erofs` are both read-only compressed
   release formats serving the same purpose, each writing one block at most.
   Keeping both is the clearest redundancy among the ten.
@@ -485,8 +499,9 @@ writable, so a boot builds a Btrfs volume, writes through `/btrfs` and reads
 the write back -- the last of these levels' work, and the one that had been
 outstanding longest.  Closed is the level, not every question about the
 format: [RFC 0019](rfcs/0019-let-btrfs-grow-a-chunk-when-a-group-fills.md)
-proposes growing a chunk when a group fills, which is scope past what a level
-asked for rather than a gap in it.
+lets Btrfs grow a chunk when a group fills, and it is **implemented** -- a
+volume it grows is one `btrfs check` accepts -- which is scope past what a
+level asked for rather than a gap in it.
 
 ### Level 7, the drivers, and Level 7.5, the defects
 
