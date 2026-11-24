@@ -34,12 +34,15 @@ survived every green gate is itself worth stating: the boot's programs are this
 tree's, and nothing in it ever handed the kernel a pointer, an ELF or a fault it
 did not mean.  Each one is stated below with its code site, its severity, and
 what closed it; `docs/roadmap.md`'s Level 7.5 keeps the list and the rule the
-level left behind.
+level left behind.  A fourth engineering item was found while fixing the fifth
+defect and is recorded with them, so this section's headings say four.
 
-All five are fixed, the retired-space bound that followed them is fixed, and so
-are the three engineering findings.  One item is open and it is the class rather
-than an instance: nothing here runs a hostile program, so the next defect of this
-kind will also survive a green gate.  It is listed under Open with the reason.
+All five are fixed, and so are the four engineering findings: the three the
+contributor reported and the retired-space bound, which was part of the fifth
+kernel defect and needed its own change once it was understood.  One item is
+open and it is the class rather than an instance: nothing here runs a hostile
+program, so the next defect of this kind will also survive a green gate.  It is
+listed under Open with the reason.
 
 **Fixed.**
 
@@ -106,7 +109,8 @@ kind will also survive a green gate.  It is listed under Open with the reason.
   program this tree does not ship, hands the kernel a bad pointer, a shaped ELF
   and a fault handler that faults, and expects a refusal rather than a stop.
   That needs a way to produce such an image, which the tree does not have yet.
-  It is the one finding of the eight with no commit behind it.
+  It is the one item in this section with no commit behind it.
+
 **Engineering, all four closed.**
 
 - **The retired-space array held eight.**  Fixed by making "no CPU holds the
@@ -3651,11 +3655,14 @@ address form and its own number.
 
 ## The filesystems
 
-Ten filesystems are in `fs/src/` and none of them is mounted by a boot: the
-boot's three are PyroFS, tmpfs and the ISO 9660 disc, because those are the
-ones a demonstration needs.  The ten are proven by the host suites and by one
-harness, and the evidence is named here so a reader can re-run it rather than
-take the word "ported".
+Ten filesystems are in `fs/src/` and **two of them are mounted by a boot**:
+the ISO 9660 disc at `/cdrom` and the Btrfs volume the boot builds at
+`/btrfs`.  The rest of the boot's namespace is this tree's own -- PyroFS at
+`/` and `/data`, tmpfs at `/tmp` -- so eight of the ten are reached from the
+host suite and from no boot.  The ten are proven by the host suites and by
+three harnesses that make the volume with the format's own tool, and the
+evidence is named here so a reader can re-run it rather than take the word
+"ported".
 
 **All ten formats write, in four different scopes, and the FUSE client is
 the protocol.**  `ext4`, `f2fs`, `fat32`, `exfat`, `iso9660` and `ntfs`
@@ -4178,7 +4185,8 @@ and mount it, so no test depends on an image nobody rebuilt:
 
 - `cargo test -p fs ext4`, 15 tests, a formatter that writes the superblock
   and the group descriptors so a test needs no host tool, and the JBD2 journal
-  replayed and then written.
+  replayed and then written; one more is `#[ignore]`d and driven by
+  `scripts/check-ext4-image.sh`.
 - `cargo test -p fs f2fs`, 11 tests, the segment, node and data paths plus
   the two checkpoint copies.
 - `cargo test -p fs fat32` and `exfat`, 9 and 6, including FAT12's 12-bit
@@ -4188,8 +4196,8 @@ and mount it, so no test depends on an image nobody rebuilt:
 - `cargo test -p fs ntfs`, 106, over a fixture built to the structures the
   write path touches; two more are `#[ignore]`d and driven by the harness
   below.
-- `cargo test -p fs xfs`, `squashfs`, `erofs`, `btrfs`, 16, 46, 26 and 37, and
-  Btrfs has nine more `#[ignore]`d that the image check below drives.
+- `cargo test -p fs xfs`, `squashfs`, `erofs`, `btrfs`, 16, 46, 26 and 55, and
+  Btrfs has twelve more `#[ignore]`d that the image check below drives.
 
 **A disk's partition table is read.**  `fs/src/partition.rs` answers an MBR's
 four primaries, the EBR chain behind an extended one, and a GPT's entries.  It
