@@ -75,8 +75,6 @@ BOOTABLE_MACHINES="x86_64 aarch64 riscv64 riscv64-aia"
 # runs p3 without it.
 NO_BOOT="${VERIFY_NO_BOOT:-0}"
 
-NO_BOOT="${VERIFY_NO_BOOT:-0}"
-
 step() {
     printf '==> verify[%s]: %s\n' "$VERIFY_TIER" "$1"
 }
