@@ -61,12 +61,6 @@ use core::sync::atomic::Ordering;
 /// them.  The work itself takes its own locks.
 static PENDING: AtomicBool = AtomicBool::new(false);
 
-/// How many times a tick asked and the work was done, for a boot line.
-///
-/// A count rather than a flag because the question a reader asks is "is this
-/// running", and one drain at boot would answer a flag yes for ever.
-static RAN: AtomicBool = AtomicBool::new(false);
-
 /// Ask for the device work: called from the timer interrupt.
 ///
 /// One atomic store and nothing else.  It takes no lock, allocates nothing and
@@ -75,14 +69,14 @@ pub fn request() {
     PENDING.store(true, Ordering::Release);
 }
 
-/// Whether work is waiting, for a host test or a boot line to read.
+/// Whether work is waiting.
+///
+/// Only the tests below ask: a boot has nothing to say about this that its
+/// lines do not already say, and an accessor nobody calls is the dead code
+/// this tree refuses elsewhere.  It is not `#[cfg(test)]` because a reader
+/// following [`request`] should be able to see what the flag means.
 pub fn pending() -> bool {
     PENDING.load(Ordering::Acquire)
-}
-
-/// Whether the work has run at least once.
-pub fn ran() -> bool {
-    RAN.load(Ordering::Acquire)
 }
 
 /// Do the deferred work if a tick asked for it.
@@ -91,20 +85,20 @@ pub fn ran() -> bool {
 /// runs once per request however many ticks land while it runs, and a request
 /// that arrives mid-drain sets the flag for the next pass.
 pub fn run() {
-    if !PENDING.swap(false, Ordering::Acquire) {
-        return;
-    }
-    RAN.store(true, Ordering::Release);
-
-    #[cfg(target_os = "none")]
-    {
-        // The controller's event ring and the second input device.  Each
-        // takes a lock a process-context path also takes and each can
-        // allocate, which is why neither may run in the interrupt.  The
-        // services' poller is **not** here: it is what wakes a parked task, so
-        // it has to run on the tick -- see `interrupts::handle`.
-        crate::xhci::poll();
-        crate::virtio_input::poll();
+    // The swap is the whole guard: on a host there is no device to poll, and
+    // an early `return` there would be the one statement the target build does
+    // not need.
+    if PENDING.swap(false, Ordering::Acquire) {
+        #[cfg(target_os = "none")]
+        {
+            // The controller's event ring and the second input device.  Each
+            // takes a lock a process-context path also takes and each can
+            // allocate, which is why neither may run in the interrupt.  The
+            // services' poller is **not** here: it is what wakes a parked task,
+            // so it has to run on the tick -- see `interrupts::handle`.
+            crate::xhci::poll();
+            crate::virtio_input::poll();
+        }
     }
 }
 
