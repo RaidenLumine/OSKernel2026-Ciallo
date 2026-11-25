@@ -152,6 +152,7 @@ pub const DEFAULT_ENVIRONMENT: &[u8] = b"PATH=/bin";
 /// to forget.
 #[cfg(target_os = "none")]
 pub fn serve(call: arch::CallFrame, frame: &mut arch::Context) -> arch::CallOutcome {
+    crate::deferred::run();
     serve_inner(call, frame)
 }
 
