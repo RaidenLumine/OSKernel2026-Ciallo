@@ -64,6 +64,7 @@ pub mod boot_pages;
 pub mod console;
 pub mod console_screen;
 pub mod cpus;
+pub mod deferred;
 pub mod devfs;
 pub mod devices;
 pub mod epoll;

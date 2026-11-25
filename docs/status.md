@@ -64,11 +64,11 @@ the first of these findings whose evidence is a gate rather than a reading.
 Fixing it turned up two more defects on the same path, and they are recorded
 with it below.
 
-A later reading found three more defects.  One, the `/proc/mounts` deadlock, is
-recorded under Fixed below; the other two are open, and
-[Open defects](#open-defects) states them.  This section is the record of what
-a contributor reported and what closed it; a reader looking for what is still
-wrong should read both.
+A later reading found three more defects, and all three are fixed: the
+`/proc/mounts` deadlock is under Fixed below, and the other two -- a lock order
+and the timer interrupt's device work -- are under [the two defects that were
+open](#the-two-defects-that-were-open).  This section is the record of what a
+contributor reported and what closed it.
 
 **Fixed.**
 
@@ -208,36 +208,70 @@ wrong should read both.
   boot runs is a path no gate has exercised, and the `/proc/mounts` read was
   the first defect that reading found.
 
-## Open defects
+## The two defects that were open
 
-Two defects are open.  A third, the `/proc/mounts` deadlock, was found in the
-same reading and is recorded under Fixed above.  Each open one names the path,
-the reason no gate caught it, and what would close it.  They are not missing
-modules, so the groups in
-[`docs/roadmap.md`](roadmap.md#not-in-this-tree) are not where they belong;
-the roadmap's own [Open defects](roadmap.md#open-defects) carries the plan.
+Both are fixed, and both were found by reading rather than by a boot.  They are
+recorded here because what closed them is a change of shape rather than a
+bug fix, and the shapes are what a reader needs.
 
-**The registry's lock and the scheduler's can be taken in opposite orders.**
-`SystemInfo`, `Mmap`, `Munmap`, `Brk` and `ReclaimPages` run under the
-registry's lock and call into the scheduler; `fork_current` and `exec_current`
-hold the scheduler's lock and take the registry's, through `inherit` and
-`read_file`.  Two CPUs can hold one each and wait for the other.  It is the
-same shape as the local-socket deadlock the network section records, and that
-fix removed a wake rather than the edge.  `/proc/processes` is a third path in
-the same direction.  No boot has been measured deadlocking here, which is why
-this is open rather than fixed; the next change should state a lock order and
-measure it before the tree grows a second consumer that takes both.
+**The registry's lock and the scheduler's could be taken in opposite orders.**
+Both are `sync::Mutex`: interrupt-masking and not reentrant, so a task that
+took them one way and then the other spun for ever on one CPU, and two CPUs
+doing it each waited for the other.  The registry's side taking the
+scheduler's is **allowed and stays** -- a handler that asks who owns a
+descriptor, what the current directory is or whether a signal is pending does
+it.  What was wrong was the other direction: `fork_current`, `exec_current` and
+`spawn_process` held the scheduler's lock and then took the registry's, through
+`syscall::inherit`, `syscall::read_file` and `syscall::close_on_exec`.
 
-**The timer interrupt does device work while its comment says it does not.**
-`kernel/src/interrupts.rs` says nothing in `handle` allocates or blocks, and
-the timer branch then calls `xhci::poll`, `virtio_input::poll` and
-`service::poll_all`.  A hotplug event reaches `enumerate_port` and
-`read_config_descriptor`, which allocate; every virtio-input event writes a
-console line.  The design question, a softirq or the polling the tree has, is
-recorded under [Not in this tree](roadmap.md#not-in-this-tree).  What was not
-recorded is that the comment is false.  Closing it is either moving the work
-out of the interrupt or making the comment and the polling path's bound the
-truth.
+The fix takes those three **before** the lock.  `Scheduler::build_image_space`
+is a builder -- file, loader, frames, pool, no scheduler -- so `exec_current`
+and `spawn_process` build the image first and hand it in; `fork_current`
+answers the child's pid and the parent's, and the caller copies the
+descriptors; `exec_current` closes its close-on-exec descriptors before the
+lock and logs the count there.  The order is written at both locks
+(`scheduler::with_scheduler` and the `REGISTRY` static), which is where a
+reader will look.
+
+**No gate exercises it, and that is stated rather than hidden.**  No boot has
+ever been measured deadlocking here, and none will be now: the edge is gone.
+What a boot proves is that the three mechanisms still work after moving --
+`forked process N inherited K descriptor(s)`, `process N exec'd`, and the
+close-on-exec count, all required lines.  What a boot cannot prove is the
+absence of an ordering, which is why the change names the order in the code
+rather than inventing a measurement that would not have found the old shape
+either.
+
+**The timer interrupt did device work while its comment said it did not.**
+`interrupts::handle` said nothing in it allocates or blocks; it then called
+`xhci::poll`, `virtio_input::poll` and `service::poll_all`.  A hotplug reaches
+`enumerate_port`, which allocates a device context and an endpoint ring;
+`virtio_input` allocates a boxed buffer per event; and `xhci::poll` takes a
+`spin::Mutex` that `usb_msd`'s transfers hold across spins of up to ten
+million iterations, so a tick landing in one of those spun for ever on a lock
+the interrupted code could not release.
+
+The two **device** polls moved to `kernel/src/deferred.rs`: the tick sets an
+atomic flag, and `deferred::run` does the work from program context, after
+every system call and between the idle loop's waits.  The flag is swapped
+rather than cleared, so a request arriving mid-drain is serviced on the next
+pass.
+
+**The services' poller stayed in the tick**, and the reason is a measurement
+rather than a preference: it is what wakes a parked task.  Moving it out was
+tried and the boot stopped at `a block submit waits for its device` -- a task
+parked on a completion is not calling anything, so nothing polled, so the
+completion was never taken and no program context came back.  Only the two
+polls that allocate and take device locks are deferred.
+
+**Where the drain runs was measured too.**  After the syscall answered was the
+first version: two boots in eight reached the shell's prompt without the byte
+the gate types, because each read found the queue as it had been a moment
+earlier.  Draining **before** the handler is 13 boots of 13 clean, and
+`deferred::run` removed from both call sites fails three boots of three on
+`[hid  ] keyboard report: modifiers=`.  Each drain alone is redundant, which
+is defence in depth and not a hole: the idle loop covers a boot with nothing
+running, and the syscall covers a boot with something running.
 
 ## What every machine does
 

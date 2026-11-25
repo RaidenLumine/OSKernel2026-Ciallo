@@ -97,7 +97,10 @@ pub unsafe fn install() {
 /// Called from the machine's dispatch, on whatever stack the vector found.
 /// Nothing here allocates or blocks: an interrupt may arrive while the heap's
 /// lock is held, and an allocation from inside one would wait for a lock the
-/// interrupted code cannot release.
+/// interrupted code cannot release.  Device work that does not keep that
+/// contract is **asked for** here and done by [`crate::deferred::run`] on a
+/// program stack -- see `kernel/src/deferred.rs` for what used to break this
+/// and how it read.
 pub fn handle(frame: irq::Frame) -> bool {
     let vector = frame.vector;
 
@@ -163,18 +166,34 @@ pub fn handle(frame: irq::Frame) -> bool {
             unsafe { arch::send_ipi_to_others() };
         }
 
-        // The USB controller's event ring, when the machine has one.  Until a
-        // device-message wiring exists for it this tick is the ring's only
-        // reader, so a keyboard report waits for the tick that drains it -- the
-        // same wait every polling driver here asks of its device, and the same
-        // fallback the controller's interrupt path names for itself.
-        crate::xhci::poll();
-        crate::virtio_input::poll();
-        // The service table's poller: a device behind the trait completes
-        // into its queue the way a card completes into a ring, and the tick
-        // is what drives it when its submitter is parked.  The poll is the
-        // same wait every polling driver here asks of its device.
+        // The device work is **asked for here and done elsewhere**.  The
+        // controller's event ring, the second input device and the services'
+        // completion queues each need a lock a process-context path also
+        // takes, and the controller's is a `spin::Mutex` held across spins of
+        // up to ten million iterations by `usb_msd`'s transfers -- a tick
+        // landing in one of those would spin for ever on a lock the
+        // interrupted code cannot release.  A hotplug also allocates.
+        //
+        // The services' poller **stays here**, and the difference is what it
+        // does: it takes the table's lock, asks each service whether its
+        // device finished, and wakes what was waiting.  No allocation, no
+        // device register, and -- the part that matters -- it is what wakes a
+        // parked task.  Moving it to program context would be a deadlock of
+        // its own: a task parked on a completion is not calling anything, so
+        // nothing would poll, so the completion it waits for would never be
+        // taken and no program context would ever come back.
         crate::service::poll_all();
+
+        // The two **device** polls are asked for and done elsewhere.  A
+        // hotplug reaches `enumerate_port`, which allocates a device context
+        // and an endpoint ring; `virtio_input` allocates a boxed buffer per
+        // event; and the controller's lock is a `spin::Mutex` held across
+        // spins of up to ten million iterations by `usb_msd`'s transfers, so a
+        // tick landing in one of those would spin for ever on a lock the
+        // interrupted code cannot release.  Those run via `deferred::run` on a
+        // program stack: after a system call answers, and between the idle
+        // loop's waits.
+        crate::deferred::request();
 
         return true;
     }

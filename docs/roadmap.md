@@ -217,8 +217,8 @@ it landed.  The table at the top says every level is complete, and
 [Not in this tree](#not-in-this-tree) is the other answer to a different
 question: what the old tree carried and this one does not, in four groups,
 none of which any level names.  The levels being done is not the same as the
-tree being defect-free: three defects were found by reading the kernel, one is
-fixed and two are open, and [Open defects](#open-defects) is where they are.
+tree being defect-free: three defects were found by reading the kernel, all
+three are fixed, and [Open defects](#open-defects) is where they are recorded.
 
 - **Threads.**  [RFC 0018](rfcs/0018-let-a-process-have-a-second-thread.md) is
   **Implemented**: `ThreadSpawn` starts a second task in the caller's process,
@@ -247,34 +247,27 @@ with what it is and what it would take.
 
 ### Open defects
 
-**Two, and none is a missing module.**  Three were found by reading the kernel
-after the synthetic filesystems landed; the first, the `/proc/mounts`
-self-deadlock, is fixed and recorded under Fixed in `docs/status.md`.  A defect
-is not a level and not an absence, so it is neither work this page scheduled
-nor a group under [Not in this tree](#not-in-this-tree); it is a claim in the
-tree that is not true today.  `docs/status.md`'s
-[Open defects](status.md#open-defects) states the same two in the census's own
-terms, with the code paths.
+**None.**  Three were found by reading the kernel after the synthetic
+filesystems landed, and all three are fixed.  A defect is not a level and not
+an absence, so it was never work this page scheduled nor a group under
+[Not in this tree](#not-in-this-tree); it is a claim in the tree that was not
+true, and this section existed to say so.  `docs/status.md`'s [The two defects
+that were open](status.md#the-two-defects-that-were-open) carries the code
+paths, the shapes the fixes took, and what each measurement showed.
 
-- **The registry's lock and the scheduler's can be taken in opposite orders.**
-  `SystemInfo` and the four memory calls take the scheduler under the
-  registry; `fork` and `exec` take the registry under the scheduler.  Closes
-  when one direction is removed, or a single stated order covers both, and a
-  boot measures it over forty runs the way the local-socket change did.  It is
-  first because the tree has not been measured deadlocking here, not because
-  the edge is small.
-- **The timer interrupt does device work and can allocate.**  `handle` says it
-  does not; the tick calls `xhci::poll`, `virtio_input::poll` and
-  `service::poll_all`, and a hotplug reaches an allocation.  The softirq
-  absence is already under [Not in this tree](#not-in-this-tree).  Closes when
-  the work moves out, or the comment and the polling path's bound state the
-  same truth; either is a decision about the interrupt, so it needs its own
-  change rather than a comment edit.
+- **The `/proc/mounts` deadlock.**  A synthetic filesystem's node asked the
+  registry for the mount table, and the registry's lock was already held.  Fixed
+  by giving the view a weak edge to the table it was mounted in.
+- **The registry's lock and the scheduler's.**  Fixed by taking the three
+  registry calls **before** the scheduler's lock rather than inside it, and by
+  writing the order down at both locks.
+- **The timer interrupt's device work.**  Fixed by moving the two allocating
+  device polls to `kernel/src/deferred.rs`, which the tick asks and program
+  context performs.
 
-The two are ordered by what closes them, not by severity: a lock order needs a
-measurement before it can be called fixed, and the interrupt question needs a
-decision before it can be.  The first of the three, `/proc/mounts`, needed
-neither, which is why it was fixed first.
+Two of the three are shapes rather than bugs, and that is why they are worth
+keeping in the census: a defect that no boot can catch is one a reader has to be
+told about, and the paragraph that tells them is the fix's own comment.
 
 ### Decisions not to
 
@@ -372,11 +365,13 @@ each has a reason:
   is deliberately not there.
 - **NMI handling** and **softirqs** are the two halves of "work that must not
   run in the interrupted context".  This tree has no NMI registry -- vector 2
-  reaches the generic path and is reported unhandled -- and it does the
-  opposite of a softirq: high-frequency device polling runs **inside** the
-  timer interrupt.  That is a shape worth naming rather than a gap to close
-  quietly, and it is the one item on this list where the difference is a
-  design question rather than an absence.
+  reaches the generic path and is reported unhandled -- and it now has the
+  smallest possible softirq: `kernel/src/deferred.rs` holds one flag the tick
+  sets and program context acts on.  That is not the old tree's eight-vector
+  table and is not meant to be: this tree has one kind of deferred work, and a
+  table for five consumers would be a shape with nothing behind it.  A second
+  kind is a second bit and a second arm in one function, which is the change
+  that would argue for the table.
 - **CPU topology** (NUMA nodes and distances) has no counterpart: this tree
   collects discontiguous memory banks and has no CPU-to-node mapping.
 - **The measurement machinery** -- heartbeat, workload, perf baseline -- is

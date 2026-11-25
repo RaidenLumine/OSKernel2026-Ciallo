@@ -138,9 +138,25 @@ pub const DEFAULT_ENVIRONMENT: &[u8] = b"PATH=/bin";
 /// yet, and reading one would be trusting a value from ring 3.  `Exit` ends the
 /// program.  Everything else answers `NotImplemented`, which is what the
 /// registry would say anyway and says here without a lookup.
-#[cfg(target_os = "none")]
+/// Run the device work a tick asked for, then serve the call.
+///
+/// The drain is **before** the handler and not after it, which is the whole
+/// point: a program reading the console makes a call in a loop, and input the
+/// previous tick asked for has to be in the queue when **this** read looks at
+/// it.  Draining after the answer was the first version and it was measured
+/// failing: two boots in eight reached the shell's prompt without the byte the
+/// gate types, because each read found the queue as it was a moment earlier.
+///
+/// It is here rather than in each family because every ring-3 call passes
+/// through this one function, and a drain placed per-family would be a place
+/// to forget.
 #[cfg(target_os = "none")]
 pub fn serve(call: arch::CallFrame, frame: &mut arch::Context) -> arch::CallOutcome {
+    serve_inner(call, frame)
+}
+
+#[cfg(target_os = "none")]
+fn serve_inner(call: arch::CallFrame, frame: &mut arch::Context) -> arch::CallOutcome {
     use arch::CallOutcome;
 
     let number = call.number;

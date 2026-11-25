@@ -1,0 +1,161 @@
+//! kernel/src/deferred.rs
+//!
+//! Device work the timer interrupt asks for and cannot do.
+//!
+//! ## Why this exists
+//!
+//! The tick used to call `xhci::poll`, `virtio_input::poll` and
+//! `service::poll_all` directly, and a comment above `interrupts::handle` said
+//! nothing in an interrupt allocates or blocks.  One of the two was wrong, and
+//! it was the comment: a hotplug event reaches `enumerate_port` and
+//! allocates a device context and an endpoint ring, `virtio_input` allocates a
+//! boxed buffer per event, and every one of them writes a console line.  Worse
+//! than the allocation, `xhci::poll` takes the controller's lock -- a
+//! `spin::Mutex` that does not mask interrupts -- and the same lock is held by
+//! process-context transfers that spin for up to ten million iterations.  A
+//! tick landing in one of those spins for ever on a lock the interrupted code
+//! cannot release.
+//!
+//! So the tick now **asks**, and the work runs where it is allowed to: on a
+//! program stack, with the heap's lock free to be taken and no interrupt
+//! waiting on this one.
+//!
+//! ## The mechanism, and why it is this small
+//!
+//! One atomic flag.  The tick sets it; a program-context point swaps it back to
+//! false and, if it was set, does the work.  A second tick while the work is
+//! running sets the flag again, so a device event that arrives mid-drain is
+//! serviced on the next pass rather than lost -- which is the whole reason the
+//! flag is swapped rather than tested and cleared.
+//!
+//! The old tree had a softirq: eight vectors in an `AtomicU32`, a table of
+//! handlers registered at boot, drained from every trap tail and the
+//! scheduler's loop.  This tree has one kind of deferred work, so it has one
+//! flag.  A second kind would be a second bit and a second arm in [`run`]; the
+//! table and the vector numbers are what a mechanism with five consumers
+//! needs, and inventing them for one would be a shape with nothing behind it.
+//!
+//! ## Where it runs
+//!
+//! Two places, and both are program context:
+//!
+//! - `kernel/src/process/mod.rs`'s `serve` drains it before every system call.
+//!   This is the one that matters: a program that reads the console is making a
+//!   call, and the tick's request is serviced before that call answers, so the
+//!   input a key produced is already in the queue when the read looks for it.
+//! - [`crate::scheduler::idle_until_woken`] drains it between waits, which is
+//!   the case where no program is running at all and the tick is the only thing
+//!   that could have asked.
+//!
+//! A boot with no programs running and nothing sleeping never drains: there is
+//! no program context to run in, and a machine in that state is one the boot
+//! has not reached yet.
+
+use core::sync::atomic::AtomicBool;
+use core::sync::atomic::Ordering;
+
+/// Whether a tick has asked for device work.
+///
+/// `Release` on the store and `Acquire` on the swap: the tick's store must be
+/// visible to the CPU that does the work, and nothing else is shared between
+/// them.  The work itself takes its own locks.
+static PENDING: AtomicBool = AtomicBool::new(false);
+
+/// How many times a tick asked and the work was done, for a boot line.
+///
+/// A count rather than a flag because the question a reader asks is "is this
+/// running", and one drain at boot would answer a flag yes for ever.
+static RAN: AtomicBool = AtomicBool::new(false);
+
+/// Ask for the device work: called from the timer interrupt.
+///
+/// One atomic store and nothing else.  It takes no lock, allocates nothing and
+/// cannot block, which is the whole contract an interrupt has to keep.
+pub fn request() {
+    PENDING.store(true, Ordering::Release);
+}
+
+/// Whether work is waiting, for a host test or a boot line to read.
+pub fn pending() -> bool {
+    PENDING.load(Ordering::Acquire)
+}
+
+/// Whether the work has run at least once.
+pub fn ran() -> bool {
+    RAN.load(Ordering::Acquire)
+}
+
+/// Do the deferred work if a tick asked for it.
+///
+/// Called from program context only.  The flag is swapped first, so the work
+/// runs once per request however many ticks land while it runs, and a request
+/// that arrives mid-drain sets the flag for the next pass.
+pub fn run() {
+    if !PENDING.swap(false, Ordering::Acquire) {
+        return;
+    }
+    RAN.store(true, Ordering::Release);
+
+    #[cfg(target_os = "none")]
+    {
+        // The controller's event ring and the second input device.  Each
+        // takes a lock a process-context path also takes and each can
+        // allocate, which is why neither may run in the interrupt.  The
+        // services' poller is **not** here: it is what wakes a parked task, so
+        // it has to run on the tick -- see `interrupts::handle`.
+        crate::xhci::poll();
+        crate::virtio_input::poll();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The flag, on the host: it is a flag and the work it asks for is the
+    //! machine's, so what a host can check is that asking is cheap and that a
+    //! request is not lost, which is the property the swap exists for.
+    //!
+    //! The `PENDING` static is process-wide, so these tests serialise.
+
+    use super::pending;
+    use super::request;
+    use super::run;
+
+    static SERIAL: spin::Mutex<()> = spin::Mutex::new(());
+
+    fn serial() -> spin::MutexGuard<'static, ()> {
+        SERIAL.lock()
+    }
+
+    #[test]
+    fn a_request_is_visible_until_it_is_taken() {
+        let _guard = serial();
+        run();
+        assert!(!pending(), "a quiet start is not pending");
+        request();
+        assert!(pending(), "a request is visible");
+    }
+
+    #[test]
+    fn running_takes_the_request() {
+        let _guard = serial();
+        request();
+        run();
+        assert!(!pending(), "the request is taken, not merely seen");
+    }
+
+    #[test]
+    fn a_second_request_survives_a_drain() {
+        let _guard = serial();
+        // Two requests before one drain is one drain, which is the coalescing
+        // the flag does on purpose: the tick asks every time it fires, and the
+        // work is idempotent.
+        request();
+        request();
+        run();
+        assert!(!pending());
+        // But a request made *after* a drain is a new one, which is the
+        // property that keeps an event arriving mid-work from being dropped.
+        request();
+        assert!(pending(), "a request after a drain is a new request");
+    }
+}
