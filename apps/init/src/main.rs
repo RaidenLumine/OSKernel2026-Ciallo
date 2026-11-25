@@ -257,6 +257,15 @@ use user_abi::sys_write_debug;
 #[cfg(target_os = "none")]
 static GREETING_PATH: &[u8] = b"/greeting.txt\0";
 
+/// The synthetic node this program reads through `open` and `read`.
+///
+/// The kernel's own `/proc/version` line reads the node directly, which is a
+/// different path: this one takes the registry's lock for the call and is the
+/// one that used to spin for ever.  The content is the boot's namespace, so a
+/// read that answers bytes is a read of the live table.
+#[cfg(target_os = "none")]
+static MOUNTS_PATH: &[u8] = b"/proc/mounts\0";
+
 /// The names this program passes **relative** to the descriptor it opened,
 /// which is the whole of what the `*At` calls are for.
 #[cfg(target_os = "none")]
@@ -486,6 +495,24 @@ pub extern "C" fn _start() -> ! {
         insist(sys_open(GREETING_PATH.as_ptr() as usize, OPEN_READ)),
         &mut buffer,
     );
+
+    // The synthetic view through the ring-3 path, which is the one the
+    // kernel's own `/proc/version` read does not take: `open` answers a
+    // descriptor and `read` runs under the registry's lock.  Before the view
+    // held the table it was mounted in, this call asked the registry for that
+    // table and took the same lock twice.  The greeting's buffer is reused:
+    // its first byte has already been read, and a short read of the mounts
+    // file is enough to prove the node answered.  A buffer of its own was the
+    // first version, and 256 bytes was enough to move this program's frame
+    // onto a page a fork had demoted: the boot reaped 19 address spaces
+    // instead of 26 and died at the stack top.
+    let mounts = insist(sys_open(MOUNTS_PATH.as_ptr() as usize, OPEN_READ));
+    let mounts_read = insist(sys_read(mounts, &mut buffer));
+    insist(sys_close(mounts));
+    if mounts_read == 0 {
+        sys_exit(341);
+    }
+    sys_write_debug(b"protofire: /proc/mounts read from ring 3\n");
 
     // Two memory calls, and the kernel prints both answers.
     //

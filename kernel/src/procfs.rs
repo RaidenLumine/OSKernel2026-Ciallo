@@ -24,15 +24,22 @@
 //! |---|---|---|
 //! | `version` | `protofire abi <n>` | `abi::system::ABI_VERSION` |
 //! | `uptime` | ticks since boot | `tick::TIMER_TICKS` |
-//! | `mounts` | one line per mount | `fs::MountTable::mounts` |
+//! | `mounts` | one line per mount | the table the view was built over |
 //! | `processes` | how many processes exist | `scheduler::process_listing` |
 //!
 //! Each node **computes its bytes at `read`**, not at lookup.  That is the one
 //! thing this cannot share with `fs::StaticFileSystem`, whose entries are
 //! `&'static [u8]`: an uptime that was frozen when the table was built would be
-//! a file that lies.  The node therefore holds a producer, and the producer is
-//! a function pointer rather than a closure so a node stays `Send + Sync` and
-//! the type stays one line.
+//! a file that lies.  The node therefore holds a producer, which is either a
+//! function pointer or the weak reference `mounts` needs, so a node stays
+//! `Send + Sync` and the type stays small.
+//!
+//! The `mounts` producer holds a **weak** reference to the table the boot
+//! mounted everything into.  The table owns this view, so a strong edge would
+//! be a cycle; and the view used to reach the table through the registry,
+//! which is the same lock `read` already holds.  A weak edge is what lets the
+//! node answer from the table it was built over without taking the
+//! dispatcher's lock a second time.
 //!
 //! ## What it does not serve, and why
 //!
@@ -49,6 +56,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::string::ToString;
 use alloc::sync::Arc;
+use alloc::sync::Weak;
 use alloc::vec::Vec;
 
 use fs::DirectoryEntry;
@@ -103,10 +111,32 @@ fn process_bytes() -> Vec<u8> {
 /// names is this module's decision and its bytes are computed per read.
 const ENTRIES: [&str; 4] = ["version", "uptime", "mounts", "processes"];
 
-/// A file whose bytes come from a function, computed when it is read.
+/// Where a node's bytes come from.
+///
+/// Two shapes and not a boxed closure: a function pointer is the whole of what
+/// most nodes need, and `mounts` is the one node whose source is an object the
+/// node has to hold.  An enum keeps the node `Send + Sync` without an
+/// allocation for the common case.
+enum Producer {
+    /// A function with no context, called per read.
+    Function(fn() -> Vec<u8>),
+    /// The table this view was mounted in, reached weakly.
+    Mounts(Weak<fs::MountTable>),
+}
+
+impl Producer {
+    fn bytes(&self) -> Vec<u8> {
+        match self {
+            Self::Function(produce) => produce(),
+            Self::Mounts(table) => mounts_bytes(table),
+        }
+    }
+}
+
+/// A file whose bytes are computed when it is read.
 struct ProducedVNode {
     name: &'static str,
-    produce: fn() -> Vec<u8>,
+    produce: Producer,
 }
 
 impl VNode for ProducedVNode {
@@ -121,11 +151,11 @@ impl VNode for ProducedVNode {
     /// The size is the producer's answer this instant, which is what `stat`
     /// on `/proc/uptime` should say: the file is not a length, it is a value.
     fn size(&self) -> usize {
-        (self.produce)().len()
+        self.produce.bytes().len()
     }
 
     fn read(&self, offset: u64, buffer: &mut [u8]) -> Result<usize> {
-        let bytes = (self.produce)();
+        let bytes = self.produce.bytes();
         let start = usize::try_from(offset).map_err(|_| Error::InvalidArgument)?;
         if start >= bytes.len() {
             return Ok(0);
@@ -158,20 +188,36 @@ impl VNode for RootVNode {
     }
 }
 
-/// `/proc`, and the only value a caller needs to mount it.
-pub struct ProcFs;
+/// `/proc`, over the mount table it was mounted in.
+///
+/// The table is held weakly: the table owns this value, so a strong edge would
+/// be a cycle.  The boot creates the Arc, mounts this view into it, and keeps
+/// the strong edge in the registry.
+pub struct ProcFs {
+    mounts: Weak<fs::MountTable>,
+}
 
 impl ProcFs {
-    /// A new view.  It holds no state: every answer is read from the kernel
-    /// when it is asked for, so two `ProcFs` values are the same view.
-    pub const fn new() -> Self {
-        Self
+    /// A view over `mounts`.
+    pub fn new(mounts: Weak<fs::MountTable>) -> Self {
+        Self { mounts }
+    }
+
+    /// A view that is not mounted in any table.
+    ///
+    /// What a test builds when it is about the other three nodes, and the state
+    /// a view would be in before the boot built a table: `/proc/mounts` says so
+    /// rather than panicking or reading a process-wide registry.
+    pub fn detached() -> Self {
+        Self {
+            mounts: Weak::new(),
+        }
     }
 }
 
 impl Default for ProcFs {
     fn default() -> Self {
-        Self::new()
+        Self::detached()
     }
 }
 
@@ -188,33 +234,33 @@ fn relative(path: &str) -> &str {
 }
 
 /// The producer for a name, or `None` when the name is not one this serves.
-fn producer_for(name: &str) -> Option<fn() -> Vec<u8>> {
-    match name {
-        "version" => Some(version_bytes),
-        "uptime" => Some(uptime_bytes),
-        "processes" => Some(process_bytes),
-        // `mounts` is the one node that needs a caller-supplied view of the
-        // table, and a function pointer cannot carry it.  It is produced for
-        // the boot by `mounts_bytes`, which the mount path calls; a lookup
-        // through the filesystem answers the live table by the same route.
-        "mounts" => Some(mounts_bytes),
-        _ => None,
+impl ProcFs {
+    fn producer_for(&self, name: &str) -> Option<Producer> {
+        match name {
+            "version" => Some(Producer::Function(version_bytes)),
+            "uptime" => Some(Producer::Function(uptime_bytes)),
+            "processes" => Some(Producer::Function(process_bytes)),
+            // `mounts` is the one node whose source is an object: the table
+            // this view lives in.  The weak edge is what keeps the read from
+            // asking the registry for a table it already holds the lock on.
+            "mounts" => Some(Producer::Mounts(self.mounts.clone())),
+            _ => None,
+        }
     }
 }
 
 /// The bytes `mounts` serves.
 ///
-/// The table is the one the boot mounted everything into, reached through the
-/// registry: the filesystem was created before that table existed, so it
-/// cannot hold it.  An empty answer here is a real state -- the call before
-/// the boot installed the registry -- and one line saying so is better than a
-/// silent empty file.
-fn mounts_bytes() -> Vec<u8> {
-    let Some(mounts) = crate::syscall::table::mount_listing() else {
+/// The table is the one the boot mounted everything into, through the weak
+/// edge the view holds.  A read before the table existed, which is the state a
+/// detached view is in, answers one line saying so rather than a silent empty
+/// file.
+fn mounts_bytes(table: &Weak<fs::MountTable>) -> Vec<u8> {
+    let Some(table) = table.upgrade() else {
         return b"no mount table yet\n".to_vec();
     };
     let mut text = String::new();
-    for mount in mounts {
+    for mount in table.mounts() {
         text.push_str(&format!(
             "{} {} {}\n",
             mount.path, mount.fs_name, mount.device
@@ -233,7 +279,7 @@ impl ReadOnlyFileSystem for ProcFs {
         if relative.is_empty() {
             return Ok(Arc::new(RootVNode));
         }
-        let Some(produce) = producer_for(relative) else {
+        let Some(produce) = self.producer_for(relative) else {
             return Err(Error::NotFound);
         };
         Ok(Arc::new(ProducedVNode {
@@ -261,17 +307,21 @@ mod tests {
     //!
     //! What a host build can check here is the shape: which paths exist, what
     //! kind each is, what a listing answers and what an unknown path refuses.
-    //! The bytes themselves come from the scheduler and the clock, and those
-    //! are a boot's to prove -- the boot reads `version` back through the
-    //! mount, which is the one node whose content is a constant of the build.
+    //! The bytes themselves come from the scheduler, the clock and the mount
+    //! table, and the boot is what proves the live ones.  What a host can prove
+    //! about `mounts` is that a view over a table it owns reads that table,
+    //! which is the edge the registry lock used to stand in for.
 
     use super::ProcFs;
+    use alloc::sync::Arc;
+    use fs::MountTable;
     use fs::NodeKind;
     use fs::ReadOnlyFileSystem;
+    use fs::TmpFsVolume;
 
     #[test]
     fn the_root_is_a_directory_that_lists_four_entries() {
-        let fs = ProcFs::new();
+        let fs = ProcFs::detached();
         let root = ReadOnlyFileSystem::lookup(&fs, "/").expect("root");
         assert_eq!(root.kind(), NodeKind::Directory);
 
@@ -286,8 +336,8 @@ mod tests {
 
     #[test]
     fn every_listed_name_is_a_file_that_answers_a_read() {
-        let fs = ProcFs::new();
-        for name in ["version", "uptime", "processes"] {
+        let fs = ProcFs::detached();
+        for name in ["version", "uptime", "mounts", "processes"] {
             let path = alloc::format!("/{name}");
             let node = ReadOnlyFileSystem::lookup(&fs, &path).expect(path.as_str());
             assert_eq!(node.kind(), NodeKind::File, "{path}");
@@ -297,9 +347,43 @@ mod tests {
         }
     }
 
+    /// A view over a table it owns reads that table's mounts.
+    ///
+    /// The boot's view is mounted in the table, so it holds a weak edge to it;
+    /// this test has the same shape without the registry, which is what makes
+    /// the node's source the table rather than the registry's lock.
+    #[test]
+    fn a_view_over_a_table_reads_that_tables_mounts() {
+        let table = Arc::new(MountTable::new());
+        table
+            .mount(
+                "/tmp",
+                "tmpfs",
+                "memory",
+                Arc::new(TmpFsVolume::new("tmpfs", 4096)),
+            )
+            .expect("mount");
+        let fs = ProcFs::new(Arc::downgrade(&table));
+        let node = ReadOnlyFileSystem::lookup(&fs, "/mounts").expect("mounts");
+        let mut buffer = [0u8; 64];
+        let count = node.read(0, &mut buffer).expect("read");
+        let text = core::str::from_utf8(&buffer[..count]).expect("utf-8");
+        assert!(text.contains("/tmp tmpfs memory"), "{text}");
+    }
+
+    /// A view with no table says so rather than reading a process-wide one.
+    #[test]
+    fn a_detached_view_says_there_is_no_table() {
+        let fs = ProcFs::detached();
+        let node = ReadOnlyFileSystem::lookup(&fs, "/mounts").expect("mounts");
+        let mut buffer = [0u8; 32];
+        let count = node.read(0, &mut buffer).expect("read");
+        assert_eq!(&buffer[..count], b"no mount table yet\n");
+    }
+
     #[test]
     fn version_names_the_abi_this_build_serves() {
-        let fs = ProcFs::new();
+        let fs = ProcFs::detached();
         let node = ReadOnlyFileSystem::lookup(&fs, "/version").expect("version");
         let mut buffer = [0u8; 64];
         let count = node.read(0, &mut buffer).expect("read");
@@ -322,7 +406,7 @@ mod tests {
 
     #[test]
     fn a_read_past_the_end_answers_zero_rather_than_failing() {
-        let fs = ProcFs::new();
+        let fs = ProcFs::detached();
         let node = ReadOnlyFileSystem::lookup(&fs, "/processes").expect("processes");
         let mut buffer = [0u8; 8];
         assert_eq!(node.read(4096, &mut buffer).expect("past the end"), 0);
@@ -330,7 +414,7 @@ mod tests {
 
     #[test]
     fn an_unknown_path_is_not_found() {
-        let fs = ProcFs::new();
+        let fs = ProcFs::detached();
         assert_eq!(
             ReadOnlyFileSystem::lookup(&fs, "/no-such-node").err(),
             Some(abi::Error::NotFound)
@@ -339,7 +423,7 @@ mod tests {
 
     #[test]
     fn a_listing_past_the_last_entry_is_not_found() {
-        let fs = ProcFs::new();
+        let fs = ProcFs::detached();
         assert_eq!(
             ReadOnlyFileSystem::read_dir(&fs, "/", 4).err(),
             Some(abi::Error::NotFound)
@@ -348,7 +432,7 @@ mod tests {
 
     #[test]
     fn reading_a_directory_is_refused() {
-        let fs = ProcFs::new();
+        let fs = ProcFs::detached();
         let root = ReadOnlyFileSystem::lookup(&fs, "/").expect("root");
         let mut buffer = [0u8; 8];
         assert_eq!(
@@ -359,7 +443,7 @@ mod tests {
 
     #[test]
     fn every_mutation_is_refused_by_the_read_only_skeleton() {
-        let fs = ProcFs::new();
+        let fs = ProcFs::detached();
         assert_eq!(
             fs::FileSystem::create_file(&fs, "/new").err(),
             Some(abi::Error::PermissionDenied)

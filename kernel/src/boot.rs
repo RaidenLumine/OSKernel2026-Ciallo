@@ -282,9 +282,9 @@ pub fn kernel_main() -> ! {
 /// table that exists only inside one call is a table nothing else can reach,
 /// and the first thing that would have discovered it is the first trap that
 /// tried to serve a call.
-fn install_registry(namespace: fs::MountTable) {
+fn install_registry(namespace: alloc::sync::Arc<fs::MountTable>) {
     let mut table = crate::syscall::SyscallTable::new();
-    table.set_namespace(alloc::sync::Arc::new(namespace));
+    table.set_namespace(namespace);
     table.register(::syscall::SyscallNumber::Open, crate::syscall::open);
     table.register(::syscall::SyscallNumber::Read, crate::syscall::read);
     table.register(::syscall::SyscallNumber::Write, crate::syscall::write);

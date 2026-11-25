@@ -217,8 +217,8 @@ it landed.  The table at the top says every level is complete, and
 [Not in this tree](#not-in-this-tree) is the other answer to a different
 question: what the old tree carried and this one does not, in four groups,
 none of which any level names.  The levels being done is not the same as the
-tree being defect-free: three defects found by reading the kernel are open,
-and [Open defects](#open-defects) is where they are.
+tree being defect-free: three defects were found by reading the kernel, one is
+fixed and two are open, and [Open defects](#open-defects) is where they are.
 
 - **Threads.**  [RFC 0018](rfcs/0018-let-a-process-have-a-second-thread.md) is
   **Implemented**: `ThreadSpawn` starts a second task in the caller's process,
@@ -247,28 +247,22 @@ with what it is and what it would take.
 
 ### Open defects
 
-**Three, and none is a missing module.**  They were found by reading the
-kernel after the synthetic filesystems landed.  A defect is not a level and
-not an absence, so it is neither work this page scheduled nor a group under
-[Not in this tree](#not-in-this-tree); it is a claim in the tree that is not
-true today.  `docs/status.md`'s [Open defects](status.md#open-defects) states
-the same three in the census's own terms, with the code paths.
+**Two, and none is a missing module.**  Three were found by reading the kernel
+after the synthetic filesystems landed; the first, the `/proc/mounts`
+self-deadlock, is fixed and recorded under Fixed in `docs/status.md`.  A defect
+is not a level and not an absence, so it is neither work this page scheduled
+nor a group under [Not in this tree](#not-in-this-tree); it is a claim in the
+tree that is not true today.  `docs/status.md`'s
+[Open defects](status.md#open-defects) states the same two in the census's own
+terms, with the code paths.
 
-- **`/proc/mounts` takes the registry's lock twice.**  A program that opens
-  and reads it spins for ever with interrupts off, because the read runs under
-  the registry's lock and the node asks the registry for the mount table.  The
-  boot reads `/proc/version` and the host test skips `/proc/mounts`, which is
-  why no gate sees it.  Closes when a program at ring 3 reads the file and the
-  gate requires the line, and the view no longer reaches through the registry
-  for the table it was mounted in.  This is the first one to take: it is a
-  hang reachable from one program, and the fix is local.
 - **The registry's lock and the scheduler's can be taken in opposite orders.**
   `SystemInfo` and the four memory calls take the scheduler under the
   registry; `fork` and `exec` take the registry under the scheduler.  Closes
   when one direction is removed, or a single stated order covers both, and a
   boot measures it over forty runs the way the local-socket change did.  It is
-  second because the tree has not been measured deadlocking here, not because
-  the edge is smaller.
+  first because the tree has not been measured deadlocking here, not because
+  the edge is small.
 - **The timer interrupt does device work and can allocate.**  `handle` says it
   does not; the tick calls `xhci::poll`, `virtio_input::poll` and
   `service::poll_all`, and a hotplug reaches an allocation.  The softirq
@@ -277,9 +271,10 @@ the same three in the census's own terms, with the code paths.
   same truth; either is a decision about the interrupt, so it needs its own
   change rather than a comment edit.
 
-The three are ordered by what closes them, not by severity: a hang with a
-local fix comes before a lock order that needs a measurement, and both come
-before a design question the tree has already recorded as an absence.
+The two are ordered by what closes them, not by severity: a lock order needs a
+measurement before it can be called fixed, and the interrupt question needs a
+decision before it can be.  The first of the three, `/proc/mounts`, needed
+neither, which is why it was fixed first.
 
 ### Decisions not to
 

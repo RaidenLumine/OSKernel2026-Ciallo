@@ -64,10 +64,11 @@ the first of these findings whose evidence is a gate rather than a reading.
 Fixing it turned up two more defects on the same path, and they are recorded
 with it below.
 
-Three further defects are open.  They were found by reading the tree after the
-synthetic filesystems landed, not by a gate, and [Open defects](#open-defects)
-states them.  This section is the record of what a contributor reported and
-what closed it; a reader looking for what is still wrong should read both.
+A later reading found three more defects.  One, the `/proc/mounts` deadlock, is
+recorded under Fixed below; the other two are open, and
+[Open defects](#open-defects) states them.  This section is the record of what
+a contributor reported and what closed it; a reader looking for what is still
+wrong should read both.
 
 **Fixed.**
 
@@ -168,6 +169,16 @@ what closed it; a reader looking for what is still wrong should read both.
     `handled its own fault at ... (vector 14), a write`, required on all
     three machines as one line carrying both fragments.
 
+- **`/proc/mounts` took the registry's lock twice.**  Fixed by giving the view
+  a weak edge to the table it was mounted in, so the node no longer asks the
+  registry for a table whose lock the caller already holds.  The change is in
+  `kernel/src/procfs.rs`, `kernel/src/volume.rs` and the boot that creates the
+  `Arc`.  The evidence is `protofire: /proc/mounts read from ring 3`, printed
+  by `/bin/init` after `open` and `read` and required on all four machine
+  builds; with the old node the boot stops at that read.  This is the first
+  defect in this section found by reading the tree rather than reported by a
+  contributor, and it is here rather than under Open because it is closed.
+
 **Engineering, all four closed.**
 
 - **The retired-space array held eight.**  Fixed by making "no CPU holds the
@@ -194,30 +205,17 @@ what closed it; a reader looking for what is still wrong should read both.
 - **The gates run only what this tree wrote.**  This was the first item under
   Open, and `init`'s six hostile images are what closed the case this tree
   could construct.  What they do not close is the general claim: a path no
-  boot runs is a path no gate has exercised, and `/proc/mounts` is the first
-  open defect below.
+  boot runs is a path no gate has exercised, and the `/proc/mounts` read was
+  the first defect that reading found.
 
 ## Open defects
 
-Three defects are open.  Each was found by reading the code rather than by a
-boot, and each names the path, the reason no gate caught it, and what would
-close it.  They are not missing modules, so the groups in
+Two defects are open.  A third, the `/proc/mounts` deadlock, was found in the
+same reading and is recorded under Fixed above.  Each open one names the path,
+the reason no gate caught it, and what would close it.  They are not missing
+modules, so the groups in
 [`docs/roadmap.md`](roadmap.md#not-in-this-tree) are not where they belong;
 the roadmap's own [Open defects](roadmap.md#open-defects) carries the plan.
-
-**`/proc/mounts` deadlocks the kernel.**  `serve` in
-`kernel/src/syscall/table/mod.rs` holds the registry's lock for the length of a
-call, `read` in `kernel/src/syscall/handlers.rs` reaches `VNode::read` under
-it, and the `mounts` producer in `kernel/src/procfs.rs` calls `mount_listing`,
-which takes the registry's lock again.  The mutex is a spinlock that masks
-interrupts and is not reentrant, so a program that opens `/proc/mounts` and
-reads it spins for ever with the machine's interrupts off.  `stat` on the same
-path reaches the node's `size` and takes the same route.  The boot reads only
-`/proc/version`, and the host test skips `mounts`, so no gate exercises the one
-node that needs the lock.  Closing it means giving the view the table it was
-mounted in, or not holding the registry across a node read.  The evidence is a
-program at ring 3 reading the file and a boot line that says how many lines
-came back, not a host call to the view.
 
 **The registry's lock and the scheduler's can be taken in opposite orders.**
 `SystemInfo`, `Mmap`, `Munmap`, `Brk` and `ReclaimPages` run under the
@@ -3797,9 +3795,9 @@ prefixes, and that is a measured decision: a prefix match accepts
 the counts were moved.  What the views prove is that the mount resolves to a
 filesystem that answers, not that a line was printed.
 
-The evidence is per node, not per filesystem.  `/proc/version` is the one
-synthetic node a boot reads; `/proc/uptime` and `/proc/processes` have no boot
-line, and `/proc/mounts` is the first open defect above.  `/service` and
+The evidence is per node, not per filesystem.  `/proc/version` is read by the
+kernel's own line and `/proc/mounts` by `/bin/init` through `open` and `read`;
+`/proc/uptime` and `/proc/processes` have no boot line.  `/service` and
 `/dev` are counted, which proves that a listing answered and not that each
 entry can be read.  A synthetic filesystem is mounted by every boot; a node of
 one is verified only where a line says so.

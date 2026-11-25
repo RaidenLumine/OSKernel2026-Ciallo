@@ -991,6 +991,10 @@ impl Machine {
                 // the counts are prefixes because what they count is the
                 // machine's (four block devices on x86_64, one elsewhere).
                 ("protofire: /proc/version reads back from the kernel", true),
+                // The same view through the ring-3 path: `open` and `read`
+                // run under the registry's lock, which is where the node
+                // used to ask the registry for its own table.
+                ("protofire: /proc/mounts read from ring 3", true),
                 // The volume the boot **built**, mounted and read through the
                 // table.  RFC 0016: a boot has no mkfs, so the formatter is
                 // what makes a Btrfs mount possible, and this line is the
@@ -2550,6 +2554,9 @@ impl Machine {
                     // is the machine's (four block devices on x86_64, one
                     // elsewhere).
                     ("protofire: /proc/version reads back from the kernel", true),
+                    // The same view through the ring-3 path, which is the
+                    // registry's lock rather than the direct node read.
+                    ("protofire: /proc/mounts read from ring 3", true),
                     (
                         "protofire: /btrfs/greeting.txt reads back what the boot wrote through the volume it built",
                         true,
@@ -3121,6 +3128,9 @@ impl Machine {
                 // the counts are prefixes because what they count is the
                 // machine's (four block devices on x86_64, one elsewhere).
                 ("protofire: /proc/version reads back from the kernel", true),
+                // The same view through the ring-3 path, which is the
+                // registry's lock rather than the direct node read.
+                ("protofire: /proc/mounts read from ring 3", true),
                 (
                     "protofire: /btrfs/greeting.txt reads back what the boot wrote through the volume it built",
                     true,

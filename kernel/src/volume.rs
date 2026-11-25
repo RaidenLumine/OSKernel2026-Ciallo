@@ -128,8 +128,11 @@ pub(crate) const BOOT_VOLUME_PATH: &str = "/greeting.txt";
 
 /// Build the boot's volume, attach it to a device, and assemble the namespace.
 ///
-/// Answers the namespace, which is what the syscall registry is handed.
-pub fn mount_everything() -> fs::MountTable {
+/// Answers the namespace as an `Arc`, which is what the syscall registry is
+/// handed and what the synthetic views hold weakly.  The strong edge is the
+/// registry's: the table owns `/proc`, so a view that held it strongly would
+/// be a cycle.
+pub fn mount_everything() -> alloc::sync::Arc<fs::MountTable> {
     // The image the boot builds, rather than one shipped in the tree.
     let image = match fs::pyrofs::PyroFs::build_image(
         BOOT_VOLUME_LABEL,
@@ -190,7 +193,12 @@ pub fn mount_everything() -> fs::MountTable {
     mount_disc(&mut namespace);
     mount_nvme(&mut namespace);
     mount_btrfs(&mut namespace);
-    mount_virtual(&mut namespace);
+    // The strong edge is created before the views are mounted: the table owns
+    // them, and a view that held a strong edge back would be a cycle.  The
+    // boot keeps this Arc until the registry takes it, so the weak edges are
+    // live for every read in between.
+    let namespace = alloc::sync::Arc::new(namespace);
+    mount_virtual(&namespace);
 
     arch::serial::write_str("protofire: namespace: ");
     arch::serial::write_str(&fs::mount::describe(&namespace));
@@ -231,13 +239,15 @@ pub fn read_the_service() {
 ///
 /// The order is the order a reader expects to find them: what the build is,
 /// what is running, what the disks are.
-fn mount_virtual(namespace: &mut fs::MountTable) {
+fn mount_virtual(namespace: &alloc::sync::Arc<fs::MountTable>) {
     namespace
         .mount(
             "/proc",
             crate::procfs::FS_NAME,
             crate::procfs::MOUNT_DEVICE,
-            alloc::sync::Arc::new(crate::procfs::ProcFs::new()),
+            alloc::sync::Arc::new(crate::procfs::ProcFs::new(alloc::sync::Arc::downgrade(
+                namespace,
+            ))),
         )
         .unwrap_or_else(|_| halt());
     namespace
