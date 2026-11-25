@@ -64,6 +64,11 @@ the first of these findings whose evidence is a gate rather than a reading.
 Fixing it turned up two more defects on the same path, and they are recorded
 with it below.
 
+Three further defects are open.  They were found by reading the tree after the
+synthetic filesystems landed, not by a gate, and [Open defects](#open-defects)
+states them.  This section is the record of what a contributor reported and
+what closed it; a reader looking for what is still wrong should read both.
+
 **Fixed.**
 
 - **A user pointer's value is checked and its mapping is not.**  Fixed by
@@ -186,15 +191,63 @@ with it below.
   gate is not evidence that a number in a document is true.  The censuses in
   `docs/roadmap.md` carry the commands that re-take them, which is the answer
   available.
-- **The gates run only what this tree wrote.**  This is the first item under
-  Open, because fixing five instances did not fix the class.
+- **The gates run only what this tree wrote.**  This was the first item under
+  Open, and `init`'s six hostile images are what closed the case this tree
+  could construct.  What they do not close is the general claim: a path no
+  boot runs is a path no gate has exercised, and `/proc/mounts` is the first
+  open defect below.
+
+## Open defects
+
+Three defects are open.  Each was found by reading the code rather than by a
+boot, and each names the path, the reason no gate caught it, and what would
+close it.  They are not missing modules, so the groups in
+[`docs/roadmap.md`](roadmap.md#not-in-this-tree) are not where they belong;
+the roadmap's own [Open defects](roadmap.md#open-defects) carries the plan.
+
+**`/proc/mounts` deadlocks the kernel.**  `serve` in
+`kernel/src/syscall/table/mod.rs` holds the registry's lock for the length of a
+call, `read` in `kernel/src/syscall/handlers.rs` reaches `VNode::read` under
+it, and the `mounts` producer in `kernel/src/procfs.rs` calls `mount_listing`,
+which takes the registry's lock again.  The mutex is a spinlock that masks
+interrupts and is not reentrant, so a program that opens `/proc/mounts` and
+reads it spins for ever with the machine's interrupts off.  `stat` on the same
+path reaches the node's `size` and takes the same route.  The boot reads only
+`/proc/version`, and the host test skips `mounts`, so no gate exercises the one
+node that needs the lock.  Closing it means giving the view the table it was
+mounted in, or not holding the registry across a node read.  The evidence is a
+program at ring 3 reading the file and a boot line that says how many lines
+came back, not a host call to the view.
+
+**The registry's lock and the scheduler's can be taken in opposite orders.**
+`SystemInfo`, `Mmap`, `Munmap`, `Brk` and `ReclaimPages` run under the
+registry's lock and call into the scheduler; `fork_current` and `exec_current`
+hold the scheduler's lock and take the registry's, through `inherit` and
+`read_file`.  Two CPUs can hold one each and wait for the other.  It is the
+same shape as the local-socket deadlock the network section records, and that
+fix removed a wake rather than the edge.  `/proc/processes` is a third path in
+the same direction.  No boot has been measured deadlocking here, which is why
+this is open rather than fixed; the next change should state a lock order and
+measure it before the tree grows a second consumer that takes both.
+
+**The timer interrupt does device work while its comment says it does not.**
+`kernel/src/interrupts.rs` says nothing in `handle` allocates or blocks, and
+the timer branch then calls `xhci::poll`, `virtio_input::poll` and
+`service::poll_all`.  A hotplug event reaches `enumerate_port` and
+`read_config_descriptor`, which allocate; every virtio-input event writes a
+console line.  The design question, a softirq or the polling the tree has, is
+recorded under [Not in this tree](roadmap.md#not-in-this-tree).  What was not
+recorded is that the comment is false.  Closing it is either moving the work
+out of the interrupt or making the comment and the polling path's bound the
+truth.
 
 ## What every machine does
 
 The three machines are one kernel.  A boot installs the same frame pool and
-heap, mounts PyroFS at `/`, tmpfs at `/tmp`, an ISO 9660 disc at `/cdrom` and a
+heap, mounts PyroFS at `/`, tmpfs at `/tmp`, an ISO 9660 disc at `/cdrom`, a
 Btrfs volume the boot **builds** at `/btrfs` (and PyroFS at `/data` on the
-machine with an NVMe controller), installs the syscall table, asks the MAC
+machine with an NVMe controller), and the three synthetic filesystems `/proc`,
+`/service` and `/dev`, installs the syscall table, asks the MAC
 policy both ways, and starts three
 ring-3 programs: one that sleeps and maps memory, one blocked on a pipe, and one
 writing to it.  The sleeping one is `/bin/init`, which then does the rest of the
@@ -3729,8 +3782,10 @@ block device registry -- and `fs` naming the kernel is the edge
   kernel`, a line the boot compares against the bytes derived from
   `ABI_VERSION` rather than against the constant the filesystem served.
 - **`kernel/src/servicefs.rs`** lists the installed services and answers
-  `installed` or `frozen` for each.  Verified by `protofire: /service lists 2
-  service(s), installed and frozen`.
+  `installed` or `frozen` for each.  The table is frozen before any program
+  runs, so a ring-3 read always sees `frozen`; `installed` is the state a read
+  before the freeze would see, and no program runs then.  Verified by the
+  boot's `protofire: /service lists 2 service(s), installed and frozen` line.
 - **`kernel/src/devfs.rs`** lists the block devices the boot recorded, with
   each one's size, block size, block count and mode.  Verified by
   `protofire: /dev lists 4 device(s)` on x86_64 and `1 device(s)` on the other
@@ -3741,6 +3796,13 @@ prefixes, and that is a measured decision: a prefix match accepts
 `lists 0 device(s)`, and emptying `/dev`'s listing left the gate green until
 the counts were moved.  What the views prove is that the mount resolves to a
 filesystem that answers, not that a line was printed.
+
+The evidence is per node, not per filesystem.  `/proc/version` is the one
+synthetic node a boot reads; `/proc/uptime` and `/proc/processes` have no boot
+line, and `/proc/mounts` is the first open defect above.  `/service` and
+`/dev` are counted, which proves that a listing answered and not that each
+entry can be read.  A synthetic filesystem is mounted by every boot; a node of
+one is verified only where a line says so.
 
 **`/dev` is the read-only half of the old tree's devfs.**  It answers a
 device's facts and nothing else: opening `/dev/console` and writing to it needs

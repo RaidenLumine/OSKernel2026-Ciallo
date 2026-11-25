@@ -69,8 +69,9 @@ is the authority on the count.
 - **`libs`**, allocator, audit, cell, crypto, fdt, ipc, irq, paging, profiler,
   rights, sync, unicode.  Each is a crate rather than a module under `kernel`
   or `memory` as it once was, because a crate is what can be tested on a host
-  without the kernel it belongs to.  `async_io` (the request/completion model,
-  parked) and `power` (the frequency governor) sit at the top level for the
+  without the kernel it belongs to.  `async_io` (the request/completion model
+  and the trait the service table's block service implements) and `power` (the
+  frequency governor) sit at the top level for the
   same reason; `security` is the MAC policy; and `devices/block` and
   `devices/netdev` are the traits a driver implements and a subsystem above
   reads through, which is why they are named for the device and not the

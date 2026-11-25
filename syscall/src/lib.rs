@@ -13,12 +13,13 @@
 //! What is not here is the registry: the table from a number to the function
 //! that serves it.  Every entry names a subsystem, the filesystem, the
 //! network, the scheduler, so the table belongs where those are, and it moves
-//! when they do.  It is at `kernel/src/syscall/mod.rs` today, serving
-//! thirty-one numbers, the filesystem's, memory's, time's, the MAC policy's,
-//! and the datagram and stream setups, against the mounted volume and the
-//! installed interface.  The split is the same one `fs` makes between `VNode`
-//! and a volume: this crate is the shape a call has, the kernel is what a call
-//! does.
+//! when they do.  It is at `kernel/src/syscall/mod.rs` today, serving the
+//! numbers `boot.rs` registers: the filesystem's, memory's, time's, the MAC
+//! policy's, and the datagram and stream setups, against the mounted volume and
+//! the installed interface.  The boot's own line is the count, because a
+//! number written here went stale twice.  The split is the same one `fs` makes
+//! between `VNode` and a volume: this crate is the shape a call has, the kernel
+//! is what a call does.
 //!
 //! ## The handler type, and why the kernel does not use it
 //!

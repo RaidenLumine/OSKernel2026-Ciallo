@@ -13,32 +13,30 @@ request and complete it later, and one trait describes all of them, that is
 [What "everything is a service" buys](#what-everything-is-a-service-buys) below,
 and it is the reason the request is opaque instead of an operation code.
 
-Two layers are named and neither exists yet:
+Two layers are named, and both exist now:
 
 - **A registry**: a name a caller asks for, and a handle it submits through.
-  Today a `Service` is a Rust trait that only exists at compile time; there is
-  no table in the kernel that turns a name into one, and no way for a process to
-  hold a handle.
-- **A device or a process behind the trait**: the implementations are
-  `MemoryBlockService`, which is a byte slice, and nothing else.  Every driver
-  in the tree submits through `block`'s `QueuedBlockDevice` or through a virtio
-  queue of its own, a typed method per operation, a ticket per request, an
-  `unsafe` buffer contract, and that is a working shape, which is exactly why
-  moving one onto this trait is the step that would test the idea instead of
-  describing it.
+  `kernel/src/service/table.rs` is the table; `ServiceOpen` returns a handle,
+  `ServiceSubmit` and `ServiceSubmitBytes` submit through it, and `SendHandle`
+  and `ReceiveHandle` move one between processes under a rights mask (RFC 0005
+  and RFC 0008).
+- **A device or a process behind the trait**: `kernel/src/service/block.rs`
+  wraps the same `Arc<dyn QueuedBlockDevice>` the volume mounts on, so the
+  boot's own disk answers through `Service` as well as through the typed
+  `block` path.  Those are two operations on one device, not two devices.
 
-**One of the two layers has landed since this was written.**  `kernel/src/service/table.rs`
-is the registry: a name, a handle, and a freeze that closes the table after the
-boot installs what it has.  Its first occupant is a clock in the kernel, whose
-answer is the machine's own counter, so the shape is no longer only argued, it
-is a boot that submits a request by name, drives a `dyn Service` through the
-trait, and prints the number that came back.
+The block service is the first implementation that can finish later than the
+call.  `ServiceSubmitBytes` hands it a transfer, the bounded polls run first,
+and past them the task parks on the service's own key until the tick's poll
+produces the completion; the boot's park line names the path when the device
+defers, and the host tests drive a pending ticket without a machine.
 
-What is still missing, and it is the larger half: a **device** behind the trait.
-The clock answers in the call and has no queue, so nothing yet exercises a
-service that completes later except the host tests.  `VirtioBlock` is the
-candidate and it is a real change, its `unsafe` buffer contract has to be
-described in a request that carries only two words.
+What is still missing is the general **poll driver** RFC 0005 names as open:
+the tick drives every installed service, which is enough for one block device
+and is not a scheduler for a service that completes on its own.  The clock
+answers in the call and the block service answers from a device the tick polls;
+a service with an interrupt of its own would need the driver, and nothing in
+the table has one yet.
 
 The section
 [The obligation the trait states and cannot enforce](#the-obligation-the-trait-states-and-cannot-enforce)

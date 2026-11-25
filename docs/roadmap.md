@@ -144,7 +144,7 @@ counts the three machine crates twice, inside `arch/` and on their own.
 | `cell` | a `Sync`-capable `UnsafeCell` |
 | `profiler` | operation counters, compiled out when off |
 | `unicode` | character conversion and normalisation |
-| `rights` | two constants and **no consumer**, reserved for Level 10's decision |
+| `rights` | two constants a handle carries; the descriptor table and `ServiceSubmit` read them (RFC 0008) |
 | `audit` | an audit record and its ring |
 | `abi` | error codes, the syscall numbers, the wire records, boot information |
 
@@ -158,7 +158,7 @@ counts the three machine crates twice, inside `arch/` and on their own.
 | `irq` | the handler table |
 | `ipc` | the pipe's ring buffer |
 | `power` | a frequency governor |
-| `async_io` | the request/completion model, **parked**, see `docs/async_io.md` |
+| `async_io` | the request/completion model and the trait a service implements; the service table and the block service use it, and the general poll driver is still open, see `docs/async_io.md` |
 | `user_abi` | the ring-3 side of the ABI: the numbering, one call gate per machine, the wrappers |
 
 ### The machines
@@ -183,7 +183,7 @@ counts the three machine crates twice, inside `arch/` and on their own.
 | `virtio_block` | the block driver |
 | `virtio_net` | the network card: two queues, ARP in and out |
 | `net` | the protocol stack: Ethernet, ARP, IPv4 and IPv6, ICMP, UDP, TCP, DNS, TLS, X.509, IPsec, DCCP, the packet filter and multicast forwarding |
-| `kernel/src/service/table.rs` | a name-to-service table, **parked**: Level 10's first consumer is the change that gives it one |
+| `kernel/src/service/table.rs` | a boot-written, frozen table from a name to a service; the clock and the block service are installed in it, and `ServiceOpen`, `ServiceSubmit`, `SendHandle`, `ReceiveHandle` and `ServiceSubmitBytes` reach it from ring 3 |
 | `allocator` | the TLSF heap |
 | `sound` | **an empty placeholder**: audio, reserved until a machine has a device worth driving |
 | `e1000` | **an empty placeholder**: a card this tree does not boot with, so no gate could exercise a driver for it |
@@ -212,11 +212,13 @@ before assuming the tree is complete.
 
 ### Work owed
 
-**Nothing.**  Ten levels, all done; the last item was threads, and it landed.
-The table at the top says every level is complete, and
+**No level owes work.**  Ten levels, all done; the last item was threads, and
+it landed.  The table at the top says every level is complete, and
 [Not in this tree](#not-in-this-tree) is the other answer to a different
 question: what the old tree carried and this one does not, in four groups,
-none of which any level names.
+none of which any level names.  The levels being done is not the same as the
+tree being defect-free: three defects found by reading the kernel are open,
+and [Open defects](#open-defects) is where they are.
 
 - **Threads.**  [RFC 0018](rfcs/0018-let-a-process-have-a-second-thread.md) is
   **Implemented**: `ThreadSpawn` starts a second task in the caller's process,
@@ -242,6 +244,42 @@ items left in them, they are finished, and what remains is the old tree's module
 tree has no counterpart for.  Whether any of it should be built is a decision
 nobody has taken, and [Not in this tree](#not-in-this-tree) states each group
 with what it is and what it would take.
+
+### Open defects
+
+**Three, and none is a missing module.**  They were found by reading the
+kernel after the synthetic filesystems landed.  A defect is not a level and
+not an absence, so it is neither work this page scheduled nor a group under
+[Not in this tree](#not-in-this-tree); it is a claim in the tree that is not
+true today.  `docs/status.md`'s [Open defects](status.md#open-defects) states
+the same three in the census's own terms, with the code paths.
+
+- **`/proc/mounts` takes the registry's lock twice.**  A program that opens
+  and reads it spins for ever with interrupts off, because the read runs under
+  the registry's lock and the node asks the registry for the mount table.  The
+  boot reads `/proc/version` and the host test skips `/proc/mounts`, which is
+  why no gate sees it.  Closes when a program at ring 3 reads the file and the
+  gate requires the line, and the view no longer reaches through the registry
+  for the table it was mounted in.  This is the first one to take: it is a
+  hang reachable from one program, and the fix is local.
+- **The registry's lock and the scheduler's can be taken in opposite orders.**
+  `SystemInfo` and the four memory calls take the scheduler under the
+  registry; `fork` and `exec` take the registry under the scheduler.  Closes
+  when one direction is removed, or a single stated order covers both, and a
+  boot measures it over forty runs the way the local-socket change did.  It is
+  second because the tree has not been measured deadlocking here, not because
+  the edge is smaller.
+- **The timer interrupt does device work and can allocate.**  `handle` says it
+  does not; the tick calls `xhci::poll`, `virtio_input::poll` and
+  `service::poll_all`, and a hotplug reaches an allocation.  The softirq
+  absence is already under [Not in this tree](#not-in-this-tree).  Closes when
+  the work moves out, or the comment and the polling path's bound state the
+  same truth; either is a decision about the interrupt, so it needs its own
+  change rather than a comment edit.
+
+The three are ordered by what closes them, not by severity: a hang with a
+local fix comes before a lock order that needs a measurement, and both come
+before a design question the tree has already recorded as an absence.
 
 ### Decisions not to
 

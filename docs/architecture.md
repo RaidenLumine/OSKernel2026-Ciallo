@@ -69,16 +69,15 @@ cost the whole tree pays.
 by the heap, by an architecture crate and by the kernel.  `profiler` is operation
 counters whose whole design is that they cost nothing when off, a claim checked
 by a test rather than stated.  `unicode` is character conversion and
-normalisation; `rights` is two constants nothing names yet; `audit` is the record
+normalisation; `rights` is two constants a handle carries; `audit` is the record
 and its ring buffer.
 
 `rights` deserves a sentence because sixteen lines is an odd size for a crate.
-The flags are what a handle will carry when handles carry rights, the
-filesystem's check on a read, the device descriptor's declaration, the audit
-log's own open, the handle table's stored set, and no layer reads them yet.
-The definition sits at layer 0 so that the day one does is a dependency on a
-leaf rather than a convention to copy: a value several layers will name cannot
-be a private detail of any one of them.
+The flags are what a handle carries: the kernel's descriptor table stores one
+mask per descriptor and `ServiceSubmit` checks it, which is the consumer RFC 0008
+argued for.  The definition sits at layer 0 so a layer that needs the flags
+depends on a leaf rather than on a convention to copy: a value several layers
+will name cannot be a private detail of any one of them.
 
 `user_abi` is here for a reason its name states: it is the program's half of the
 ABI, the numbering under call-site names, one call gate per machine, and the
