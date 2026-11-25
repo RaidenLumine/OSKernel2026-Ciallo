@@ -248,11 +248,12 @@ with what it is and what it would take.
 ### Open defects
 
 **None.**  Three were found by reading the kernel after the synthetic
-filesystems landed, and all three are fixed.  A defect is not a level and not
+filesystems landed, and a fourth by reading it after those three were fixed;
+all four are fixed.  A defect is not a level and not
 an absence, so it was never work this page scheduled nor a group under
 [Not in this tree](#not-in-this-tree); it is a claim in the tree that was not
-true, and this section existed to say so.  `docs/status.md`'s [The two defects
-that were open](status.md#the-two-defects-that-were-open) carries the code
+true, and this section existed to say so.  `docs/status.md`'s [The three defects
+that were open](status.md#the-three-defects-that-were-open) carries the code
 paths, the shapes the fixes took, and what each measurement showed.
 
 - **The `/proc/mounts` deadlock.**  A synthetic filesystem's node asked the
@@ -264,6 +265,9 @@ paths, the shapes the fixes took, and what each measurement showed.
 - **The timer interrupt's device work.**  Fixed by moving the two allocating
   device polls to `kernel/src/deferred.rs`, which the tick asks and program
   context performs.
+- **The block cache's write-back had no driver.**  Its module comment named a
+  scheduler call and a `fs::sync_global_caches_aged` that did not exist.  Fixed
+  by `kernel/src/maintenance.rs`, reached from `deferred::run`.
 
 Two of the three are shapes rather than bugs, and that is why they are worth
 keeping in the census: a defect that no boot can catch is one a reader has to be
@@ -360,9 +364,15 @@ each has a reason:
   is no demand paging and no swap, so the condition the old killer existed for
   is one this tree answers with an error instead of a death.
 - **The maintenance loop** was a kernel thread that drove block-cache
-  write-back and audit persistence.  This tree has neither: durability is
-  on-demand (`sync`), and `libs/audit` says in its own header that persistence
-  is deliberately not there.
+  write-back and audit persistence.  **The write-back half is here now**, as
+  `kernel/src/maintenance.rs`'s `run_aged_write_back`, which `deferred::run`
+  drives from program context; what it does not have is the thread, because
+  this tree defers work with a flag rather than with a task.  Its own module
+  comment cited that loop and `fs::sync_global_caches_aged` as the drivers and
+  neither existed, so the cache's clock never advanced and a dirty cached
+  block stayed in memory for the length of the boot -- the third claim this
+  tree has had to correct about itself.  Audit persistence is still absent:
+  `libs/audit` says in its own header that it is deliberately not there.
 - **NMI handling** and **softirqs** are the two halves of "work that must not
   run in the interrupted context".  This tree has no NMI registry -- vector 2
   reaches the generic path and is reported unhandled -- and it now has the

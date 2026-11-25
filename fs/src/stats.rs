@@ -42,8 +42,8 @@ pub struct CacheStats {
     /// Flushes triggered because the dirty count passed the write-back
     /// pressure threshold.
     pub pressure_flushes: u64,
-    /// Dirty blocks written back by the aged pass, which the maintenance thread
-    /// drives rather than a caller.
+    /// Dirty blocks written back by the aged pass, which
+    /// `kernel/src/maintenance.rs` drives rather than a caller.
     pub aged_writebacks: u64,
 }
 

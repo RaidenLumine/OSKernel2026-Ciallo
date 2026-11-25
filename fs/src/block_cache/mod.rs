@@ -25,15 +25,22 @@ use sync::Mutex;
 
 // Persistent write-back clock
 
-/// Monotonic cache clock used to age dirty blocks.  The scheduler advances it
-/// once per timer tick; a block written at tick `T` is "expired" once the
-/// clock reaches `T + WRITE_BACK_AGE_TICKS`, at which point the periodic
-/// background write-back persists it to the device.  This is what makes the
-/// write-back cache durable even when the application never calls `fsync`.
+/// Monotonic cache clock used to age dirty blocks.  A block written at tick
+/// `T` is "expired" once the clock reaches `T + WRITE_BACK_AGE_TICKS`, at
+/// which point the aged write-back persists it to the device.  This is what
+/// makes the write-back cache durable even when the application never calls
+/// `fsync`.
+///
+/// `kernel/src/maintenance.rs`'s `run_aged_write_back` advances it, from
+/// `deferred::run` -- program context, once per system call and once per idle
+/// wait.  **It was advanced by nothing at all until that existed**: this
+/// comment said "the scheduler advances it" and no caller did, which meant a
+/// dirty cached block stayed in memory for the length of the boot.
 static BLOCK_CACHE_TICK: AtomicU64 = AtomicU64::new(0);
 
-/// Advance the cache clock by one tick.  Called from the scheduler's timer
-/// tick (cheap, lock-free).
+/// Advance the cache clock by one tick.  Called from
+/// `kernel/src/maintenance.rs`, which `deferred::run` drives (cheap,
+/// lock-free).
 pub fn advance_cache_tick() {
     advance_cache_ticks(1);
 }

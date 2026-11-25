@@ -79,12 +79,29 @@ pub fn pending() -> bool {
     PENDING.load(Ordering::Acquire)
 }
 
-/// Do the deferred work if a tick asked for it.
+/// Do the deferred work if a tick asked for it, and advance the cache clock.
 ///
-/// Called from program context only.  The flag is swapped first, so the work
-/// runs once per request however many ticks land while it runs, and a request
-/// that arrives mid-drain sets the flag for the next pass.
+/// Called from program context only.  The flag is swapped rather than read, so
+/// the device work runs once per request however many ticks land while it
+/// runs, and a request arriving mid-drain is serviced on the next pass.
+///
+/// **The write-back runs on every pass, not only when the flag was set.**  Its
+/// clock is this module's other piece of state and it has to advance whether or
+/// not a device asked for anything: a boot that never presses a key never sets
+/// the flag, and a cache whose clock only moved when a key was pressed would
+/// never age a block.  The two jobs are different questions -- "a device has
+/// news" and "has time passed" -- which is why one is inside the guard and the
+/// other is not.
 pub fn run() {
+    #[cfg(target_os = "none")]
+    {
+        // The block cache's aged write-back, which had no driver at all: its
+        // own module comment said "the scheduler advances it" and nothing did.
+        // It takes the cache's lock and submits to a device, which is why it is
+        // here and not in the interrupt.
+        crate::maintenance::run_aged_write_back();
+    }
+
     // The swap is the whole guard: on a host there is no device to poll, and
     // an early `return` there would be the one statement the target build does
     // not need.

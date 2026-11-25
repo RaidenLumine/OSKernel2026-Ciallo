@@ -197,6 +197,37 @@ impl MountTable {
         }
     }
 
+    /// Write back every mounted filesystem's **aged** dirty blocks, answering
+    /// how many blocks went out.
+    ///
+    /// The automatic half of durability, where [`Self::sync_all`] is the
+    /// explicit half.  A volume with a block cache answers with
+    /// [`FileSystem::flush_aged`], which writes the blocks whose age has
+    /// passed the caller's threshold and leaves the rest; a volume with no
+    /// cache, and the tmpfs, answer zero because their default is zero.
+    ///
+    /// The count is the **blocks**, not the filesystems, because the question
+    /// a caller asks is "did anything reach the device" and a count of mounts
+    /// would answer it yes for a namespace of empty caches.  A refusal is
+    /// reported as the first error and does not stop the others, the same rule
+    /// `sync_all` keeps and for the same reason.
+    pub fn flush_aged_all(&self, age_ticks: u64) -> abi::Result<usize> {
+        let mut flushed = 0;
+        let mut first_error = None;
+        for mount in self.mounts.lock().iter() {
+            match mount.fs.flush_aged(age_ticks) {
+                Ok(count) => flushed += count,
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
+            }
+        }
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(flushed),
+        }
+    }
+
     /// How many filesystems are mounted.
     pub fn len(&self) -> usize {
         self.mounts.lock().len()
@@ -267,8 +298,11 @@ mod tests {
     use crate::mount::MountTable;
     use crate::mount::owns;
     use crate::types::NodeKind;
+    use abi::Error;
     use alloc::string::ToString;
     use alloc::sync::Arc;
+    use core::sync::atomic::AtomicUsize;
+    use core::sync::atomic::Ordering as AtomicOrdering;
 
     fn volume(name: &'static str, file: &'static str) -> Arc<StaticFileSystem> {
         Arc::new(StaticFileSystem::with_entries(
@@ -437,5 +471,139 @@ mod tests {
             .mount("/data/./sub", "fs", "dev", volume("fs", "/x"))
             .expect("mount");
         assert_eq!(table.mounts()[0].path.to_string(), "/data/sub");
+    }
+
+    /// A filesystem whose aged write-back reports a count it is told, and
+    /// which counts how many times it was asked.
+    ///
+    /// The point of the tests is the **table's** arithmetic -- the sum, the
+    /// first error, and the rule that one refusal does not stop the others --
+    /// so the filesystem is a counter and an ask-count and nothing else.  The
+    /// ask-count is what makes "did not stop" testable: asserting only the
+    /// error would pass on an implementation that broke out of the loop.
+    struct AgedFs {
+        flushed: usize,
+        refuses: bool,
+        asked: AtomicUsize,
+    }
+
+    impl crate::FileSystem for AgedFs {
+        fn name(&self) -> &str {
+            "aged"
+        }
+        fn lookup(&self, _path: &str) -> abi::Result<Arc<dyn crate::VNode>> {
+            Err(Error::NotFound)
+        }
+        fn read_dir(&self, _path: &str, _index: usize) -> abi::Result<crate::DirectoryEntry> {
+            Err(Error::NotFound)
+        }
+        fn rename(&self, _old: &str, _new: &str) -> abi::Result<()> {
+            Err(Error::PermissionDenied)
+        }
+        fn create_file(&self, _path: &str) -> abi::Result<Arc<dyn crate::VNode>> {
+            Err(Error::PermissionDenied)
+        }
+        fn create_dir(&self, _path: &str) -> abi::Result<()> {
+            Err(Error::PermissionDenied)
+        }
+        fn remove_path(&self, _path: &str) -> abi::Result<()> {
+            Err(Error::PermissionDenied)
+        }
+        fn flush_aged(&self, _age_ticks: u64) -> abi::Result<usize> {
+            self.asked.fetch_add(1, AtomicOrdering::Relaxed);
+            if self.refuses {
+                Err(Error::DeviceError)
+            } else {
+                Ok(self.flushed)
+            }
+        }
+    }
+
+    #[test]
+    fn the_aged_flush_sums_every_mounts_blocks() {
+        let table = MountTable::new();
+        table
+            .mount(
+                "/a",
+                "aged",
+                "one",
+                Arc::new(AgedFs {
+                    flushed: 3,
+                    refuses: false,
+                    asked: AtomicUsize::new(0),
+                }),
+            )
+            .expect("mount");
+        table
+            .mount(
+                "/b",
+                "aged",
+                "two",
+                Arc::new(AgedFs {
+                    flushed: 4,
+                    refuses: false,
+                    asked: AtomicUsize::new(0),
+                }),
+            )
+            .expect("mount");
+        // A mount that answers zero adds nothing, which is the shape a
+        // cacheless volume has.
+        table
+            .mount(
+                "/c",
+                "aged",
+                "three",
+                Arc::new(AgedFs {
+                    flushed: 0,
+                    refuses: false,
+                    asked: AtomicUsize::new(0),
+                }),
+            )
+            .expect("mount");
+
+        assert_eq!(table.flush_aged_all(600).expect("sum"), 7);
+    }
+
+    #[test]
+    fn a_refusing_mount_does_not_stop_the_others() {
+        let table = MountTable::new();
+        let refusing = Arc::new(AgedFs {
+            flushed: 3,
+            refuses: true,
+            asked: AtomicUsize::new(0),
+        });
+        let answering = Arc::new(AgedFs {
+            flushed: 4,
+            refuses: false,
+            asked: AtomicUsize::new(0),
+        });
+        table
+            .mount("/a", "aged", "one", refusing.clone())
+            .expect("mount");
+        table
+            .mount("/b", "aged", "two", answering.clone())
+            .expect("mount");
+
+        assert_eq!(table.flush_aged_all(600).err(), Some(Error::DeviceError));
+        // Both were asked.  Measured: adding a `break` to the error arm left
+        // the error assertion passing, because the first mount is the one that
+        // refuses and the error is the same either way -- the ask-count is
+        // what tells a refusal that stopped the sweep from one that did not.
+        assert_eq!(
+            refusing.asked.load(AtomicOrdering::Relaxed),
+            1,
+            "the refusing mount was asked"
+        );
+        assert_eq!(
+            answering.asked.load(AtomicOrdering::Relaxed),
+            1,
+            "and the mount after it was asked too, which is the rule"
+        );
+    }
+
+    #[test]
+    fn an_empty_namespace_flushes_nothing() {
+        let table = MountTable::new();
+        assert_eq!(table.flush_aged_all(600).expect("nothing to do"), 0);
     }
 }

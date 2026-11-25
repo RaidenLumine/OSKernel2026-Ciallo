@@ -66,8 +66,8 @@ with it below.
 
 A later reading found three more defects, and all three are fixed: the
 `/proc/mounts` deadlock is under Fixed below, and the other two -- a lock order
-and the timer interrupt's device work -- are under [the two defects that were
-open](#the-two-defects-that-were-open).  This section is the record of what a
+and the timer interrupt's device work -- are under [the three defects that were
+open](#the-three-defects-that-were-open).  This section is the record of what a
 contributor reported and what closed it.
 
 **Fixed.**
@@ -208,11 +208,42 @@ contributor reported and what closed it.
   boot runs is a path no gate has exercised, and the `/proc/mounts` read was
   the first defect that reading found.
 
-## The two defects that were open
+## The three defects that were open
 
-Both are fixed, and both were found by reading rather than by a boot.  They are
-recorded here because what closed them is a change of shape rather than a
-bug fix, and the shapes are what a reader needs.
+All three are fixed, and all three were found by reading rather than by a boot.
+They are recorded here because what closed them is a change of shape rather
+than a bug fix, and the shapes are what a reader needs.
+
+**The block cache's write-back had no driver.**  `fs/src/block_cache` keeps a
+cache clock, ages dirty blocks against `WRITE_BACK_AGE_TICKS`, and
+`flush_aged` writes the aged ones through the device.  Its module comment said
+"the scheduler advances it" and "the periodic background write-back persists
+it"; `advance_cache_tick` and `flush_aged` had **no caller anywhere in the
+tree**.  `fs/src/pyrofs/vfs.rs` cited `kernel::maintenance` and
+`fs::sync_global_caches_aged` as the drivers, and neither existed, so a
+program that wrote a cached block and never called `sync` had its bytes in
+memory for the length of the boot.
+
+`kernel/src/maintenance.rs`'s `run_aged_write_back` is that driver now,
+reached from `deferred::run` in program context: the cache's lock and a
+device submit are both things an interrupt may not do.  It keeps the cache's
+own clock rather than a second timer, scanning every
+`WRITE_BACK_PERIOD_TICKS` and writing blocks older than
+`WRITE_BACK_AGE_TICKS`, and `MountTable::flush_aged_all` is the sweep over the
+mounts.
+
+**No boot proves it, and the reason is worth stating.**  A block reaches the
+cache only through a filesystem that writes through one, and the volumes a
+boot mounts are PyroFS, tmpfs, ISO 9660 and Btrfs: PyroFS has a cache it
+flushes but never fills, tmpfs has no device, and the last two are read-only.
+The formats that do write through a cache (`ext4`, `fat32`, `exfat`, `erofs`)
+are reached from the host suite and from no boot.  So the wiring is proved
+by three mount-level tests (the sum, the first error, an empty namespace) and
+by `fs/src/block_cache`'s own tests for the ageing and the write.  The boot
+line exists and prints nothing, which is correct rather than broken; it is
+deliberately **not** a required line, because nothing on this tree would
+produce it.  A boot that mounts a FAT volume it formatted would be the change
+that makes it one.
 
 **The registry's lock and the scheduler's could be taken in opposite orders.**
 Both are `sync::Mutex`: interrupt-masking and not reentrant, so a task that
