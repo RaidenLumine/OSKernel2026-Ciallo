@@ -2028,6 +2028,16 @@ impl Default for SyscallTable {
 /// A `SyncUnsafeCell` for the same reason the machine's trap sink uses one:
 /// there is one table per boot, it is written once, and every later reader is a
 /// call that arrived without a context to be handed one.
+/// The syscall table, and the one lock whose order is stated.
+///
+/// **The registry's lock may be taken while the scheduler's is held, and this
+/// lock may take the scheduler's -- but never the other way round.**  A
+/// handler holding this lock that asks the scheduler who owns a descriptor,
+/// what the current directory is or whether a signal is pending is the
+/// allowed direction and stays; the forbidden one, this lock taken from
+/// inside `with_scheduler`, is gone.  See the note on
+/// `scheduler::with_scheduler` for the three calls that used to do it and how
+/// they read now.
 static REGISTRY: sync::Mutex<Option<SyscallTable>> = sync::Mutex::new(None);
 
 /// Install the registry the boot built.

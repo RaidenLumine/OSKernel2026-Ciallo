@@ -42,7 +42,7 @@ impl Scheduler {
     /// **after** the call.  So that is what a child inherits, and the live
     /// frame is also where the parent's answer is written.
     #[cfg(target_os = "none")]
-    pub fn fork_current(&mut self, cpu: usize, frame: &Context) -> Option<usize> {
+    pub fn fork_current(&mut self, cpu: usize, frame: &Context) -> Option<(usize, u32)> {
         let parent = self.running.get(cpu).copied().flatten()?;
         let parent_pid = self.tasks.get(parent)?.pid();
         let parent_context = *frame;
@@ -139,21 +139,12 @@ impl Scheduler {
         // rather than data.  The copy raises each pipe end's count, so
         // end-of-file waits for **both** processes to close theirs.
         //
-        // Reported when it copied something: a boot whose programs open
-        // nothing before forking has no line here, and a line printed for
-        // every fork would say the mechanism ran on a boot that never used it.
-        #[cfg(target_os = "none")]
-        if let Some(copied) = crate::syscall::inherit(parent_pid, pid)
-            && copied > 0
-        {
-            arch::serial::write_str("protofire: forked process ");
-            arch::serial::write_u32(pid);
-            arch::serial::write_str(" inherited ");
-            arch::serial::write_u32(copied as u32);
-            arch::serial::write_str(" descriptor(s)\n");
-        }
-
-        Some(pid as usize)
+        // The descriptors are copied by the **caller**, outside this lock.
+        // `inherit` takes the registry's lock, and a handler running under the
+        // registry's lock takes this one, so doing it here would be the same
+        // two locks in opposite orders on two CPUs.  The pid travels back with
+        // the parent so the caller has both numbers it needs.
+        Some((pid as usize, parent_pid))
     }
 
     /// Replace the running task's image with the file at `path`, and start it
@@ -218,11 +209,19 @@ impl Scheduler {
     /// `AddressSpace::new` allocates the root: a caller that parsed afterwards
     /// answered an error on a malformed file and left a frame behind for every
     /// attempt, and any ring-3 program can attempt it as often as it likes.
+    /// **A pure builder, and that is what fixes a lock order.**  It reads a
+    /// file, parses it, allocates frames and maps them, and none of that
+    /// touches the scheduler -- which is why the wrappers in
+    /// `kernel/src/scheduler/mod.rs` call it **before** `with_scheduler` and
+    /// hand the answer in.  It used to be called from inside the lock, and its
+    /// first act is `crate::syscall::read_file`, which takes the registry's:
+    /// the scheduler's lock held while the registry's was taken, against
+    /// handlers that take them the other way.
     #[cfg(target_os = "none")]
-    fn build_image_space(
+    pub(crate) fn build_image_space(
         path: &str,
         arguments: &str,
-    ) -> Result<(crate::address_space::AddressSpace, usize, usize), abi::Error> {
+    ) -> Result<crate::scheduler::BuiltImage, abi::Error> {
         // The file, whole, from the filesystem the registry serves.  The read
         // is bounded by the loader's own ceiling, a program bigger than this
         // is one the caller refuses before it maps.  Its error is the caller's:
@@ -563,8 +562,9 @@ impl Scheduler {
         path: &str,
         arguments: &str,
         parent_pid: u32,
+        built: crate::scheduler::BuiltImage,
     ) -> Result<u32, abi::Error> {
-        let (space, entry, block_top) = Self::build_image_space(path, arguments)?;
+        let (space, entry, block_top) = built;
         let pid = self.next_pid;
         self.next_pid += 1;
 
@@ -657,17 +657,15 @@ impl Scheduler {
         frame: &mut Context,
         path: &str,
         arguments: &str,
+        built: crate::scheduler::BuiltImage,
     ) -> Result<u32, abi::Error> {
+        let (space, entry, block_top) = built;
         let Some(task_index) = self.running.get(cpu).copied().flatten() else {
+            // SAFETY: the image was built for this call and no instruction
+            // since could have installed it, which is `release`'s contract.
+            unsafe { space.release() };
             return Err(abi::Error::InvalidArgument);
         };
-
-        // The image, built: read, parsed, mapped, stacked, and carrying the
-        // exec block.  The construction is [`Self::build_image_space`]'s,
-        // which is what a spawned task shares, the one thing an exec and a
-        // spawn both need is the whole of this, and neither half of it is
-        // exec's alone.
-        let (space, entry, block_top) = Self::build_image_space(path, arguments)?;
 
         let new_root = space.root();
         // Every exit from here releases the space it built.  The task index
@@ -740,18 +738,10 @@ impl Scheduler {
         // running.
         *frame = *task.context();
 
-        // The close-on-exec descriptors, closed **before** the switch: the
-        // flag belongs to the image being replaced, and a descriptor a program
-        // marked for exactly this is the one thing an exec is allowed to take
-        // away.  The count is the boot's evidence that the mechanism ran.
-        let closed = crate::syscall::close_on_exec(pid);
-        if closed > 0 {
-            arch::serial::write_str("protofire: process ");
-            arch::serial::write_u32(pid);
-            arch::serial::write_str(" closed ");
-            arch::serial::write_u32(closed as u32);
-            arch::serial::write_str(" close-on-exec descriptor(s)\n");
-        }
+        // The close-on-exec descriptors were closed by the **caller**, before
+        // this lock: the flag belongs to the image being replaced, and the
+        // registry's lock must not be taken while this one is held.  See
+        // `exec_current`'s note on the lock order.
 
         // SAFETY: the new root is a live table this task owns, and every root
         // shares the kernel's entry 0, which covers the code performing the

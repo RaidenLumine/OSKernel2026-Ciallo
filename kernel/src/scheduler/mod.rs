@@ -86,6 +86,24 @@ static SCHEDULER: sync::Mutex<Option<Scheduler>> = sync::Mutex::new(None);
 /// caller can hold it across another.  The closure receives the `Option`
 /// rather than the scheduler because "nothing installed" is a state every
 /// entry point answers differently.
+///
+/// ## The lock order
+///
+/// **The scheduler's lock is taken before the registry's, and never the other
+/// way.**  Both are `sync::Mutex`, which masks interrupts and is not
+/// reentrant, so one task taking them in one order and then the other spins
+/// for ever on one CPU, and two CPUs doing it wait for each other -- on a
+/// machine where this lock is one global value, so every CPU waits.
+///
+/// The registry's side may take this one: a handler that asks who owns a
+/// descriptor, what the current directory is or whether a signal is pending
+/// runs under the registry's lock and reaches the scheduler.  What may not
+/// happen is this lock held while the registry's is taken, and three calls
+/// used to do exactly that from inside a `with_scheduler` closure:
+/// `syscall::read_file` (while an image was built), `syscall::inherit` (while
+/// a fork copied descriptors) and `syscall::close_on_exec` (while an exec
+/// cleared them).  All three are taken **before** the lock now, by
+/// `exec_current`, `spawn_process` and `fork_current` below.
 fn with_scheduler<R>(f: impl FnOnce(&mut Option<Scheduler>) -> R) -> R {
     let mut guard = SCHEDULER.lock();
     f(&mut guard)
@@ -1553,10 +1571,29 @@ pub(crate) fn reclaim_current(cpu: usize, target: usize) -> Option<usize> {
 #[cfg(target_os = "none")]
 pub fn fork_current(frame: &arch::Context) -> Option<u32> {
     let cpu = this_cpu();
-    with_scheduler(|scheduler| {
+    let (pid, parent) = with_scheduler(|scheduler| {
         let scheduler = scheduler.as_mut()?;
-        scheduler.fork_current(cpu, frame).map(|pid| pid as u32)
-    })
+        scheduler.fork_current(cpu, frame)
+    })?;
+
+    // The child's descriptors are copied **here**, outside the scheduler's
+    // lock: `inherit` takes the registry's, and a handler under the registry's
+    // lock takes this one.  The two in one order everywhere is what makes the
+    // pair safe, and this was the one place the order was the other way.
+    //
+    // Reported when it copied something: a boot whose programs open nothing
+    // before forking has no line here, and a line for every fork would say the
+    // mechanism ran on a boot that never used it.
+    if let Some(copied) = crate::syscall::inherit(parent, pid as u32)
+        && copied > 0
+    {
+        arch::serial::write_str("protofire: forked process ");
+        arch::serial::write_u32(pid as u32);
+        arch::serial::write_str(" inherited ");
+        arch::serial::write_u32(copied as u32);
+        arch::serial::write_str(" descriptor(s)\n");
+    }
+    Some(pid as u32)
 }
 
 /// A host has no address space to copy, so a fork is a call the machine
@@ -1565,6 +1602,14 @@ pub fn fork_current(frame: &arch::Context) -> Option<u32> {
 pub fn fork_current(_frame: &arch::Context) -> Option<u32> {
     None
 }
+
+/// A program image, built and ready to become a task: its space, the entry
+/// point the loader chose, and the stack top its exec block sits under.
+///
+/// A named tuple rather than three loose values because one of them owns a
+/// whole address space, and a name is where the release contract is written.
+#[cfg(target_os = "none")]
+pub(crate) type BuiltImage = (crate::address_space::AddressSpace, usize, usize);
 
 /// Replace the running process's image with the file at `path`, and answer
 /// its pid.
@@ -1583,12 +1628,33 @@ pub fn exec_current(
     path: &str,
     arguments: &str,
 ) -> Result<u32, abi::Error> {
+    // Two things happen **before** the scheduler's lock, and that ordering is
+    // the fix this change is for.  Building the image reads the file, and
+    // closing the close-on-exec descriptors touches the registry: both take
+    // the registry's lock, and a handler running under that lock takes this
+    // one.  Two locks taken in one order everywhere cannot deadlock.
+    let built = Scheduler::build_image_space(path, arguments)?;
+    let closed = match current_pid() {
+        Some(pid) => crate::syscall::close_on_exec(pid),
+        None => 0,
+    };
+    if closed > 0
+        && let Some(pid) = current_pid()
+    {
+        arch::serial::write_str("protofire: process ");
+        arch::serial::write_u32(pid);
+        arch::serial::write_str(" closed ");
+        arch::serial::write_u32(closed as u32);
+        arch::serial::write_str(" close-on-exec descriptor(s)\n");
+    }
     let cpu = this_cpu();
     with_scheduler(|scheduler| {
         let Some(scheduler) = scheduler.as_mut() else {
+            // SAFETY: built for this call; nothing has installed it.
+            unsafe { built.0.release() };
             return Err(abi::Error::NotImplemented);
         };
-        scheduler.exec_current(cpu, frame, path, arguments)
+        scheduler.exec_current(cpu, frame, path, arguments, built)
     })
 }
 
@@ -1615,11 +1681,15 @@ pub fn spawn_process(path: &str, arguments: &str) -> Result<u32, abi::Error> {
     let Some(caller) = current_pid() else {
         return Err(abi::Error::NotImplemented);
     };
+    // Built before the lock, for the reason `exec_current`'s comment gives.
+    let built = Scheduler::build_image_space(path, arguments)?;
     with_scheduler(|scheduler| {
         let Some(scheduler) = scheduler.as_mut() else {
+            // SAFETY: built for this call; nothing has installed it.
+            unsafe { built.0.release() };
             return Err(abi::Error::NotImplemented);
         };
-        scheduler.spawn_from_file(path, arguments, caller)
+        scheduler.spawn_from_file(path, arguments, caller, built)
     })
 }
 
@@ -2114,10 +2184,12 @@ pub fn idle_until_woken() {
         if crate::programs::boot_is_finished() {
             crate::programs::report_and_finish()
         }
-        // The services poll between waits, for the same reason the tick
-        // polls: a boot whose last running task parked on a service has no
-        // other reader for its device, and the transfer would never finish.
-        crate::service::poll_all();
+        // The deferred device work runs between waits: a boot whose last
+        // running task parked has no other reader for its device, and this is
+        // program context, so the work may take the locks it could not take
+        // in the interrupt.  The services' poller stays on the tick, because
+        // it is what wakes the task parked here.
+        crate::deferred::run();
         arch::wait_for_a_wakeup();
     }
 }
