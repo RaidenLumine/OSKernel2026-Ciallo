@@ -1162,10 +1162,16 @@ device polls.  The roadmap's
 [device lifecycle](roadmap.md#the-device-lifecycle-which-no-level-names)
 section states the dead ends that shape was chosen over.
 
-What does not follow is everything after the device: nothing mounts a volume
-that appeared, and nothing unmounts one that left.  A reader should still not
-take "hotplug works" for "the stick works", which is why this paragraph stops
-where it does.
+What does not follow is everything after the device.  Nothing asks what
+filesystem is on a volume that appeared, nothing mounts it, and nothing
+unmounts one that left.  And the mounted namespace is not **visible**: `ls /`
+prints the boot volume's own two files and nothing else, because the other
+seven mounts are `MountTable` entries rather than directory entries.  A reader
+should not take "hotplug works" for "the stick works", which is why this
+paragraph stops where it does; the roadmap's
+[device lifecycle](roadmap.md#the-device-lifecycle-which-no-level-names)
+section carries the three shapes a fix could take and the visibility problem
+that comes before all of them.
 
 ### Input devices and the display
 

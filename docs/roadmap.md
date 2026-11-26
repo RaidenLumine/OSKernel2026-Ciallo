@@ -257,127 +257,153 @@ ever asked for and the old tree did not do either.
 
 **This is work, and it is the first item on this page in that category.**  It is
 not a level, because no level was ever asking for it; it is not in [Not in this
-tree](#not-in-this-tree), because the old tree did not do it either.  It is a
-gap somebody standing at a machine asks about the first time a stick is
-plugged in, and the honest state is that half of it works and nobody has
-decided the other half.
+tree](#not-in-this-tree), because the old tree did not do it either.
 
-**What works.**  USB hotplug is bidirectional and covers hubs.
-`kernel/src/xhci.rs`'s `handle_port_status_change` reads `PORTSC`'s connect
-status change bit both ways: a connection resets the port, enables a slot,
-addresses the device and classifies it (HID keyboard, HID mouse, mass
-storage); a disconnection finds the slot by its route and calls
-`release_subtree`, which disables the slot, frees the device context, the
-endpoint rings and the `DCBAA` entry, and clears the identity a driver was
-holding (`keyboard_slot`, `mouse_slot`, `msd_slot`).  A hub reports its own
-ports and the same two paths run behind it.  Plugging the keyboard back in
-re-enumerates it and re-arms its HID read.
+It splits in two, and the split is the point: **the device half works and the
+namespace half is undecided.**  A stick plugged in after the boot is seen,
+driven, probed and listed.  Nothing mounts it, and the question of who should
+mount it has not been answered.
 
-**What does not, in the order a reader hits it.**
+#### What works, with the line that says so
 
-- **A re-inserted stick is probed, and that was the hardest part of this
-  section.**  It is kept here because the shape it would have had is the trap.
-  `usb_msd::register_msd` runs on every enumeration and clears the geometry
-  probe's guard, so the probe *would* run; the question was **where it can
-  run**.  The removal and insertion events are drained from `xhci_poll`, which
-  holds the controller's lock, and every SCSI transfer the probe makes takes
-  that same lock through `with_controller`.  `spin::Mutex` is not reentrant, so a
-  probe called from the drain locks the CPU against itself; a build that did it
-  stopped the boot inside `probe_geometry` with the log ending at the call.
-  Deferring it to just after `xhci_poll` releases the lock is not enough either:
-  the bulk transfer needs the controller's own event ring drained, and the
-  consumer of that ring is the `xhci_poll` whose call frame is still on the
-  stack.  What works is the shape the tick already uses for the device polls:
-  `xhci_poll` **sets an atomic flag** (`MSD_NEEDS_PROBE`) and `deferred::run`
-  performs the probe, in a program context where the lock is free.  The flag is
-  outside that module's `PENDING` guard for the reason the write-back is: "a
-  device has news" and "a device needs finishing" are different questions.
+- **Hotplug is bidirectional, and it covers hubs.**
+  `kernel/src/xhci.rs`'s `handle_port_status_change` reads `PORTSC`'s connect
+  status change bit both ways.  A connection resets the port, enables a slot,
+  addresses the device and classifies it as HID keyboard, HID mouse or mass
+  storage.  A disconnection finds the slot by its route and calls
+  `release_subtree`, which disables the slot and frees the device context, the
+  endpoint rings and the `DCBAA` entry.  A hub reports its own ports and the
+  same two paths run behind it.
+- **A removed stick leaves the list.**  `block_devices::remove` compacts the
+  entries after the one it takes out, so `count()` and `get(index)` still agree;
+  a hole would make them disagree and a program walking the list would read a
+  device that is not there.  Wired into `release_slot`, which is why a pulled
+  stick's row goes with it.  Evidence:
+  `[usbmsd] its block device row went with the slot`, from a real QMP unplug.
+- **A re-inserted stick comes back whole, geometry included.**
+  `usb_msd::register_msd` clears the probe's guard on every enumeration, and
+  `deferred::run` runs the probe from a context where the controller's lock is
+  free.  The flag that carries the request (`MSD_NEEDS_PROBE`) is set by
+  `xhci_poll` and read outside it; see [why it cannot run where the events
+  are](#why-the-probe-cannot-run-where-the-events-are).
+- **A re-inserted keyboard arms its read again.**  The line
+  `[xhci  ] HID keyboard ready` is written once per enumeration, so a second
+  one is the only thing that can say a pulled keyboard is not a keyboard the
+  machine keeps forever without hearing.
 
-- **The list was append-only, and that is fixed.**  `block_devices::record`
-  appended to a fixed four-entry array with no way out, so a stick unplugged and
-  plugged back left its old row and three insertions filled the list.  It has a
-  `remove` now, and the removal is wired into the slot's release in
-  `kernel/src/xhci.rs`, so a pulled stick takes its row with it.  The removal
-  **compacts**: the entries after it shift down, because `list_block_devices`
-  reads `get(index)` for every index below `count()`, and a hole would make
-  those two disagree.  Its evidence is a host test that inserts and removes the
-  same device twelve times -- `a_device_that_returns_does_not_fill_the_list` --
-  and a boot line, `[usbmsd] its block device row went with the slot`, that a
-  real QMP unplug produces.  What is **not** fixed is the probe below: the row
-  comes out and the geometry does not come back.
-- **Nothing probes a newly inserted volume.**  A device that appears after the
-  boot is enumerated, driven, and recorded.  No code asks what filesystem is
-  on it, because every filesystem this boot knows is opened from a volume the
-  boot itself built or a disc it found while mounting.
-- **Nothing mounts it, and nothing unmounts it.**  A stick pulled out while
-  mounted leaves the mount in the table, pointing at a device whose slot has
-  been released, so a write to that path reaches a driver with no device
-  behind it.
-- **`set_device_publisher` has no caller, and its absence of one is the
-  measurement.**  It is `devices/block`'s slot for "hand a found device to
-  whoever owns the device map".  The old tree installed it in its kernel layer
-  with the sink `fs.lock().register_block_device(name, device)`, and that
-  function's only job was to insert into a map keyed by device name.  This
-  tree has no such map: `block_devices::record` is a list for
-  `ListBlockDevices`, and `MountTable::mount` takes a filesystem object the
-  caller has already opened.  The slot is the old shape of a mechanism whose
-  landing site was not carried over, which is why `usb_msd`'s
-  `publish_device` returns `false` on every boot and the driver's own comment
-  says so rather than swallowing it.
+All four are proved by `cargo xtask hotplug`, which boots a machine, takes the
+stick and the keyboard off the bus through QMP, puts both back, and asserts
+those lines.  It is its own boot rather than a step of `check`, because a
+removal during a boot compacts the block-device list under the programs that
+already read it, and because waiting for the boot to finish leaves a halted
+machine with no tick to drain the controller's event ring.  See
+[why the check has a boot of its own](#why-the-hotplug-check-has-its-own-boot).
 
-**The old tree did not auto-mount, and that matters for what "migrating" would
-mean.**  It registered a hotplugged stick in its device map and left mounting
-to a caller.  So the work below is not a module this tree failed to carry: it
-is a decision about where mounting belongs, and the two halves of this tree
-disagree about it today.
+#### Why the probe cannot run where the events are
 
-**The decision that comes first is what `Mount` accepts.**  `Mount` is served
-(`kernel/src/process/mount.rs`), and it **deliberately takes a filesystem type
-and not a device path**.  Its own header argues the case: a `Mount` that named
-a device and mounted whatever it found would be a caller naming a disk the
-kernel has not probed, and the only type this build can construct from a call
-is `tmpfs`, because every other filesystem is built from a volume the boot
-already opened.  Auto-mounting a hotplugged stick therefore has three shapes
-and none of them is decided:
+It cannot run inside `handle_port_status_change`.  That function is reached
+from `xhci_poll`, which holds the controller's lock, and every SCSI transfer
+the probe makes takes that same lock through `with_controller`.  `spin::Mutex`
+is not reentrant, so a probe called from the drain locks the CPU against
+itself; a build that did it stopped the boot inside `probe_geometry` with the
+log ending at the call.
 
-1. **The kernel probes and mounts on the connection.**  The device's slot
-   becomes a volume, the filesystem is identified from its superblock, and a
-   mount point is chosen (`/mnt/0`, or one named by the volume's label).  The
-   removal path then unmounts.  This keeps `Mount` as it is and puts the policy
-   in the kernel, which is where the tree has put every other mount.
+Deferring it to just after `xhci_poll` releases the lock is not enough either:
+the bulk transfer needs the controller's own event ring drained, and the
+consumer of that ring is the `xhci_poll` whose call frame is still on the
+stack.
+
+What works is the shape the tick already uses for its device polls: the poll
+**sets an atomic flag** and `deferred::run` performs the work in a program
+context.  The flag is outside that module's `PENDING` guard for the reason the
+write-back is: "a device has news" and "a device needs finishing" are different
+questions.
+
+#### Why the hotplug check has its own boot
+
+Three placements were measured and each failed a different way.  Unplugging
+after the boot's device-list line moves the descriptor a program reports
+(`fcntl ... descriptor 6` became `descriptor 0`), because the removal compacts
+the list under a program that already read it.  Unplugging after the fcntl
+exercise lengthens the boot past its sixty-second window one run in seven,
+because the probe is a SCSI exchange.  Unplugging after the machine's last line
+reports nothing at all, because a halted machine has no tick left.
+
+So `xtask hotplug` is its own command with its own budget, and `check` carries
+none of it.
+
+#### What is not done
+
+- **Nothing probes a newly inserted volume's filesystem.**  A device that
+  appears after the boot is enumerated, driven, probed for *geometry* and
+  recorded.  No code asks what filesystem is on it.  Every filesystem this
+  boot opens is one whose type the boot already knew, because it built the
+  volume or found the disc while mounting.  There is no `identify` function in
+  `fs` that answers "what is on this device" from its superblock.
+- **Nothing mounts a device that appeared, and nothing unmounts one that
+  left.**  A stick pulled out while mounted leaves the mount in the table,
+  pointing at a device whose slot has been released, so a write to that path
+  reaches a driver with no device behind it.
+- **A user cannot see the mounted namespace.**  This is the one that surprised
+  the tree's own author, and it is worth stating plainly because it changes
+  what "mount it" would even mean.  `ls /` on a real boot prints two entries, the boot
+  volume's own two files and nothing else.  The seven other mounts (`/tmp`,
+  `/cdrom`, `/data`, `/btrfs`, `/proc`, `/service`, `/dev`) are
+  `MountTable` entries, not directory entries, so a path resolves into them
+  while a directory listing never mentions them.  `MountTable::mount` does not
+  require the mount point's parent to exist.  A file manager opening this tree
+  would show a directory with two files and no way to reach anything else.
+- **`set_device_publisher` has no caller.**  It is `devices/block`'s slot for
+  "hand a found device to whoever owns the device map", and the old tree
+  installed it in its kernel layer with a sink that inserted into a map keyed
+  by device name.  This tree has no such map, so `usb_msd`'s `publish_device`
+  returns `false` on every boot.  That is the absence of a landing site and not
+  a lost device.
+
+#### What the old tree had, and why "migrating" is the wrong word
+
+The old tree had three storage zones on the disk -- `/system` read-only,
+`/apps` writable and executable, `/data` for user data -- and mounted each as a
+volume.  It did **not** auto-mount a hotplugged stick either: it registered the
+device in a map keyed by name and left mounting to a caller.
+
+So neither the namespace layout nor the auto-mount is a module this tree failed
+to carry.  They are decisions, and the first one is the one that matters now.
+
+#### The decision, and the order the work falls in
+
+**Nothing in this section is owed by a level and nothing blocks one.**  What
+follows is the order the work falls in, with what each step would cost and what
+would prove it.
+
+**Done, and each with its evidence:** the list became a set; a removal takes
+its row; the probe runs from a context where it may; the keyboard re-arms.  All
+four are `cargo xtask hotplug`'s assertions.
+
+**Next, and it needs a decision before it needs code: what number answers
+"mount this device".**  `Mount` is served (`kernel/src/process/mount.rs`) and it
+**deliberately takes a filesystem type and not a device path**; its own header
+argues that a `Mount` naming a device would be a caller naming a disk the
+kernel has not probed.  Three shapes exist and none is chosen:
+
+1. **The kernel probes and mounts on the connection.**  The new device's
+   superblock is read, the filesystem identified, a mount point chosen, and the
+   removal path unmounts.  This keeps `Mount` as it is and puts the policy in
+   the kernel, where every other mount in this tree lives.  It needs `fs` to
+   grow an identification function, which is a pure function over a byte slice
+   and testable on a host.
 2. **`Mount` grows a device-path form.**  That is the shape the module header
-   argues against, so it would be a reversal and it needs an RFC rather than a
-   commit.
-3. **A program drives it.**  `ListBlockDevices` names the stick, and a program
-   opens the device and asks for a mount.  This needs a way to name a device
-   as a volume, which is the mechanism the old tree's device map was.
+   argues against, so it is a reversal and needs an RFC rather than a commit.
+3. **A program drives it.**  `ListBlockDevices` names the device, and a program
+   asks for a mount.  This needs a way to name a device as a volume, which is
+   the map the old tree had and this one does not.
 
-**The order the work falls in, whichever shape is chosen.**  Each step is
-verifiable on its own, and the first two do not depend on the decision:
-
-- **The list becomes a set.  Done.**  `block_devices::remove(name)` compacts
-  rather than leaving a hole, and the only way to be full is to have four
-  devices.  `a_device_that_returns_does_not_fill_the_list` inserts and removes
-  the same device twelve times and checks the count after each step.
-- **A removal takes the row with it.  Done.**  `release_slot` calls the removal
-  when it clears `msd_slot`, so a pulled stick leaves no row behind.  The boot
-  line `[usbmsd] its block device row went with the slot` is produced by a real
-  QMP `device_del` in the gate, not by a boot's own doing.
-- **The probe.  Done.**  `xhci_poll` sets a flag when a device is enumerated and
-  `deferred::run` runs `usb_msd::probe_geometry` from a context where the
-  controller's lock is free.  Its evidence is `xtask hotplug`: a real QMP
-  unplug and re-insertion, requiring `[usbmsd] its block device row went with
-  the slot`, the port's removal line, and a `recorded as block device` line
-  **after** the removal, plus a second `[xhci  ] HID keyboard ready` from the
-  keyboard the same boot pulls and re-inserts.  Three mutations fail it:
-  dropping the removal loses the first line, dropping the deferred probe loses
-  the third, and giving the keyboard no id loses the second ready line.
-- **The mount and the unmount** follow from the decision above, and are not
-  done.
-
-None of it is owed by a level and none of it blocks one.  It is here because
-the alternative is that a reader finds the half that works, tries the other
-half, and cannot tell whether the tree is incomplete or the stick is broken.
+**Before any of them, the visibility problem.**  A mount point nobody can list
+is a mount nobody can find.  Either the root volume carries a directory per
+mount point (so `ls /` lists them), or the tree states that mounts are reached
+by path and not by browsing -- and that is a statement about the product, not a
+line of code.  It comes first because it decides what "the user mounted a
+stick" is supposed to look like.
 
 ### Open defects
 
