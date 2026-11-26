@@ -86,6 +86,18 @@
 # half.
 0 xhci
 
+# `hda` is the audio controller's wire format: BAR0's registers, the CORB and
+# RIRB engines' geometry, the verb layout a codec answers, the format word that
+# carries a stream's rate, depth and channel count, and the BDL descriptor and
+# ring arithmetic.  It is a relocation of the previous tree's 751-line
+# hda_protocol.rs, and it names nothing for the same reason its four siblings
+# do not: the two-byte verb form, the format word's five fields, and the
+# difference between the descriptor's stream-tag field and the codec's channel
+# field are facts a host test holds.  Four silent defects in the previous
+# driver were wrong values in exactly those fields, and the controller that
+# drives them is the machine's half in `kernel/src/hda.rs`.
+0 hda
+
 # ── Layer 1: the wire format ────────────────────────────────────────────────
 #
 # `abi` is what the kernel and a program both compile against: the error type and

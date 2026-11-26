@@ -185,7 +185,8 @@ counts the three machine crates twice, inside `arch/` and on their own.
 | `net` | the protocol stack: Ethernet, ARP, IPv4 and IPv6, ICMP, UDP, TCP, DNS, TLS, X.509, IPsec, DCCP, the packet filter and multicast forwarding |
 | `kernel/src/service/table.rs` | a boot-written, frozen table from a name to a service; the clock and the block service are installed in it, and `ServiceOpen`, `ServiceSubmit`, `SendHandle`, `ReceiveHandle` and `ServiceSubmitBytes` reach it from ring 3 |
 | `allocator` | the TLSF heap |
-| `sound` | **an empty placeholder**: audio, reserved until a machine has a device worth driving |
+| `hda` | the Intel HDA wire format: BAR0's registers, the verb layout a codec answers, the format word, the BDL descriptor and the ring arithmetic; the controller that drives it is `kernel/src/hda.rs`, and every boot plays a tone through it |
+| `sound` | **an empty placeholder still**: the audio *subsystem* above a driver, which HDA needed no part of.  Filling it is a program-facing interface, not a driver |
 | `e1000` | **an empty placeholder**: a card this tree does not boot with, so no gate could exercise a driver for it |
 | `virt` | a header and no code: which half of the guest/host question comes first, and why neither is written |
 
@@ -306,7 +307,7 @@ against the record -- not a commit that serves the number.
 
 ### Not in this tree
 
-**506K of the old tree, in four groups, and none of it is owed.**  This is the
+**442K of the old tree, in four groups, and none of it is owed.**  This is the
 answer to a question "every level is done" invites and does not give: the
 levels are complete, and they were never the whole of `../protofire`.  What
 follows is measured -- each size is the old module's own bytes, and "absent"
@@ -314,20 +315,21 @@ means a search of this tree finds no implementation, not that the name is
 spelled differently.
 
 They are not a backlog, and the difference matters: work is scheduled, and
-nothing here is scheduled.  The total is 518,274 bytes, which is 506K; the four
-group figures below are each **rounded down**, so they add up to 505, and the
-difference is that rounding rather than an unaccounted module.  The command
-that re-takes the list, and the caveat about reading its output, are at the
-end.
+nothing here is scheduled.  The total is 453,443 bytes, which is 442K; the four
+group figures below are each **rounded down**, so they add up to 440, and the
+two kilobytes between that and the total are the rounding rather than an
+unaccounted module.  The command that re-takes the list, and the caveat about
+reading its output, are at the end.
 
-**Three modules have left this list**, and they are the reason its size moved:
+**Four modules have left this list**, and they are the reason its size moved:
 `procfs`, `servicefs` and `devfs` are mounted on every boot now, under
 `kernel/src/`, and `docs/status.md` carries the lines that prove it.  `devfs`
 left as its **read-only half** -- a device's facts as files, not an openable
 node -- and the difference is stated where the filesystem is described.  They
 were 75K of the 145K that the storage-adjacent and kernel-services rows used to
-carry.
-
+carry.  The fourth is Intel HDA audio, 64,831 bytes of controller and protocol
+that became `drivers/audio/hda` and `kernel/src/hda.rs`; the drivers group fell
+from 99K to 34K with it, and the paragraph on that group says what it took.
 #### The four groups
 
 | group | size | what it is |
@@ -335,7 +337,7 @@ carry.
 | storage-adjacent machinery | **128K** | installer, LUKS2 and the crypto device it opens, the A/B system image and the zone layout |
 | network long tail | **219K** | SCTP, multipath routing, WireGuard, PPP and PPPoE, mDNS, NTP, the network profiler |
 | kernel services | **59K** | an OOM killer, a maintenance loop, NMI, softirqs, CPU topology, a heartbeat, a workload generator, a perf-baseline harness |
-| drivers | **99K** | Intel HDA audio, and the standalone keyboard and mouse drivers the old tree had before its USB input path |
+| drivers | **34K** | the standalone keyboard and mouse drivers the old tree had before its USB input path |
 
 **Storage-adjacent machinery** (old `fs/`).  An installer (51K) that adds this
 kernel's zones to a disk whose partition table another tool wrote, LUKS2 (30K)
@@ -401,16 +403,34 @@ each has a reason:
   rather than glossed: what exists is a stronger check on the lines that are
   asserted and a weaker one on the ones that are not.
 
-**Drivers** (old `drivers/`).  Intel HDA audio (33K plus a 29K protocol
-module), and the standalone PS/2 keyboard (27K) and mouse (7K) drivers.  This
-tree's input arrives through the virtio input crate and the xHCI driver, and it
-has no PS/2 controller path at all: the old tree's keyboard module is one its
-own device layer registers, and the absence here is a bus this tree does not
-enumerate rather than a function nothing performs.  Audio is the group's real
-gap: no machine this tree boots has a sound device, so `sound` is an empty
-placeholder, and a placeholder is a name reserved for work this tree
-may do, which is a different thing from an absence.  `e1000` is the same kind
-of name.
+**Drivers** (old `drivers/`).  The standalone PS/2 keyboard (27K) and mouse
+(7K) drivers.  This tree's input arrives through the virtio input crate and the
+xHCI driver, and it has no PS/2 controller path at all: the old tree's keyboard
+module is one its own device layer registers, and the absence here is a bus
+this tree does not enumerate rather than a function nothing performs.
+
+**Intel HDA audio has left this list.**  It was 62K -- a 33K controller and a
+29K protocol module -- and it is now `drivers/audio/hda` (the register map, the
+verb layout, the format word and the BDL geometry, tested on a host) plus
+`kernel/src/hda.rs` (the controller).  Every machine this tree boots is given
+an `intel-hda` function, so the path runs on all three rather than compiling
+and never executing, and its evidence is outside the guest: QEMU's
+`-audiodev wav` backend writes what the codec's voice produced to a file the
+gate reads, and it measures the tone's frequency from that file's own waveform.
+That measurement is the point rather than a flourish.  Four defects in the old
+driver were wrong *values* in fields that exist -- a swapped reset and run bit,
+a stream tag written into the codec's channel field, playback on a capture
+descriptor, and a two-byte verb sent through the one-byte form, which truncated
+a stereo format word into a valid mono one and played every tone an octave low
+while every register read back as written.  A gate that counted bytes would
+pass all four.
+
+**Audio sits behind the driver and not behind a program.**  The boot plays a
+tone; nothing in ring 3 can, because `/dev` is a read-only facts view and the
+service table's byte path is the block device's.  A program-facing audio
+service is a later change, and it needs a decision this one does not make:
+`ServiceSubmitBytes` deliberately refuses a write today, and widening it is a
+change to an existing number's semantics.
 
 #### What none of this is
 
@@ -622,8 +642,9 @@ level asked for rather than a gap in it.
 ### Level 7, the drivers, and Level 7.5, the defects
 
 Every driver this tree boots with has a device behind it and a boot line that
-proves it; `e1000` and `sound` are placeholders with no device to drive,
-reserved rather than blocked, and VIRGL has no machine to prove it.
+proves it; `e1000` is a placeholder with no device to drive, reserved rather
+than blocked, `sound` is a placeholder for the interface above a driver rather
+than for a driver, and VIRGL has no machine to prove it.
 
 The 7.5 record is a rule rather than a list, and it is the one this tree keeps
 re-learning: **the boot's programs are this tree's, so nothing here ever

@@ -456,6 +456,17 @@ impl Machine {
                 // the *wiring*: deleting the check from `open` turns "denied"
                 // into "MISPOLICED", which the gate refuses.
                 ("protofire: mac policy enabled, ", false),
+                // The audio controller: every machine is given one, and the
+                // driver is one file on every bus, so the three lines are
+                // required on all three machines rather than on the one whose
+                // tree happens to carry the device.  The rate they name is
+                // measured from the host's WAV by `check_audio`, which is the
+                // half a serial log cannot carry: these say the driver thinks
+                // it played, and only the file says a tone came out at the
+                // rate the boot asked for.
+                ("protofire: hda at ", false),
+                ("protofire: hda playback: output converter nid=", false),
+                ("protofire: hda played 38400 byte(s) of 440 Hz", false),
                 // The frame pool, and the allocator exercised rather than
                 // described.  The count of tables taken from frames is zero on
                 // this machine, its spare tables are enough, so the check is
@@ -1721,6 +1732,17 @@ impl Machine {
                     // `open` turns "denied" into "MISPOLICED", which the gate
                     // refuses.
                     ("protofire: mac policy enabled, ", false),
+                    // The audio controller: every machine is given one, and the
+                    // driver is one file on every bus, so the three lines are
+                    // required on all three machines rather than on the one
+                    // whose tree happens to carry the device.  The rate they
+                    // name is measured from the host's WAV by `check_audio`,
+                    // which is the half a serial log cannot carry: these say
+                    // the driver thinks it played, and only the file says a
+                    // tone came out at the rate the boot asked for.
+                    ("protofire: hda at ", false),
+                    ("protofire: hda playback: output converter nid=", false),
+                    ("protofire: hda played 38400 byte(s) of 440 Hz", false),
                     // The frame pool, and the allocator exercised rather than
                     // described.  The count of tables taken from frames is zero
                     // on this machine, its spare tables are enough, so the
@@ -3143,6 +3165,17 @@ impl Machine {
                 ("protofire: time origin ", false),
                 ("protofire: random seeded, two reads differ", true),
                 ("protofire: mac policy enabled, ", false),
+                // The audio controller: every machine is given one, and the
+                // driver is one file on every bus, so the three lines are
+                // required on all three machines rather than on the one whose
+                // tree happens to carry the device.  The rate they name is
+                // measured from the host's WAV by `check_audio`, which is the
+                // half a serial log cannot carry: these say the driver thinks
+                // it played, and only the file says a tone came out at the
+                // rate the boot asked for.
+                ("protofire: hda at ", false),
+                ("protofire: hda playback: output converter nid=", false),
+                ("protofire: hda played 38400 byte(s) of 440 Hz", false),
                 ("protofire: mac allowed ", false),
                 ("protofire: mac denied ", false),
                 (
@@ -3581,6 +3614,17 @@ pub(crate) fn check(machine: Machine, profile: &str, timeout: u64) -> Result<()>
         check_screen(boot.screen.as_deref(), machine.label())?;
     }
 
+    // The tone, read from the host's audio backend rather than from the guest.
+    //
+    // A boot's line says the driver wrote the samples; the WAV is what the
+    // codec's voice produced, and only it can say a tone was played.  The
+    // frequency is the assertion that matters: a codec told the wrong channel
+    // count plays an octave low while every register reads back as written, so
+    // a check that only counted bytes would pass a broken driver.
+    if machine.has_audio() {
+        check_audio(boot.audio.as_deref(), machine.label())?;
+    }
+
     println!(
         "check passed: {} ({}) printed {} required line(s) and reached its heap",
         machine.label(),
@@ -3661,6 +3705,211 @@ fn check_screen(screen: Option<&[u8]>, machine: &str) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// The tone the boot plays, and the tolerance its frequency is held to.
+///
+/// Two copies of one number, here and in `kernel/src/boot.rs`'s call to
+/// `hda::exercise`, for the reason the band's colour is two copies: the guest
+/// asks for it and the host measures it, and a drift is a tone the gate cannot
+/// find.  The tolerance is five percent, which is far wider than the
+/// generator's own rounding -- a square wave's half-period is a whole number of
+/// frames, so 440 Hz lands on 54 frames rather than 54.5 -- and far narrower
+/// than the halving a wrong channel count produces.
+const TONE_HZ: f64 = 440.0;
+const TONE_TOLERANCE: f64 = 0.05;
+
+/// Require the WAV the host's audio backend wrote to carry the tone.
+///
+/// Three properties, and each one is the assertion of something no register can
+/// report:
+///
+/// - **Stereo, sixteen bits.**  The format word the codec was told is what
+///   decides this, through the whole path -- descriptor, converter, codec.  A
+///   stream programmed mono comes back mono.
+/// - **Both peaks.**  A square wave at `+amplitude` and `-amplitude` is what
+///   the generator emits; silence, a constant, or a stream that never ran
+///   cannot produce runs of both.
+/// - **The frequency.**  Measured from the wave's own period and compared with
+///   the number the boot asked for.  This is the one that catches the whole
+///   class of "every register read back as written": a codec told one channel
+///   plays a stereo stream's two samples in sequence, which is exactly an
+///   octave low, and every other check here passes.
+fn check_audio(audio: Option<&[u8]>, machine: &str) -> Result<()> {
+    let Some(audio) = audio else {
+        bail!(
+            "check failed: {machine} has an audio controller and the host's WAV \
+             backend wrote no file; the boot did not play, or the device never \
+             received the samples"
+        );
+    };
+    let Some(wav) = parse_wav(audio) else {
+        bail!(
+            "check failed: the backend's file is not a WAV this tool can read \
+             ({} bytes)",
+            audio.len()
+        );
+    };
+    if wav.channels != 2 || wav.bits != 16 {
+        bail!(
+            "check failed: the WAV is {} channel(s) of {}-bit, and the boot asks \
+             for stereo 16-bit",
+            wav.channels,
+            wav.bits
+        );
+    }
+    if wav.frames < 1000 {
+        bail!(
+            "check failed: the backend wrote {} frame(s); nothing was played",
+            wav.frames
+        );
+    }
+
+    // The two peaks, as bytes: +8000 is `0x1F40` and -8000 is `0xE0C0`, both
+    // little-endian.  A resample may land the peaks one step inside, so the
+    // counts are a run of the wave rather than an exact sample count.
+    let left: Vec<i16> = wav
+        .samples
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|frame| i16::from_le_bytes([frame[0], frame[1]]))
+        .collect();
+    let positive = left.iter().filter(|sample| **sample > 1000).count();
+    let negative = left.iter().filter(|sample| **sample < -1000).count();
+    if positive < 100 || negative < 100 {
+        bail!(
+            "check failed: the tone's peaks are +{positive} -{negative}; the wave \
+             is not in the file"
+        );
+    }
+
+    // The frequency, from the wave's own sign changes.  Transitions are counted
+    // only between samples that carry the wave, so a stretch of silence between
+    // the burst and the ring's next lap is skipped rather than read as a sign
+    // change of its own.
+    let mut transitions = Vec::new();
+    let mut previous = 0i8;
+    for (index, sample) in left.iter().enumerate() {
+        let sign = if *sample > 1000 {
+            1i8
+        } else if *sample < -1000 {
+            -1i8
+        } else {
+            continue;
+        };
+        if previous != 0 && sign != previous {
+            transitions.push(index);
+        }
+        previous = sign;
+    }
+    if transitions.len() < 16 {
+        bail!(
+            "check failed: only {} transition(s) in the wave; nothing to measure",
+            transitions.len()
+        );
+    }
+
+    // The median half-period, then the mean of the intervals near it: the
+    // median discards the one-off gaps a ring lap leaves behind, and the mean
+    // of what is left is better than the one frame a single interval can be
+    // off by.
+    let mut intervals: Vec<usize> = transitions
+        .windows(2)
+        .map(|pair| pair[1] - pair[0])
+        .collect();
+    intervals.sort_unstable();
+    let median = intervals[intervals.len() / 2];
+    let slack = std::cmp::max(1, median / 10);
+    let kept: Vec<usize> = intervals
+        .iter()
+        .copied()
+        .filter(|interval| interval.abs_diff(median) <= slack)
+        .collect();
+    let half_period = kept.iter().sum::<usize>() as f64 / kept.len() as f64;
+    let measured = wav.rate as f64 / (2.0 * half_period);
+    if (measured - TONE_HZ).abs() > TONE_HZ * TONE_TOLERANCE {
+        bail!(
+            "check failed: the tone is {measured:.1} Hz, not the {TONE_HZ:.0} Hz \
+             the boot asked for (half-period {half_period:.2} frames at {} Hz)",
+            wav.rate
+        );
+    }
+    println!(
+        "check passed: {machine} played {} frame(s) at {} Hz, tone {measured:.1} Hz \
+         (asked for {TONE_HZ:.0}), {positive} positive and {negative} negative peaks",
+        wav.frames, wav.rate
+    );
+    Ok(())
+}
+
+/// A WAV file this tool can read: its rate, its shape and its sample bytes.
+struct Wav {
+    rate: u32,
+    channels: u16,
+    bits: u16,
+    frames: usize,
+    samples: Vec<u8>,
+}
+
+/// Read a canonical RIFF/WAVE file, and answer its format and its samples.
+///
+/// The chunks are walked rather than assumed to be at fixed offsets: QEMU's
+/// backend writes `fmt ` then `data`, and a reader that trusted the order would
+/// be right today and wrong after an emulator update.  A chunk this tool does
+/// not know is skipped by its length, which is what the format's own structure
+/// is for.  The samples are the `data` chunk, and `frames` is derived from the
+/// format rather than from the chunk's length, so a truncated write is visible
+/// as a short frame count instead of a panic.
+fn parse_wav(bytes: &[u8]) -> Option<Wav> {
+    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return None;
+    }
+    let mut rate = 0u32;
+    let mut channels = 0u16;
+    let mut bits = 0u16;
+    let mut samples = Vec::new();
+    let mut at = 12usize;
+    while at + 8 <= bytes.len() {
+        let id = &bytes[at..at + 4];
+        let length =
+            u32::from_le_bytes([bytes[at + 4], bytes[at + 5], bytes[at + 6], bytes[at + 7]])
+                as usize;
+        let body_at = at + 8;
+        if body_at + length > bytes.len() {
+            // A chunk that runs past the file: truncated, and a partial `data`
+            // is still worth reading, which is why the loop clamps rather than
+            // refuses.
+            if id == b"data" {
+                samples.extend_from_slice(&bytes[body_at..]);
+            }
+            break;
+        }
+        match id {
+            b"fmt " if length >= 16 => {
+                let body = &bytes[body_at..body_at + length];
+                channels = u16::from_le_bytes([body[2], body[3]]);
+                rate = u32::from_le_bytes([body[4], body[5], body[6], body[7]]);
+                bits = u16::from_le_bytes([body[14], body[15]]);
+            }
+            b"data" => samples.extend_from_slice(&bytes[body_at..body_at + length]),
+            _ => {}
+        }
+        // Chunks are word-aligned, so an odd length has a pad byte after it.
+        at = body_at + length + (length & 1);
+    }
+    if rate == 0 || channels == 0 || bits == 0 {
+        return None;
+    }
+    let frame_bytes = usize::from(channels) * usize::from(bits / 8);
+    let frames = samples.len() / frame_bytes;
+    Some(Wav {
+        rate,
+        channels,
+        bits,
+        frames,
+        samples,
+    })
 }
 
 /// Read a binary PPM's header, and answer its size and its pixels.

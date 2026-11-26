@@ -99,6 +99,11 @@ pub fn kernel_main() -> ! {
     crate::xhci::bring_up();
     crate::virtio_input::bring_up();
     crate::virtio_gpu::bring_up();
+    // The audio controller, when the machine has one.  After the heap, because
+    // it allocates its two engines' buffers and the stream's ring; before the
+    // mount, so a machine whose HDA bring-up failed names it there rather than
+    // leaving a gap before the first mount line.
+    crate::hda::bring_up();
     let namespace = crate::volume::mount_everything();
     // The mount is where the kernel first allocates in volume, so it is where a
     // check reading a second view of the arena stops agreeing with the
@@ -129,6 +134,15 @@ pub fn kernel_main() -> ! {
     // drawn on.
     crate::virtio_gpu::announce();
     crate::virtio_gpu::prove();
+
+    // The audio controller, when the machine has one: a 440 Hz square wave
+    // through the codec, which QEMU's WAV backend writes to a file outside the
+    // guest.  The line it prints is the driver's claim; the file is the
+    // evidence, and the gate measures its frequency, because a tone played at
+    // the wrong rate or through a halved channel count is audible there and
+    // invisible in every register.
+    #[cfg(target_os = "none")]
+    crate::hda::exercise(440, 200);
 
     // The registry that outlives this function, and the policy proven through
     // it rather than beside it.

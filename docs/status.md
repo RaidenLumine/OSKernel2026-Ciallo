@@ -1212,6 +1212,71 @@ transition on port 0x61 -- landing on the hardware the specification names.
 The driver is `kernel/src/pcspkr.rs`; there is no formal half because the
 whole of it is one divisor and two gate bits, and the ports are the machine's.
 
+**The Intel HDA controller plays a tone on all four boots, and the evidence is
+outside the guest.**  `kernel/src/hda.rs` finds an `intel-hda` function on the
+bus, brings up its CORB and RIRB engines, walks the codec's tree to an audio
+output converter (nid 2 on QEMU's codec), programs the first playback stream
+descriptor with 48 kHz / 16-bit / stereo, routes the converter into it, and
+writes a 440 Hz square wave into the BDL ring the DMA plays from.  The register
+map, the verb layout, the format word and the ring arithmetic are
+`drivers/audio/hda`'s, and its 36 host tests are where the fields are checked:
+two-byte verbs, the format word's five fields, and the difference between the
+descriptor's stream-tag field and the codec's channel field are all facts a
+host can hold.
+
+The claim these lines make -- `protofire: hda at ...`, `protofire: hda
+playback: output converter nid=2`, `protofire: hda played 38400 byte(s) of 440
+Hz through the codec` -- is the driver's own account, and all three are
+required.  What proves the samples reached the codec is **QEMU's WAV backend**:
+every machine is booted with `-audiodev wav` and an `hda-output` codec, and
+the gate reads the file the host wrote and measures the wave's frequency from
+its own sign changes.  Measured on all four boots: stereo 16-bit, ~760,000
+samples at each peak, and **436.4 Hz** against the 440 Hz requested.
+
+That measurement is the check rather than a flourish, because the four defects
+the previous tree's HDA driver carried were all wrong *values* in fields that
+exist, and every one of them read back exactly as written:
+
+- the descriptor's reset and run bits swapped, so "start" reset a stream that
+  was never running;
+- the stream tag written into the codec's channel field instead of the
+  descriptor's, so the controller notified stream 0 and nothing played;
+- playback on one of the first four descriptors, which the controller hands the
+  codec as *capture*;
+- `SET_STREAM_FORMAT` sent through the one-byte verb form, which truncated the
+  stereo format word (`0x0011`) to `0x0010` -- a valid word for a **mono**
+  stream.  The codec answered successfully, every register read back as
+  written, and every tone played an octave low.
+
+A gate that counted bytes passes all four.  One that reads the host's file and
+measures the frequency catches the last two directly: a mono stream plays a
+stereo frame's two samples in sequence, which is exactly half the frequency.
+
+**The controller polls and claims no interrupt**, which is a decision the
+previous tree measured and this one keeps.  QEMU's `intel-hda` offers classic
+MSI and no MSI-X table, and a claim here is one identity per named table entry,
+so a function with no table has nothing to name.  The driver sets
+`RIRBCTL_RINTCTL` and nothing routes that line, which is honest: the two waits
+it would shorten are bounded polls, and the gate proves the polling path rather
+than a signalling one.
+
+**One defect turned up bringing the driver over, and it is worth recording
+because it is the same shape.**  `pci::bar::enable_memory_and_bus_master` is
+called from `assign_memory_bars`, which only runs for a BAR the kernel
+*assigns*.  x86_64's firmware has already assigned them, so bus mastering was
+never enabled there, and the command register read `0x103` (memory space, no
+bus master).  The controller then accepted every verb, advanced its RIRB write
+pointer with each one, and not a single response byte landed in memory: the
+DMA had no permission to write it, and every register read back as written.
+Measured by removing the enable from `find_hda`: the gate reports 0 frames
+played.  With it, the four boots above.
+
+**Audio is behind the driver and not behind a program.**  Nothing in ring 3 can
+reach the controller: `/dev` is a read-only facts view, and the service table's
+byte path (`ServiceSubmitBytes`) refuses a write by policy.  That is stated
+rather than papered over, and the change that gives audio a service needs a
+decision about that call's semantics.
+
 The virtio network card is **attached on all four boots**.  `virtio_net` brings
 a card up, the same status sequence the block device runs, the address read
 from the configuration region under `VIRTIO_NET_F_MAC`, and both queues,

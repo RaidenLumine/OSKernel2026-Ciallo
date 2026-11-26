@@ -137,7 +137,9 @@ is the governor policy: a load sample and a frequency range in, a target
 frequency out.  `security` labels subjects and objects and refuses what
 the policy refuses.  `sound` and `virt` are the two honest placeholders,
 reserved plots, with `virt`'s header carrying the guest/host argument for
-the day it is filled.
+the day it is filled and `sound` waiting on the interface above a driver
+rather than on a driver: the Intel HDA controller is `drivers/audio/hda` and
+`kernel/src/hda.rs`, and every boot plays a tone through it.
 
 ### Devices, devices, drivers
 

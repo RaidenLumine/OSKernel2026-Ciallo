@@ -70,6 +70,7 @@ pub mod devices;
 pub mod epoll;
 pub mod eventfd;
 pub mod framebuffer;
+pub mod hda;
 pub mod heap;
 pub mod interrupts;
 pub mod iso_disc;

@@ -1072,6 +1072,118 @@ pub fn find_xhci() -> Option<FoundXhci> {
     })
 }
 
+/// An Intel HDA controller found on the bus, with BAR0 mapped.
+///
+/// BAR0 is the controller's whole register block: the globals, the two
+/// engines' registers, the position buffer's base and the eight stream
+/// descriptors, `0x20` bytes each.  One window is everything a driver needs,
+/// which is why an HDA function has exactly one memory BAR and no doorbell
+/// anywhere else.
+pub struct FoundHda {
+    /// Where BAR0 is, mapped uncached.
+    pub bar0: usize,
+    /// How long the window is.
+    pub bar0_length: usize,
+    /// The identity the boot's line reports.
+    pub vendor: u16,
+    pub device: u16,
+}
+
+/// Scan the bus for an HDA controller, and map its BAR0.
+///
+/// `None` on a machine with no controller.  Every machine this tree boots is
+/// given an `intel-hda` function, because the driver is the same file on all
+/// three and a path that compiles and never runs is the defect this tree keeps
+/// finding.
+///
+/// The check is the class and subclass -- `0x04/0x03`, audio and
+/// high-definition -- because the ids name a vendor and not a protocol.  An
+/// HDA controller is an HDA controller whatever built it: the register map is
+/// the specification's, and every function offering it implements the same
+/// one.
+pub fn find_hda() -> Option<FoundHda> {
+    let config = configuration_space();
+    let (scan, found) = pci::device::scan(&*config, BUS_COUNT, |device| {
+        let is_hda = device.class == hda::HDA_CLASS && device.subclass == hda::HDA_SUBCLASS;
+        is_hda.then_some(device)
+    });
+
+    let device = match found {
+        Some(device) => device,
+        None => {
+            // Said out loud, because "no controller" and "the scan reached
+            // nothing" are different states and only one is normal.
+            arch::serial::write_str("protofire: hda scan found ");
+            arch::serial::write_u32(scan.devices as u32);
+            arch::serial::write_str(" device(s), none of them a controller\n");
+            return None;
+        }
+    };
+
+    // The assignment pass, for the machines whose firmware left BARs at zero.
+    // On x86_64 the firmware has already done it and this answers `None`.
+    if let Some((base, size)) = arch::pcie_memory_window() {
+        let mut listing = [Device::ABSENT; MAX_FUNCTIONS];
+        let count = pci::scan_all(&*config, BUS_COUNT, &mut listing);
+        pci::assign_memory_bars(&*config, &listing[..count.min(MAX_FUNCTIONS)], base, size);
+    }
+
+    // BAR0 is the register block, and the engines reach guest memory through
+    // bus mastering.
+    //
+    // `assign_memory_bars` enables bus mastering, but **only on the path that
+    // assigns a BAR**.  A machine whose firmware already assigned one skips
+    // that path entirely, and the command register keeps whatever the firmware
+    // left in it.  Measured on QEMU's `intel-hda` over x86_64, whose firmware
+    // assigns: the register read `0x103`, the controller accepted every verb,
+    // its RIRB write pointer advanced with each one, and not a single response
+    // byte landed in memory, because the DMA had no permission to write it.
+    // Every register read back as written.
+    //
+    // So the two bits are set here rather than assumed, and the read-back is
+    // what makes the assumption checkable instead of a comment.
+    pci::bar::enable_memory_and_bus_master(&*config, device.address);
+    let command = config.read_dword(device.address, pci::device::REG_COMMAND_STATUS) & 0xFFFF;
+    if command & pci::bar::COMMAND_BUS_MASTER == 0 {
+        arch::serial::write_str("protofire: hda will not bus-master, command register ");
+        arch::serial::write_hex(u64::from(command));
+        arch::serial::write_str("\n");
+        return None;
+    }
+
+    let bar = device.bar_register(&*config, 0)?;
+    if !bar.is_assigned() {
+        arch::serial::write_str("protofire: hda found but BAR0 is unassigned\n");
+        return None;
+    }
+
+    let length = pci::bar::size(&*config, device.address, bar.register).unwrap_or(0x4000) as usize;
+    let base = physical_address(bar.address);
+    // SAFETY: the region is BAR0 of a function the bus reported, so it is that
+    // device's registers and nothing else.
+    #[cfg(target_os = "none")]
+    unsafe {
+        crate::address_space::map_device(base, length);
+    }
+
+    arch::serial::write_str("protofire: hda at ");
+    arch::serial::write_hex(base as u64);
+    arch::serial::write_str(", ");
+    arch::serial::write_u32(length as u32);
+    arch::serial::write_str(" byte(s), vendor ");
+    arch::serial::write_hex(u64::from(device.vendor));
+    arch::serial::write_str(" device ");
+    arch::serial::write_hex(u64::from(device.device));
+    arch::serial::write_str("\n");
+
+    Some(FoundHda {
+        bar0: base,
+        bar0_length: length,
+        vendor: device.vendor,
+        device: device.device,
+    })
+}
+
 /// Scan the bus for a virtio block device, and bring up its transport.
 ///
 /// Returns `None` when the machine has no such device, which is a normal

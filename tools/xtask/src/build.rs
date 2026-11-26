@@ -238,6 +238,21 @@ pub(crate) fn run(
             .with_context(|| format!("creating the USB disk at {}", usb_disk.display()))?;
     }
 
+    // The file QEMU's WAV backend writes what the codec's voice produced into.
+    //
+    // This is the audio path's evidence and it lives outside the guest on
+    // purpose: the driver's log line says it wrote the samples, which is the
+    // driver's claim about itself, and this file is the host's observation of
+    // the same event.  Only the second can say a tone was actually played, and
+    // only its frequency can say the codec was told the right rate.  The same
+    // shape as the screen's screendump and the USB disk's host-side read.
+    let audio_path = std::env::temp_dir().join(format!(
+        "protofire-{}-{}.wav",
+        machine.triple(),
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&audio_path);
+
     if machine.has_ahci() {
         // The far block is the magic the kernel's probe reads back, and the
         // rest is left as the device holds it: nothing mounts this disk yet,
@@ -329,7 +344,8 @@ pub(crate) fn run(
     disk_bytes[..volume_len].copy_from_slice(&volume[..volume_len]);
     std::fs::write(&disk, disk_bytes.as_slice())
         .with_context(|| format!("creating the disk at {}", disk.display()))?;
-    let machine_arguments = machine.qemu_arguments(&disk, &nvme_disk, &sata_disk, &usb_disk);
+    let machine_arguments =
+        machine.qemu_arguments(&disk, &nvme_disk, &sata_disk, &usb_disk, &audio_path);
     if machine_arguments.is_empty() {
         bail!(
             "{} has no boot arguments yet: its image cannot be booted, so there is \
@@ -366,7 +382,10 @@ pub(crate) fn run(
         machine.triple(),
         std::process::id()
     ));
-    if machine.has_xhci() {
+    // The socket is opened for the keyboard's key and the screen's screendump,
+    // and now for the tone's file as well.  A machine is given it when it has
+    // any of the three things that need it.
+    if machine.has_xhci() || machine.has_gpu() || machine.has_audio() {
         let _ = std::fs::remove_file(&qmp_path);
         command.arg("-qmp");
         command.arg(format!(
@@ -731,7 +750,29 @@ pub(crate) fn run(
         }
         if std::time::Instant::now() >= deadline {
             // The expected path: the kernel halted and QEMU is still running.
-            let _ = child.kill();
+            //
+            // Quit through the monitor rather than killing outright, and the
+            // difference is not politeness: `kill` sends SIGKILL, and QEMU's
+            // WAV backend writes its samples from a buffer it flushes on a
+            // clean exit.  A killed QEMU leaves a file with a correct header
+            // and zero frames, which reads exactly like a driver that played
+            // nothing -- measured, and it is the reason this branch is a
+            // request rather than a signal.  A machine with no monitor socket
+            // has no audio and nothing that needs the flush.
+            quit_over_qmp(&qmp_path);
+            // The quit is asynchronous; a short wait lets QEMU finish its own
+            // exit path before anything reads the files it wrote.
+            for _ in 0..100 {
+                if child.try_wait().ok().flatten().is_some() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            if child.try_wait().ok().flatten().is_none() {
+                // Still running after two seconds: fall back to the kill, so
+                // a machine whose monitor did not answer cannot hang the gate.
+                let _ = child.kill();
+            }
             let _ = child.wait();
             break;
         }
@@ -743,6 +784,11 @@ pub(crate) fn run(
     let screen = screen_path
         .as_ref()
         .and_then(|path| std::fs::read(path).ok());
+    // The tone, as the host heard it.  Read before the file is removed.  Not
+    // optional on the machine side -- every machine gets the controller -- but
+    // `None` when the backend never opened the file, which is the machine the
+    // gate's audio check reports.
+    let audio = std::fs::read(&audio_path).ok();
     if log.is_none() {
         // A temporary log is this run's only copy; a caller that wants to read
         // it after a failure has to ask for a path.
@@ -751,19 +797,29 @@ pub(crate) fn run(
     if let Some(path) = screen_path.as_ref() {
         let _ = std::fs::remove_file(path);
     }
+    let _ = std::fs::remove_file(&audio_path);
     let _ = std::fs::remove_file(&qmp_path);
-    Ok(Boot { log: text, screen })
+    Ok(Boot {
+        log: text,
+        screen,
+        audio,
+    })
 }
 
-/// One boot: what the serial port said, and what the screen showed.
+/// One boot: what the serial port said, what the screen showed, and what the
+/// host's audio backend wrote.
 ///
 /// The screen is a screendump's bytes, taken after the boot reported its
 /// scanout, and `None` on a machine with no GPU.  It is a PPM, which is the
 /// format QEMU's own `screendump` writes and one this tool can parse without a
-/// decoder crate: a text header and then three bytes a pixel.
+/// decoder crate: a text header and then three bytes a pixel.  The audio is
+/// the WAV the `-audiodev wav` backend wrote, and `None` on a machine with no
+/// controller; it is parsed for the same reason, by reading its own header and
+/// then the samples.
 pub(crate) struct Boot {
     pub log: String,
     pub screen: Option<Vec<u8>>,
+    pub audio: Option<Vec<u8>>,
 }
 
 /// Type one key at the virtio keyboard, through QMP.
@@ -881,6 +937,37 @@ fn screendump(qmp_path: &std::path::Path, path: &std::path::Path) {
         "{{\"execute\":\"screendump\",\"arguments\":{{\"filename\":\"{}\",\"device\":\"{GPU_CONSOLE_ID}\"}}}}",
         path.display()
     );
+    let _ = stream.read(&mut reply);
+}
+
+/// Ask QEMU to exit through its monitor, so its own exit path runs.
+///
+/// A `quit` is a request the emulator answers in its main loop: it stops the
+/// devices, closes the backends it opened and only then leaves.  That ordering
+/// is the whole reason this exists.  QEMU's WAV backend accumulates samples in
+/// a buffer and writes them when it is closed, so a `kill` -- which is SIGKILL,
+/// and cannot be caught -- leaves a file whose header is right and whose data
+/// chunk is empty.  Measured: the same boot that reports playing 38400 bytes
+/// leaves 6.3 MB of zeroes under SIGKILL and 185,000 non-zero samples under a
+/// clean quit.
+///
+/// A machine with no monitor socket has no audio controller and nothing this
+/// is for, so a failed connect returns without a word: the gate reads the
+/// files, and a missing one is the sentence it wants to print.
+fn quit_over_qmp(qmp_path: &std::path::Path) {
+    use std::io::Read as _;
+    use std::io::Write as _;
+
+    let Ok(mut stream) = std::os::unix::net::UnixStream::connect(qmp_path) else {
+        return;
+    };
+    let mut reply = [0u8; 4096];
+    let _ = stream.read(&mut reply);
+    let _ = writeln!(stream, "{{\"execute\":\"qmp_capabilities\"}}");
+    let _ = stream.read(&mut reply);
+    let _ = writeln!(stream, "{{\"execute\":\"quit\"}}");
+    // No wait for the answer: QEMU may close the socket as it exits, and a
+    // read on a closed stream is the success this path expects.
     let _ = stream.read(&mut reply);
 }
 

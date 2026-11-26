@@ -27,6 +27,7 @@ members = [
     "drivers/display/text",
     "drivers/storage/nvme",
     "drivers/storage/ahci",
+    "drivers/audio/hda",
     "drivers/usb/xhci",
     "drivers/display/vga",
     "drivers/display/virtio_gpu",

@@ -31,54 +31,55 @@
 # internal structure.  A module that loses tests fails even when its crate's
 # total does not fall.
 
-abi                  5082   72 # the IPv6 flag and the wider sender record: the frozen range's one permitted change, and the test that pins the two record sizes apart; the packed xattr record joined it, and its test walks the list
-allocator            2508   13
-arch                20860    1
-arch_aarch64         6768   52
-arch_riscv64         7313   50
-arch_x86_64          6213   53
-async_io             1546   26
-audit                 604    8
+abi                  5874   86 # the IPv6 flag and the wider sender record: the frozen range's one permitted change, and the test that pins the two record sizes apart; the packed xattr record joined it, and its test walks the list
+ahci                  953   24
+allocator            2706   15
+arch                21275    1
+arch_aarch64         6886   52
+arch_riscv64         7437   50
+arch_x86_64          6365   53
+async_io             1545   26
+audit                 603    8
 block                1220   10
 bootloader            113    0 # exempt: entry symbols, a panic handler and an assembly stub; a test of those is a boot
 cell                  328    5
-crypto               4913   64
+crypto               4925   64
 e1000                   7    0
 fdt                  1668   30
-fs                  54027  393
+fs                  64534  470
 fs::block_cache         -   24
 fs::iso9660             -   92
 fs::pyrofs              -   10
 fs::tmpfs               -   10
-init                  493    0 # exempt: entry symbols, a panic handler and an empty main; a test of those is a boot
-ipc                   344    9
-irq                   463   12
-kernel                46499  238
-netdev                  137    3
-memory               2289   36
-net                 23719  337 # the protocols a machine configures and names itself with, beside the ones it carries: DHCP's four messages, DNS's query and answer, and the prefix a router lets a host configure itself from, each with the host tests a boot cannot isolate
+hda                  1300   36
+init                 3094    0 # exempt: entry symbols, a panic handler and an empty main; a test of those is a boot
+ipc                   343    9
+irq                   462   12
+kernel              62658  351
+memory               2288   36
+net                 23735  337 # the protocols a machine configures and names itself with, beside the ones it carries: DHCP's four messages, DNS's query and answer, and the prefix a router lets a host configure itself from, each with the host tests a boot cannot isolate
+netdev                137    3
+nvme                 1522   34
 paging                779   13
 pci                  2596   44
 power                 324   12
 profiler              312    2
-rights                 78    3
-security             1357   16
-service_manager        261    2 # the policy is the part a boot cannot isolate, and its two decisions have tests: an announcement is the service's own signal, and a run is owed only under the bound
-shell                1776   22 # the syntax and the history are `apps/shell/src/line.rs` and `apps/shell/src/history.rs`, and their tests are the language's: quotes that keep their bytes, a walk that names the right line, and refusals instead of guesses
+rights                 79    3
+security             1779   23
+service_manager       261    2 # the policy is the part a boot cannot isolate, and its two decisions have tests: an announcement is the service's own signal, and a run is owed only under the bound
+shell                1796   22 # the syntax and the history are `apps/shell/src/line.rs` and `apps/shell/src/history.rs`, and their tests are the language's: quotes that keep their bytes, a walk that names the right line, and refusals instead of guesses
 sound                   7    0
-sync                  356    3
-syscall               291    4
+sync                  355    3
+syscall               322    4
+text                  804   18
 unicode              4628   31
-user_abi              687    1 # fell from 2 in the change that derives the numbering from `abi`: the identity test became a compile error there, and the frozen literals are the one test left
-nvme                  863   20
-ahci                  927   24
-xhci                 1233   24
-virtio_input          397    4
-virtio_gpu            988   23
-text                  430   18
+user_abi             2726    1 # fell from 2 in the change that derives the numbering from `abi`: the identity test became a compile error there, and the frozen literals are the one test left
 vga                   782   14
 virt                   62    0 # exempt: a design argument and no code; the day it has a value to assert, this row loses the note
-virtio_block         1253   15
+virtio_block         1606   23
 virtio_core          2101   25
-virtio_net           1560   20
-xtask                2113    9
+virtio_gpu            988   23
+virtio_input          397    4
+virtio_net           1571   20
+xhci                 1306   24
+xtask                5573    9

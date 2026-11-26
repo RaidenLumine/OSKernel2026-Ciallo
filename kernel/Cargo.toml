@@ -70,6 +70,11 @@ nvme = { path = "../drivers/storage/nvme" }
 # identify structure are facts a host test holds; reaching the device is this
 # crate's file, the same split `nvme` and `vga` make.
 ahci = { path = "../drivers/storage/ahci" }
+# The audio controller's wire format: BAR0's registers, the verb layout a codec
+# answers, the format word and the BDL geometry.  Facts a host test holds; the
+# controller that drives them is this crate's `hda.rs`, the same split the
+# three other device crates make.
+hda = { path = "../drivers/audio/hda" }
 # The USB host controller's wire format, relocated out of the previous tree's
 # drivers.  The register maps, the TRB and the USB structures are facts a host
 # test holds; driving them is this crate's file, the same split the two disks

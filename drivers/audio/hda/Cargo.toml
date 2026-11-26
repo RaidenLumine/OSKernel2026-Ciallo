@@ -1,0 +1,22 @@
+[package]
+name = "hda"
+description = "the Intel HDA register map and codec protocol"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+# The HDA register map and the codec protocol: BAR0's offsets, the verb layout,
+# the format word, the BDL descriptor and the ring arithmetic.
+#
+# It names nothing of this tree, which is what lets every offset, every bit
+# field and the whole format encoding be checked on a host.  A verb is 32 bits
+# wherever it is built, so the layout is a fact about a specification rather
+# than about a machine, and the controller that drives it is the machine's
+# half.  The same split `nvme`, `ahci` and `xhci` make.
+[dependencies]
+
+# The tests build verbs and walks a ring, neither of which needs an allocator.
+
+[lints]
+workspace = true

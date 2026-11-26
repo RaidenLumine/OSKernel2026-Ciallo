@@ -107,6 +107,19 @@ impl Machine {
         matches!(self, Self::X8664)
     }
 
+    /// Whether this machine is given an audio controller backed by a WAV file
+    /// on the host.
+    ///
+    /// All three, and that is the point rather than convenience: the HDA
+    /// driver is one file on every bus, and a machine whose path compiled and
+    /// never ran is the defect this tree keeps finding.  `intel-hda` is a PCI
+    /// function and a PCIe bus is what every machine's tree describes, so the
+    /// same device attaches everywhere and only the mechanism that reaches
+    /// configuration space differs.
+    pub(crate) const fn has_audio(self) -> bool {
+        true
+    }
+
     /// The emulator that boots this machine's image.
     pub(crate) const fn qemu(self) -> &'static str {
         match self {
@@ -157,6 +170,7 @@ impl Machine {
         nvme_disk: &Path,
         sata_disk: &Path,
         usb_disk: &Path,
+        audio: &Path,
     ) -> Vec<String> {
         let mut arguments = match self {
             // A disk is part of the machine the gate boots: the boot prefers a
@@ -345,6 +359,28 @@ impl Machine {
         // driver does is the same exchange on all three: the device tree names
         // a different bus mechanism and the PCI function is the same one.
         arguments.extend(Self::network_arguments());
+        // And the audio controller, on every machine, backed by a WAV file on
+        // the host.
+        //
+        // `-audiodev wav` is what makes the evidence an observation from
+        // outside the guest: QEMU writes what the codec's voice produced into
+        // the file, so "the samples left the machine" is a property of a file
+        // this tool can read and measure.  The driver's log line says it wrote
+        // the samples, and that is a claim; the file is what can be false.
+        //
+        // `hda-output` is the codec: `intel-hda` is the controller function and
+        // a controller with no codec on its link is a link with nothing to
+        // enumerate.
+        if self.has_audio() {
+            arguments.extend(vec![
+                "-audiodev".to_string(),
+                format!("wav,id=snd0,path={}", audio.display()),
+                "-device".to_string(),
+                "intel-hda".to_string(),
+                "-device".to_string(),
+                "hda-output,audiodev=snd0".to_string(),
+            ]);
+        }
         arguments
     }
 }
