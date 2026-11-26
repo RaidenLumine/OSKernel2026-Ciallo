@@ -449,10 +449,20 @@ fn bot_transfer(cdb: &[u8], data: Option<BotData<'_>>) -> Result<()> {
 /// in the global registry, which `probe_xhci` does only after its port scan
 /// completes.
 ///
+/// **The probe's guard is cleared here, and that is what makes a re-inserted
+/// stick work.**  `probe_geometry` runs once per device, so the flag it keeps
+/// has to be per-device too: a stick pulled out and plugged back arrives as a
+/// new registration, and a flag left set from the first one would skip the
+/// probe and leave the geometry at the defaults -- a disk that answers zero
+/// blocks while the stick is right there.  Clearing it on registration makes
+/// the flag mean "this registration has been probed", which is the fact it
+/// exists for.
+///
 /// # Safety
 ///
 /// Called from `probe_xhci` when a MSC BOT device is detected.
 pub unsafe fn register_msd(endpoints: MsdBulkEndpoints) {
+    GEOMETRY_PROBED.store(false, Ordering::Release);
     *MSD_DEVICE.lock() = Some(MsdDevice {
         endpoints,
         block_size: BLOCK_SIZE,

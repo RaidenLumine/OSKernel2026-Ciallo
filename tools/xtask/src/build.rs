@@ -195,6 +195,34 @@ pub(crate) fn run(
     timeout: u64,
     log: Option<&Path>,
 ) -> Result<Boot> {
+    run_inner(machine, profile, timeout, log, None)
+}
+
+/// Boot a machine, and run `during` once a chosen line appears in its log.
+///
+/// The hook is how the hotplug check reaches a **running** machine: an unplug
+/// has to happen while the ticks are still firing, because a halted machine has
+/// no tick left to drain the controller's event ring.  Doing it from outside
+/// this function would mean a second copy of every step below -- the disk
+/// files, the monitor socket, the monitor's stdin -- and two copies of a boot
+/// is two things to keep in step.
+pub(crate) fn run_with_hotplug(
+    machine: Machine,
+    profile: &str,
+    timeout: u64,
+    wait_for: &str,
+) -> Result<crate::hotplug::HotplugReport> {
+    let boot = run_inner(machine, profile, timeout, None, Some(wait_for))?;
+    Ok(crate::hotplug::HotplugReport { log: boot.log })
+}
+
+fn run_inner(
+    machine: Machine,
+    profile: &str,
+    timeout: u64,
+    log: Option<&Path>,
+    hotplug_after: Option<&str>,
+) -> Result<Boot> {
     build(machine, profile)?;
 
     let image = image_path(machine, profile);
@@ -466,6 +494,29 @@ pub(crate) fn run(
             // reports is not racing the read of it.
             std::thread::sleep(std::time::Duration::from_millis(500));
             screendump(&qmp_for_screen, &screen_path);
+        });
+    }
+
+    // The unplug-and-return, when the caller asked for one.
+    //
+    // It runs on its own thread and waits for the line it was given, so the
+    // boot it is testing is a running machine: an unplug after the halt has no
+    // tick to drain the controller's event ring and reports nothing.  The
+    // thread does not touch the monitor's stdin, which the key thread owns.
+    if let Some(wait_for) = hotplug_after {
+        let log_for_unplug = log_path.clone();
+        let qmp_for_unplug = qmp_path.clone();
+        let wait_for = wait_for.to_string();
+        let usb_disk_for_unplug = usb_disk.clone();
+        std::thread::spawn(move || {
+            if !crate::hotplug::wait_for_line(&log_for_unplug, &wait_for, 60) {
+                return;
+            }
+            // The boot has to be past the point the list is judged at, and the
+            // unplug compacts that list: doing it earlier was measured to move
+            // the descriptor a program reports.
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            unplug_and_return(&qmp_for_unplug, &usb_disk_for_unplug);
         });
     }
 
@@ -1045,6 +1096,65 @@ const VGA_CONSOLE_ID: &str = "disp0";
 
 /// Ask QEMU for a screendump of the virtio GPU's scanout, into `path`.
 ///
+/// Take the USB stick off the bus, and put it back.
+///
+/// Two QMP facts, both measured, and each one cost a run before it was known.
+///
+/// **The reply is not the first line.**  QMP interleaves events with answers,
+/// and `device_del` produces `DEVICE_DELETED`: a caller that read one line got
+/// the event and sent the next command unacknowledged.
+///
+/// **The drive goes with the device.**  A `-drive if=none` is attached to the
+/// function that names it, so removing the function removes the backend; adding
+/// it back by `drive=usb0` answers `Property 'usb-storage.drive' can't find
+/// value 'usb0'`.  The file is named again through `blockdev-add`, which is why
+/// this function takes the disk's path.
+///
+/// Both directions are what a real cable does: the port's connect-status change
+/// bit moves and the driver finds out from its own event ring.  Nothing is told
+/// to the guest directly, which is the point -- the path under test is the one
+/// a person at a machine takes.
+fn unplug_and_return(qmp_path: &std::path::Path, disk: &std::path::Path) {
+    use std::io::BufRead as _;
+
+    let Some(mut stream) = crate::hotplug::connect_qmp(qmp_path) else {
+        return;
+    };
+    let Ok(clone) = stream.try_clone() else {
+        return;
+    };
+    let mut reader = BufReader::new(clone);
+    // The greeting arrives before anything is sent.
+    let mut greeting = String::new();
+    let _ = reader.read_line(&mut greeting);
+
+    let mut send = |command: String| {
+        crate::hotplug::qmp_until_reply(&mut stream, &mut reader, &command).is_ok()
+    };
+    if !send("{\"execute\":\"qmp_capabilities\"}".to_string()) {
+        return;
+    }
+    if !send("{\"execute\":\"device_del\",\"arguments\":{\"id\":\"usbdisk\"}}".to_string()) {
+        return;
+    }
+    // Long enough for the controller to raise the change bit and for the tick
+    // to drain it: the removal is reported from the timer, not from this call.
+    std::thread::sleep(std::time::Duration::from_millis(2000));
+    let add_back = format!(
+        "{{\"execute\":\"blockdev-add\",\"arguments\":{{\"driver\":\"file\",\
+         \"node-name\":\"usbfile\",\"filename\":\"{}\"}}}}",
+        disk.display()
+    );
+    if !send(add_back) {
+        return;
+    }
+    send(
+        "{\"execute\":\"device_add\",\"arguments\":{\"driver\":\"usb-storage\",\
+         \"id\":\"usbdisk\",\"drive\":\"usbfile\"}}"
+            .to_string(),
+    );
+}
+
 /// A screendump reads the **host's** image of the display, which is the only
 /// thing that can say a guest's pixels reached a screen: the guest's own line
 /// says what the driver asked for, and the transfer and the flush are what put

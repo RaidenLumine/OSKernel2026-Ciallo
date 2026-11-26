@@ -275,21 +275,23 @@ re-enumerates it and re-arms its HID read.
 
 **What does not, in the order a reader hits it.**
 
-- **A re-inserted stick is enumerated and never probed.**  This is the one
-  measured against a real unplug, and it is harder than it looks.
+- **A re-inserted stick is probed, and that was the hardest part of this
+  section.**  It is kept here because the shape it would have had is the trap.
   `usb_msd::register_msd` runs on every enumeration and clears the geometry
-  probe's guard, so the probe *would* run; the problem is **where it can run**.
-  The removal and insertion events are drained from `xhci_poll`, which holds
-  the controller's lock, and every SCSI transfer the probe makes takes that
-  same lock through `with_controller`.  `spin::Mutex` is not reentrant, so a
-  probe called from the drain locks the CPU against itself.  Measured: a build
-  that called it there stopped the boot inside `probe_geometry` with the log
-  ending at the call.  Deferring it to just after `xhci_poll` releases the lock
-  is not enough either: the bulk transfer needs the controller's own event ring
-  drained, and the consumer of that ring is the `xhci_poll` whose call frame is
-  still on the stack.  So the probe has to run from a context that is not the
-  poll, which means either a second deferred pass or handing it to a task -- and
-  that is the decision this bullet leaves open rather than a line of code.
+  probe's guard, so the probe *would* run; the question was **where it can
+  run**.  The removal and insertion events are drained from `xhci_poll`, which
+  holds the controller's lock, and every SCSI transfer the probe makes takes
+  that same lock through `with_controller`.  `spin::Mutex` is not reentrant, so a
+  probe called from the drain locks the CPU against itself; a build that did it
+  stopped the boot inside `probe_geometry` with the log ending at the call.
+  Deferring it to just after `xhci_poll` releases the lock is not enough either:
+  the bulk transfer needs the controller's own event ring drained, and the
+  consumer of that ring is the `xhci_poll` whose call frame is still on the
+  stack.  What works is the shape the tick already uses for the device polls:
+  `xhci_poll` **sets an atomic flag** (`MSD_NEEDS_PROBE`) and `deferred::run`
+  performs the probe, in a program context where the lock is free.  The flag is
+  outside that module's `PENDING` guard for the reason the write-back is: "a
+  device has news" and "a device needs finishing" are different questions.
 
 - **The list was append-only, and that is fixed.**  `block_devices::record`
   appended to a fixed four-entry array with no way out, so a stick unplugged and
@@ -361,10 +363,15 @@ verifiable on its own, and the first two do not depend on the decision:
   when it clears `msd_slot`, so a pulled stick leaves no row behind.  The boot
   line `[usbmsd] its block device row went with the slot` is produced by a real
   QMP `device_del` in the gate, not by a boot's own doing.
-- **The probe, the mount and the unmount** follow from the decision above.
-  The probe is the blocked one and the bullet under "what does not" says
-  exactly what blocks it: its transfers take the controller's lock, and the
-  only context that could issue them is the poll that holds it.
+- **The probe.  Done.**  `xhci_poll` sets a flag when a device is enumerated and
+  `deferred::run` runs `usb_msd::probe_geometry` from a context where the
+  controller's lock is free.  Its evidence is `xtask hotplug`: a real QMP
+  unplug and re-insertion, requiring `[usbmsd] its block device row went with
+  the slot`, the port's removal line, and a `recorded as block device` line
+  **after** the removal.  Both mutations fail it: dropping the removal loses
+  the first line, and dropping the deferred probe loses the third.
+- **The mount and the unmount** follow from the decision above, and are not
+  done.
 
 None of it is owed by a level and none of it blocks one.  It is here because
 the alternative is that a reader finds the half that works, tries the other

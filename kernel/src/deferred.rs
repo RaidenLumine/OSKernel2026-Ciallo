@@ -100,6 +100,25 @@ pub fn run() {
         // It takes the cache's lock and submits to a device, which is why it is
         // here and not in the interrupt.
         crate::maintenance::run_aged_write_back();
+        // A re-inserted stick needs its geometry probed, and the probe cannot
+        // run inside `xhci::poll`: that holds the controller's lock and every
+        // SCSI transfer takes it again.  This is the point after the poll
+        // returns, in a program context with the heap free -- and it is
+        // outside the flag guard for the reason the write-back is: "a device
+        // has news" and "a device needs finishing" are different questions,
+        // and the hotplug's request is its own flag.
+        // A re-inserted USB stick needs its geometry probed, and the probe
+        // cannot run where the request is made: `xhci::poll` holds the
+        // controller's lock and every SCSI transfer takes it again.  Here the
+        // lock is released and this is a program context with the heap free.
+        //
+        // Outside the `PENDING` guard for the reason the write-back is: "a
+        // device has news" and "a device needs finishing" are different
+        // questions, and a hotplug sets this flag whether or not a tick also
+        // asked for the poll.
+        if crate::xhci::take_msd_probe_request() {
+            crate::usb_msd::probe_geometry();
+        }
     }
 
     // The swap is the whole guard: on a host there is no device to poll, and

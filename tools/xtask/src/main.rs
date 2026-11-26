@@ -25,6 +25,7 @@
 
 mod build;
 mod gate;
+mod hotplug;
 mod machine;
 
 use std::path::PathBuf;
@@ -35,6 +36,7 @@ use clap::Parser;
 use crate::build::build;
 use crate::build::run;
 use crate::gate::check;
+use crate::hotplug::hotplug;
 use crate::machine::Machine;
 
 #[derive(Parser)]
@@ -83,6 +85,22 @@ enum Commands {
         #[arg(long, default_value_t = 60)]
         timeout: u64,
     },
+    /// Boot one machine, unplug its USB stick and plug it back.
+    ///
+    /// Its own command rather than a step of `check`, and the reason is
+    /// measured: the unplug compacts the block-device list, so doing it during
+    /// a boot changes what a program reports, and waiting for the boot to
+    /// finish leaves no tick to drain the controller's event ring.  It also
+    /// needs its own time, because the geometry probe a re-insertion triggers
+    /// is a SCSI exchange.
+    Hotplug {
+        #[arg(long, value_enum, default_value = "x86_64")]
+        machine: Machine,
+        #[arg(long, default_value = "debug")]
+        profile: String,
+        #[arg(long, default_value_t = 90)]
+        timeout: u64,
+    },
 }
 
 fn main() -> Result<()> {
@@ -99,5 +117,10 @@ fn main() -> Result<()> {
             profile,
             timeout,
         } => check(machine, &profile, timeout),
+        Commands::Hotplug {
+            machine,
+            profile,
+            timeout,
+        } => hotplug(machine, &profile, timeout),
     }
 }

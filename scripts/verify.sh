@@ -233,6 +233,20 @@ run_p1() {
             cargo run --offline --quiet -p xtask -- check --machine "$machine" \
                 || fail "the $machine image did not print its required lines"
         done
+        # The unplug, and the device that comes back.
+        #
+        # Its own boot rather than a step of `check`, because it cannot be one:
+        # a removal during a boot compacts the block-device list under the
+        # programs that read it, and waiting for the boot's lines instead leaves
+        # a halted machine with no tick to drain the controller's event ring.
+        # Measured both ways; `tools/xtask/src/hotplug.rs` states it in full.
+        #
+        # Only the machine with an xHCI controller has a stick to pull, and only
+        # it has the bus.  The command answers an error on any other machine,
+        # which is why the loop names one rather than asking each in turn.
+        step "cargo xtask hotplug --machine x86_64"
+        cargo run --offline --quiet -p xtask -- hotplug --machine x86_64 \
+            || fail "the x86_64 machine did not survive an unplug and a re-insertion"
     fi
 }
 

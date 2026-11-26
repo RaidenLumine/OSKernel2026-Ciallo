@@ -2288,6 +2288,21 @@ impl XhciController {
                     // for it.
                     if self.slot_for_route(port, 0).is_none() && self.enumerate_port(port) {
                         crate::usb_log!("[xhci  ] enumerated port {}", port);
+                        // A mass-storage device that came back has endpoints
+                        // and no geometry, so it needs the SCSI probe -- but it
+                        // cannot run here.  This function is reached from
+                        // `xhci_poll`, which holds the controller's lock, and
+                        // every SCSI transfer the probe makes takes that same
+                        // lock through `with_controller`.  `spin::Mutex` is not
+                        // reentrant, so a call from here locks the CPU against
+                        // itself; a build that did it stopped the boot inside
+                        // `probe_geometry` with the log ending at the call.
+                        //
+                        // So the poll asks and `deferred::run` performs, the
+                        // same shape the tick uses for the device polls.  The
+                        // flag is swapped rather than cleared, so a request
+                        // arriving while a probe runs is serviced next pass.
+                        MSD_NEEDS_PROBE.store(true, Ordering::Release);
                     }
                 } else if self.slot_for_route(port, 0).is_some() {
                     let released = self.release_subtree(port, 0);
@@ -3600,6 +3615,14 @@ use core::sync::atomic::AtomicUsize;
 use core::sync::atomic::Ordering;
 
 static XHCI_PROBED: AtomicBool = AtomicBool::new(false);
+
+/// A mass-storage device arrived and has not been probed for geometry.
+static MSD_NEEDS_PROBE: AtomicBool = AtomicBool::new(false);
+
+/// Take the flag a hotplug set, answering whether one is waiting.
+pub fn take_msd_probe_request() -> bool {
+    MSD_NEEDS_PROBE.swap(false, Ordering::AcqRel)
+}
 
 /// Find xHCI USB controllers and enumerate every connected root hub port
 /// (multiple HID + storage devices may share the bus).

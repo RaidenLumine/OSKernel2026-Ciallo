@@ -1143,22 +1143,28 @@ identity a driver was holding.  A hub's own ports run the same two paths.  A
 keyboard or mouse pulled and re-inserted is re-enumerated and its HID read
 re-armed.
 
-What does **not** follow is the storage half, and it is the first thing a
-person at a machine tries.  A mass-storage stick pulled out takes its row in the
-block-device list with it, and that is proved rather than intended: the gate
-removes the stick through QMP's `device_del` and the log carries
-`[usbmsd] its block device row went with the slot`.  What does not follow is
-everything after that.  A stick plugged back in is enumerated and its endpoints
-are configured, and it is **never probed for geometry**, so it answers zero
-blocks and never gets its row back.  The probe cannot simply be called on that
-path: it is drained from the poll that holds the controller's lock, and every
-SCSI transfer the probe makes takes the same lock, so a call there stops the
-boot.  Nothing mounts a removed or inserted volume either.  The reasons, the
-three shapes the fix could take, the two steps already done and the decision
-that comes first are the roadmap's
+The storage half follows now, up to a point, and the point is where mounting
+begins.  A stick pulled out takes its row in the block-device list with it, and a
+stick plugged back is enumerated, probed for geometry and recorded again.  Both
+are proved by their own boot rather than by intention: `xtask hotplug` removes
+the stick through QMP's `device_del`, puts it back through `device_add`, and
+requires `[usbmsd] its block device row went with the slot`, the port's removal
+line, and a `recorded as block device` line **after** the removal.  Dropping
+either the removal or the deferred probe fails it.
+
+The probe is the interesting half, because it cannot run where the events are
+found.  `xhci_poll` holds the controller's lock, every SCSI transfer takes that
+same lock, and `spin::Mutex` is not reentrant, so a probe called from the drain
+stops the boot.  `xhci_poll` sets an atomic flag and `deferred::run` performs the
+probe from a program context, which is the shape the tick already uses for its
+device polls.  The roadmap's
 [device lifecycle](roadmap.md#the-device-lifecycle-which-no-level-names)
-section; what belongs here is that every line above is about the controller,
-and a reader should not take "hotplug works" for "the stick works".
+section states the dead ends that shape was chosen over.
+
+What does not follow is everything after the device: nothing mounts a volume
+that appeared, and nothing unmounts one that left.  A reader should still not
+take "hotplug works" for "the stick works", which is why this paragraph stops
+where it does.
 
 ### Input devices and the display
 

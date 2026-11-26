@@ -72,6 +72,11 @@ run-x86_64:
 check-x86_64:
     cargo run --offline --quiet -p xtask -- check --machine x86_64
 
+# Boot x86_64, unplug its USB stick and plug it back.  Its own boot rather than
+# a step of `check`: see `tools/xtask/src/hotplug.rs` for why it cannot be one.
+hotplug:
+    cargo run --offline --quiet -p xtask -- hotplug --machine x86_64
+
 # Boot the aarch64 image (through QEMU's -kernel path) and keep its serial
 # output.
 run-aarch64:
