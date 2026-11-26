@@ -221,6 +221,12 @@ none of which any level names.  The levels being done is not the same as the
 tree being defect-free: four defects were found by reading the kernel, all
 four are fixed, and [Open defects](#open-defects) is where they are recorded.
 
+**One thing on this page is work, and no level names it.**  The device
+lifecycle -- a stick plugged in after the boot, and what happens to it -- is
+[below](#the-device-lifecycle-which-no-level-names).  It is the one item here
+that is neither a level's remainder nor the old tree's absence, and it is work
+because half of it runs and the other half was never decided.
+
 - **Threads.**  [RFC 0018](rfcs/0018-let-a-process-have-a-second-thread.md) is
   **Implemented**: `ThreadSpawn` starts a second task in the caller's process,
   the two numbers it introduces split what a process owns from what a thread
@@ -239,12 +245,103 @@ and so is the last Open item `docs/status.md` carried, that nothing here ran a
 program the tree did not build: `init` now builds six hostile images at run
 time and each is refused for the reason it is malformed.
 
-**What that leaves is not work.**  A reader who wants the next thing to build
-is asking the wrong question of this page: the levels are not a backlog with
-items left in them, they are finished, and what remains is the old tree's modules this
-tree has no counterpart for.  Whether any of it should be built is a decision
-nobody has taken, and [Not in this tree](#not-in-this-tree) states each group
-with what it is and what it would take.
+**What that leaves is not work, except for one thing that is.**  A reader who
+wants the next thing to build is asking a question this page answers in two
+parts: the levels are not a backlog with items left in them, they are
+finished, and what remains of the old tree is the modules this tree has no
+counterpart for, which [Not in this tree](#not-in-this-tree) states with what
+each would take.  The exception is the device lifecycle below, which no level
+ever asked for and the old tree did not do either.
+
+### The device lifecycle, which no level names
+
+**This is work, and it is the first item on this page in that category.**  It is
+not a level, because no level was ever asking for it; it is not in [Not in this
+tree](#not-in-this-tree), because the old tree did not do it either.  It is a
+gap somebody standing at a machine asks about the first time a stick is
+plugged in, and the honest state is that half of it works and nobody has
+decided the other half.
+
+**What works.**  USB hotplug is bidirectional and covers hubs.
+`kernel/src/xhci.rs`'s `handle_port_status_change` reads `PORTSC`'s connect
+status change bit both ways: a connection resets the port, enables a slot,
+addresses the device and classifies it (HID keyboard, HID mouse, mass
+storage); a disconnection finds the slot by its route and calls
+`release_subtree`, which disables the slot, frees the device context, the
+endpoint rings and the `DCBAA` entry, and clears the identity a driver was
+holding (`keyboard_slot`, `mouse_slot`, `msd_slot`).  A hub reports its own
+ports and the same two paths run behind it.  Plugging the keyboard back in
+re-enumerates it and re-arms its HID read.
+
+**What does not, in the order a reader hits it.**
+
+- **The block-device list is append-only.**  `kernel/src/block_devices.rs`'s
+  `record` appends to a fixed four-entry array and there is no `remove`.
+  A stick unplugged and plugged back in leaves its old row, so three
+  insertions of one stick fill the list and a fourth device is refused with a
+  line that names the full list rather than the duplicate.
+- **Nothing probes a newly inserted volume.**  A device that appears after the
+  boot is enumerated, driven, and recorded.  No code asks what filesystem is
+  on it, because every filesystem this boot knows is opened from a volume the
+  boot itself built or a disc it found while mounting.
+- **Nothing mounts it, and nothing unmounts it.**  A stick pulled out while
+  mounted leaves the mount in the table, pointing at a device whose slot has
+  been released, so a write to that path reaches a driver with no device
+  behind it.
+- **`set_device_publisher` has no caller, and its absence of one is the
+  measurement.**  It is `devices/block`'s slot for "hand a found device to
+  whoever owns the device map".  The old tree installed it in its kernel layer
+  with the sink `fs.lock().register_block_device(name, device)`, and that
+  function's only job was to insert into a map keyed by device name.  This
+  tree has no such map: `block_devices::record` is a list for
+  `ListBlockDevices`, and `MountTable::mount` takes a filesystem object the
+  caller has already opened.  The slot is the old shape of a mechanism whose
+  landing site was not carried over, which is why `usb_msd`'s
+  `publish_device` returns `false` on every boot and the driver's own comment
+  says so rather than swallowing it.
+
+**The old tree did not auto-mount, and that matters for what "migrating" would
+mean.**  It registered a hotplugged stick in its device map and left mounting
+to a caller.  So the work below is not a module this tree failed to carry: it
+is a decision about where mounting belongs, and the two halves of this tree
+disagree about it today.
+
+**The decision that comes first is what `Mount` accepts.**  `Mount` is served
+(`kernel/src/process/mount.rs`), and it **deliberately takes a filesystem type
+and not a device path**.  Its own header argues the case: a `Mount` that named
+a device and mounted whatever it found would be a caller naming a disk the
+kernel has not probed, and the only type this build can construct from a call
+is `tmpfs`, because every other filesystem is built from a volume the boot
+already opened.  Auto-mounting a hotplugged stick therefore has three shapes
+and none of them is decided:
+
+1. **The kernel probes and mounts on the connection.**  The device's slot
+   becomes a volume, the filesystem is identified from its superblock, and a
+   mount point is chosen (`/mnt/0`, or one named by the volume's label).  The
+   removal path then unmounts.  This keeps `Mount` as it is and puts the policy
+   in the kernel, which is where the tree has put every other mount.
+2. **`Mount` grows a device-path form.**  That is the shape the module header
+   argues against, so it would be a reversal and it needs an RFC rather than a
+   commit.
+3. **A program drives it.**  `ListBlockDevices` names the stick, and a program
+   opens the device and asks for a mount.  This needs a way to name a device
+   as a volume, which is the mechanism the old tree's device map was.
+
+**The order the work falls in, whichever shape is chosen.**  Each step is
+verifiable on its own, and the first two do not depend on the decision:
+
+- **The list becomes a set.**  `block_devices::remove(name)` and a
+  full-list case that reuses a vacant slot rather than refusing outright.
+  A host test that inserts and removes the same device more than the array's
+  length proves it.
+- **A removal takes the row with it.**  `release_slot` clears the identity a
+  driver held; the block device list has to lose the row in the same place, or
+  `ListBlockDevices` answers for a stick that is not there.
+- **The probe, the mount and the unmount** follow from the decision above.
+
+None of it is owed by a level and none of it blocks one.  It is here because
+the alternative is that a reader finds the half that works, tries the other
+half, and cannot tell whether the tree is incomplete or the stick is broken.
 
 ### Open defects
 

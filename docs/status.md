@@ -1132,6 +1132,28 @@ half is `drivers/usb/xhci` at layer 0, relocated out of the previous tree's
 drivers, with twenty-four host tests on the TRB layout, the descriptor walk,
 the report parser and the SCSI command blocks.
 
+**Hotplug works at the controller and stops at the namespace.**  This is a
+statement about this tree and not a defect, and the boundary is worth naming
+where the lines are.  `handle_port_status_change` reads the port's connect
+status change bit in both directions: a connection resets the port, enables a
+slot, addresses the device and classifies it; a disconnection finds the slot by
+its route and calls `release_subtree`, which disables the slot, frees the
+device context, the endpoint rings and the `DCBAA` entry, and clears the
+identity a driver was holding.  A hub's own ports run the same two paths.  A
+keyboard or mouse pulled and re-inserted is re-enumerated and its HID read
+re-armed.
+
+What does **not** follow is the storage half, and it is the first thing a
+person at a machine tries.  A mass-storage stick plugged in after the boot is
+enumerated, driven and recorded, and nothing asks what filesystem is on it;
+nothing mounts it, and nothing unmounts it if it is pulled.  The block-device
+list is also append-only, so the same stick unplugged and plugged back fills
+the four-entry list with its own old rows.  The reasons, the three shapes the
+fix could take, and the decision that comes first are the roadmap's
+[device lifecycle](roadmap.md#the-device-lifecycle-which-no-level-names)
+section; what belongs here is that every line above is about the controller,
+and a reader should not take "hotplug works" for "the stick works".
+
 ### Input devices and the display
 
 **Virtio input** is up beside the USB device, and the tree now has two
