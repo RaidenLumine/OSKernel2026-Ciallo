@@ -202,13 +202,31 @@ pub fn identify(prefix: &[u8]) -> Option<(Format, usize)> {
 /// A thin wrapper that owns the buffer, so a caller with a device and no
 /// allocation in mind still asks one question.  The answer is the same
 /// [`identify`]'s: this does not validate either.
+///
+/// **It reads what the device has, not what the largest signature needs.**
+/// The first version asked for `PREFIX_BYTES` outright, which is right for a
+/// disk and wrong for a small volume: `PyroFs::build_image` makes a two
+/// kilobyte image, the read covered sixty-four and failed, and the wrapper
+/// answered `None` for a volume whose first eight bytes are this tree's own
+/// magic.  The test that found it is
+/// `volume::tests::a_built_volume_is_identified_opened_and_listed`, which asks
+/// the identifier and the opener about the same volume; [`identify`] alone
+/// answered correctly all along, because it bounds-checks each branch instead
+/// of trusting its caller's buffer.
 pub fn identify_device(device: &dyn block::BlockDevice) -> Option<Format> {
     let block_size = device.block_size();
     if block_size == 0 {
         return None;
     }
-    let blocks = PREFIX_BYTES.div_ceil(block_size);
-    let mut buffer: Vec<u8> = alloc::vec![0u8; blocks * block_size];
+    // A device shorter than the largest signature still has a first block, and
+    // a volume whose signature is in that block is one this module can name.
+    let available = device.block_count();
+    if available == 0 {
+        return None;
+    }
+    let wanted = PREFIX_BYTES.div_ceil(block_size) as u64;
+    let blocks = wanted.min(available);
+    let mut buffer: Vec<u8> = alloc::vec![0u8; blocks as usize * block_size];
     // The read is the device's own; a failure means there is nothing to
     // identify rather than a format this module does not know.
     device.read_blocks(0, &mut buffer).ok()?;

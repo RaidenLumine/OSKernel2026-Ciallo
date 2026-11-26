@@ -219,3 +219,43 @@ fn every_name_is_distinct_and_non_empty() {
         }
     }
 }
+
+/// A device smaller than the largest signature is still read.
+///
+/// `identify_device` first asked the device for `PREFIX_BYTES` outright, which
+/// is right for a disk and wrong for a small volume: `PyroFs::build_image`
+/// makes a two-kilobyte image, the read covered sixty-four and failed, and the
+/// wrapper answered `None` for a volume whose first eight bytes are this
+/// tree's own magic.  [`identify`] answered correctly all along, because it
+/// bounds-checks every branch instead of trusting its caller's buffer.
+///
+/// The property is that the wrapper reads what the device **has**: a caller
+/// that under-reads answers a format it can name, and one that over-reads
+/// answers nothing at all.
+#[test]
+fn a_device_smaller_than_the_largest_signature_is_still_read() {
+    let image = crate::pyrofs::PyroFs::build_image("small", &[]).expect("a pyrofs image");
+    assert!(
+        image.len() < crate::identify::PREFIX_BYTES,
+        "the fixture is smaller than the prefix, which is the case this covers"
+    );
+    let device: alloc::sync::Arc<dyn block::BlockDevice> =
+        block::MemoryBlockDevice::new("small", image, false);
+    assert_eq!(
+        crate::identify::identify_device(device.as_ref()),
+        Some(Format::PyroFs)
+    );
+}
+
+/// A device that holds nothing answers nothing.
+///
+/// `MemoryBlockDevice::new` rounds a zero-length image to zero blocks, so this
+/// is the empty device: no read can say anything about it, and a wrapper that
+/// asked for a block anyway would take the device's error and report it as a
+/// format it does not know.
+#[test]
+fn an_empty_device_answers_nothing() {
+    let device: alloc::sync::Arc<dyn block::BlockDevice> =
+        block::MemoryBlockDevice::new("empty", alloc::vec::Vec::new(), true);
+    assert_eq!(crate::identify::identify_device(device.as_ref()), None);
+}
