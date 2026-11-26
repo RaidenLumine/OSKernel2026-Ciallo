@@ -404,7 +404,7 @@ against the record -- not a commit that serves the number.
 
 ### Not in this tree
 
-**442K of the old tree, in four groups, and none of it is owed.**  This is the
+**424K of the old tree, in four groups, and none of it is owed.**  This is the
 answer to a question "every level is done" invites and does not give: the
 levels are complete, and they were never the whole of `../protofire`.  What
 follows is measured -- each size is the old module's own bytes, and "absent"
@@ -412,11 +412,12 @@ means a search of this tree finds no implementation, not that the name is
 spelled differently.
 
 They are not a backlog, and the difference matters: work is scheduled, and
-nothing here is scheduled.  The total is 453,443 bytes, which is 442K; the four
-group figures below are each **rounded down**, so they add up to 440, and the
-two kilobytes between that and the total are the rounding rather than an
-unaccounted module.  The command that re-takes the list, and the caveat about
-reading its output, are at the end.
+nothing here is scheduled.  **The numbers are the command's, not this page's.**
+The command at the end of this section prints them, and it is the authority:
+a total written by hand has been wrong twice, once when a group's modules were
+counted from the wrong glob and once when a module that left the list was
+subtracted incompletely.  What this paragraph states is the rule the command
+applies, not the four numbers.
 
 **Four modules have left this list**, and they are the reason its size moved:
 `procfs`, `servicefs` and `devfs` are mounted on every boot now, under
@@ -424,17 +425,34 @@ reading its output, are at the end.
 left as its **read-only half** -- a device's facts as files, not an openable
 node -- and the difference is stated where the filesystem is described.  They
 were 75K of the 145K that the storage-adjacent and kernel-services rows used to
-carry.  The fourth is Intel HDA audio, 64,831 bytes of controller and protocol
-that became `drivers/audio/hda` and `kernel/src/hda.rs`; the drivers group fell
-from 99K to 34K with it, and the paragraph on that group says what it took.
+carry.  The fourth is Intel HDA audio, whose three old modules -- the
+controller, its protocol half, and the stand-in a machine without a controller
+answered under -- became `drivers/audio/hda` and `kernel/src/hda.rs`; the whole
+66,568 bytes left the drivers row, not the 64,831 of the two files that look
+like the driver.  The third file is the mistake this section's numbers have
+made once already.
+
+**One module is counted in no group, and that is deliberate.**
+The old tree's `maintenance.rs` is 16,804 bytes covering three jobs: the block
+cache's write-back, which is here as `kernel/src/maintenance.rs`; audit
+persistence, which `libs/audit` says in its own header it deliberately does not
+do; and the network stack's periodic pass, which this tree covers from a
+different path (`kernel/src/net/core.rs`'s pump, not a kernel thread).  Two of
+the three have a home in this tree and one does not, and no single byte count
+can say how much of the file is owed.  So it is named here and summed nowhere.
+
 #### The four groups
 
 | group | size | what it is |
 |---|---|---|
-| storage-adjacent machinery | **128K** | installer, LUKS2 and the crypto device it opens, the A/B system image and the zone layout |
-| network long tail | **219K** | SCTP, multipath routing, WireGuard, PPP and PPPoE, mDNS, NTP, the network profiler |
-| kernel services | **59K** | an OOM killer, a maintenance loop, NMI, softirqs, CPU topology, a heartbeat, a workload generator, a perf-baseline harness |
-| drivers | **34K** | the standalone keyboard and mouse drivers the old tree had before its USB input path |
+| storage-adjacent machinery | **131,342** | installer, LUKS2 and the crypto device it opens, the A/B system image and the zone layout |
+| network long tail | **224,528** | SCTP, multipath routing, WireGuard, PPP and PPPoE, mDNS, NTP, the network profiler |
+| kernel services | **44,047** | an OOM killer, NMI, softirqs, CPU topology, a heartbeat, a workload generator, a perf-baseline harness |
+| drivers | **34,985** | the standalone keyboard and mouse drivers the old tree had before its USB input path |
+
+The sizes are bytes rather than a rounded `K` because a rounded figure is the
+one a reader cannot check: `131,342` is `wc -c` on six named files, and `128K`
+is a division this page did.  The command below prints all four and their sum.
 
 **Storage-adjacent machinery** (old `fs/`).  An installer (51K) that adds this
 kernel's zones to a disk whose partition table another tool wrote, LUKS2 (30K)
@@ -449,8 +467,8 @@ and the x86_64 boot mounts `/data` from a partition.  The rest of the group
 would need a device model for a disk this tree has not decided it wants --
 something that owns a whole disk rather than one volume at one offset.
 
-**Network protocols** (old `network/`).  SCTP (20K), multipath routing (46K),
-WireGuard (51K), PPP (45K) and PPPoE (23K), mDNS (9K), NTP (7K) and the
+**Network protocols** (old `network/`).  SCTP (20K), multipath routing (47K),
+WireGuard (51K), PPP (45K) and PPPoE (23K), mDNS (10K), NTP (8K) and the
 network profiler (15K).  This tree has Ethernet through TCP and UDP, TLS and
 X.509, IPsec, DCCP, DHCP, DNS and the packet filter, which is the set the
 network level needed.  Each of the eight is a protocol with a real peer
@@ -460,27 +478,37 @@ a link layer for a serial port this tree does not drive, and mDNS and NTP are
 servers to talk to.  A group member becomes worth building the day a program
 here needs to speak it.
 
-**Kernel services** (old `kernel/`).  The OOM killer (6K); the maintenance loop
-(16K); NMI handling (3K); softirqs (2K); CPU topology (2K); a heartbeat (2K); a
-workload generator (11K); and the perf-baseline harness (12K).  Each is a
-mechanism this tree does not have rather than a module it did not copy, and
-each has a reason:
+**Kernel services** (old `kernel/`).  The OOM killer (7K); NMI handling (4K);
+softirqs (3K); CPU topology (2K); a heartbeat (3K); a workload generator (12K);
+and the perf-baseline harness (12K).  The old tree's maintenance module is
+**not** counted here; the paragraph above says why, and its own entry below
+says what became of its three jobs.  Each of the seven is a mechanism this
+tree does not have rather than a module it did not copy, and each has a
+reason:
 
 - **The OOM killer** selects a victim when the frame pool is exhausted.  This
   tree's pool answers `None` and every caller propagates `OutOfMemory`; there
   is no demand paging and no swap, so the condition the old killer existed for
   is one this tree answers with an error instead of a death.
-- **The maintenance loop** was a kernel thread that drove block-cache
-  write-back and audit persistence.  **The write-back half is here now**, as
-  `kernel/src/maintenance.rs`'s `run_aged_write_back`, which `deferred::run`
-  drives from program context; what it does not have is the thread, because
-  this tree defers work with a flag rather than with a task.  Its own module
-  comment cited that loop and `fs::sync_global_caches_aged` as the drivers and
-  neither existed, so the cache's clock never advanced and a dirty cached
-  block stayed in memory for the length of the boot.  That is the recurring
-  shape this tree keeps having to correct: code written, wired, and never
-  executed.  Audit persistence is still absent:
-  `libs/audit` says in its own header that it is deliberately not there.
+- **The maintenance loop** was a kernel thread with three jobs.  **The
+  write-back one is here now**, as `kernel/src/maintenance.rs`'s
+  `run_aged_write_back`, which `deferred::run` drives from program context;
+  what it does not have is the thread, because this tree defers work with a
+  flag rather than with a task.  Its own module comment cited that loop and
+  `fs::sync_global_caches_aged` as the drivers and neither existed, so the
+  cache's clock never advanced and a dirty cached block stayed in memory for
+  the length of the boot.  That is the recurring shape this tree keeps having
+  to correct: code written, wired, and never executed.  The other two jobs are
+  still absent.  Audit persistence is one, and `libs/audit` says in its own
+  header that it is deliberately not there.  The third is the network stack's
+  periodic pass, and it is **not** absent: `kernel/src/net/core.rs`'s pump
+  calls `retransmit_due` and `renew_lease_if_due` on the path that already
+  runs while a program waits, so the clock advances without a thread.  What the
+  old thread added was a place to run those from; this tree gets the same
+  effect from a pump that is already there.  That is why this module is the one
+  with no size in the list above: its write-back half landed as
+  `kernel/src/maintenance.rs`, its network half was already covered by a
+  different path, and its audit half is still owed.
 - **NMI handling** and **softirqs** are the two halves of "work that must not
   run in the interrupted context".  This tree has no NMI registry -- vector 2
   reaches the generic path and is reported unhandled -- and it now has the
@@ -506,10 +534,11 @@ xHCI driver, and it has no PS/2 controller path at all: the old tree's keyboard
 module is one its own device layer registers, and the absence here is a bus
 this tree does not enumerate rather than a function nothing performs.
 
-**Intel HDA audio has left this list.**  It was 62K -- a 33K controller and a
-29K protocol module -- and it is now `drivers/audio/hda` (the register map, the
-verb layout, the format word and the BDL geometry, tested on a host) plus
-`kernel/src/hda.rs` (the controller).  Every machine this tree boots is given
+**Intel HDA audio has left this list.**  It was three modules totalling 66,568
+bytes -- a controller, a protocol half and a stand-in -- and it is now
+`drivers/audio/hda` (the register map, the verb layout, the format word and the
+BDL geometry, tested on a host) plus `kernel/src/hda.rs` (the controller).
+Every machine this tree boots is given
 an `intel-hda` function, so the path runs on all three rather than compiling
 and never executing, and its evidence is outside the guest: QEMU's
 `-audiodev wav` backend writes what the codec's voice produced to a file the
@@ -545,13 +574,59 @@ this section says what no machine does because the module is not here.
 
 #### How to re-take this list
 
-The old tree is at a fixed path and its modules are named; the comparison is a
-`comm` of the two listings, and the absences are the old side's names that
-nothing in this tree matches after the reorganisation (`tcp`/`udp` moved into
+Two questions, and each has its own command: **which old modules are gone**,
+and **how big are they**.  The first is a name comparison and the second is
+`wc -c`, and the four numbers at the top of this section are the second one's
+alone.  That separation is the fix for how they went wrong: a hand-summed total
+cannot be checked by a reader, and two of this page's have been wrong.
+
+**How big each group is.**  Every module is named, so the command is a list of
+paths and not a search.  A module that is a directory (three of the network
+ones are) is summed across its files; one that is a single file is read whole.
+The old tree's `maintenance.rs` is in no group, and the paragraph above
+says why.  It is the only module this section names without a size.
+
+```sh
+# Byte count of the modules named after it, files or directories alike.
+size() {
+  total=0
+  for path in "$@"; do
+    if [ -d "$path" ]; then
+      n=$(find "$path" -name '*.rs' -exec cat {} + 2>/dev/null | wc -c)
+    elif [ -f "$path" ]; then
+      n=$(wc -c <"$path")
+    else
+      n=0
+    fi
+    total=$((total + n))
+  done
+  printf '%d' "$total"
+}
+OLD=../protofire/src
+echo "storage-adjacent $(size $OLD/fs/luks2.rs $OLD/fs/crypt_device.rs \
+  $OLD/fs/install.rs $OLD/fs/system_image.rs $OLD/fs/write_locations.rs \
+  $OLD/fs/layout.rs)"
+echo "network long tail $(size $OLD/network/sctp $OLD/network/mrouting \
+  $OLD/network/wireguard $OLD/network/ppp.rs $OLD/network/pppoe.rs \
+  $OLD/network/mdns.rs $OLD/network/ntp.rs $OLD/network/net_profiler.rs)"
+echo "kernel services $(size $OLD/kernel/oom.rs $OLD/kernel/nmi.rs \
+  $OLD/kernel/softirq.rs $OLD/kernel/topology.rs $OLD/kernel/heartbeat.rs \
+  $OLD/kernel/workload.rs $OLD/kernel/perf_baseline.rs)"
+echo "drivers $(size $OLD/drivers/keyboard.rs $OLD/drivers/mouse.rs)"
+```
+
+The command names paths and not patterns for a measured reason.  A glob of
+`ppp*` matches the PPP module **and** the PPPoE one beside it, and counting the
+two as one group's PPP entry inflated the network total by 23,604 bytes when
+this command was first written that way.  A path that does not exist counts zero, so a module
+the old tree moved is visible as a zero rather than as an error.
+
+**Which old modules are gone.**  The comparison is a `comm` of the two
+listings, and the absences are the old side's names that nothing in this tree
+matches after the reorganisation (`tcp`/`udp` moved into
 `net/src/transport/`, `virtio_net` into `drivers/virtio/net/`, and so on,
 which is why a name match alone reports false misses and this list was read
-rather than diffed).  The sizes are `wc -c` on the old modules, summed by
-group:
+rather than diffed):
 
 ```sh
 # Names the old tree had under fs/, network/ and kernel/.
@@ -568,13 +643,16 @@ the host's locale the command above prints `comm: not in sorted order` and
 answers garbage.
 
 The output is a starting point and **not** a verdict.  Run on the tree as it
-stands, it names 59 old modules, and most are false misses: `btrfs`, `ext4`
-and `xfs` are here under `fs/src/`, `tls` moved into `net/src/`, and
-`scheduler` is a directory.  That is why the four groups above were read by
-hand rather than taken from the command's output: the command finds the
-candidates, and the reading is what says which are gone.  A name that still
-appears somewhere in this tree is not evidence by itself either, so each
-absence above was confirmed by looking for an implementation and finding none.
+stands it names several dozen old modules and most are false misses: `btrfs`,
+`ext4` and `xfs` are here under `fs/src/`, `tls` moved into `net/src/`, and
+`scheduler` is a directory.  Its line count is not stated here for the reason
+the group sizes are the other command's: a number this page can be wrong about
+is one the reader cannot check, and this one has been wrong (it said 59 when
+the tree named 55).  That is why the four groups above were read by hand
+rather than taken from the command's output: the command finds the candidates,
+and the reading is what says which are gone.  A name that still appears
+somewhere in this tree is not evidence by itself either, so each absence above
+was confirmed by looking for an implementation and finding none.
 
 ### The syscall census, by family
 
