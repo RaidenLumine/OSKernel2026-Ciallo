@@ -64,9 +64,10 @@ the first of these findings whose evidence is a gate rather than a reading.
 Fixing it turned up two more defects on the same path, and they are recorded
 with it below.
 
-A later reading found three more defects, and all three are fixed: the
-`/proc/mounts` deadlock is under Fixed below, and the other two -- a lock order
-and the timer interrupt's device work -- are under [the three defects that were
+A later reading found four more defects, and all four are fixed: the
+`/proc/mounts` deadlock is under Fixed below, and the other three -- a lock
+order, the timer interrupt's device work and a write-back path with no driver
+-- are under [the three defects that were
 open](#the-three-defects-that-were-open).  This section is the record of what a
 contributor reported and what closed it.
 
@@ -213,6 +214,11 @@ contributor reported and what closed it.
 All three are fixed, and all three were found by reading rather than by a boot.
 They are recorded here because what closed them is a change of shape rather
 than a bug fix, and the shapes are what a reader needs.
+
+They are three of the four a later reading found.  The fourth, the
+`/proc/mounts` deadlock, is under Fixed above, because it is the one a boot can
+catch: the same change gave `/bin/init` a read of that file, and restoring the
+old node now stops the boot there.
 
 **The block cache's write-back had no driver.**  `fs/src/block_cache` keeps a
 cache clock, ages dirty blocks against `WRITE_BACK_AGE_TICKS`, and

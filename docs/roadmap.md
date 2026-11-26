@@ -217,8 +217,8 @@ it landed.  The table at the top says every level is complete, and
 [Not in this tree](#not-in-this-tree) is the other answer to a different
 question: what the old tree carried and this one does not, in four groups,
 none of which any level names.  The levels being done is not the same as the
-tree being defect-free: three defects were found by reading the kernel, all
-three are fixed, and [Open defects](#open-defects) is where they are recorded.
+tree being defect-free: four defects were found by reading the kernel, all
+four are fixed, and [Open defects](#open-defects) is where they are recorded.
 
 - **Threads.**  [RFC 0018](rfcs/0018-let-a-process-have-a-second-thread.md) is
   **Implemented**: `ThreadSpawn` starts a second task in the caller's process,
@@ -254,7 +254,8 @@ an absence, so it was never work this page scheduled nor a group under
 [Not in this tree](#not-in-this-tree); it is a claim in the tree that was not
 true, and this section existed to say so.  `docs/status.md`'s [The three defects
 that were open](status.md#the-three-defects-that-were-open) carries the code
-paths, the shapes the fixes took, and what each measurement showed.
+paths, the shapes the fixes took, and what each measurement showed, and its
+`/proc/mounts` entry under Fixed carries the fourth.
 
 - **The `/proc/mounts` deadlock.**  A synthetic filesystem's node asked the
   registry for the mount table, and the registry's lock was already held.  Fixed
@@ -269,9 +270,16 @@ paths, the shapes the fixes took, and what each measurement showed.
   scheduler call and a `fs::sync_global_caches_aged` that did not exist.  Fixed
   by `kernel/src/maintenance.rs`, reached from `deferred::run`.
 
-Two of the three are shapes rather than bugs, and that is why they are worth
-keeping in the census: a defect that no boot can catch is one a reader has to be
-told about, and the paragraph that tells them is the fix's own comment.
+The four are not equally proved, and the difference is worth stating rather
+than averaging: `/proc/mounts` is the one a boot can catch, and only because
+the same change gave `/bin/init` a read of the file -- restoring the old node
+now stops the boot at that read, which is a regression test rather than how
+the defect was found.  The timer interrupt's fix is caught by removing the
+drain and watching boots fail, which proves the mechanism's absence and not
+the original shape, since putting the two polls back in the tick leaves every
+boot green.  The lock order and the write-back are caught by nothing a boot
+does.  Those two are the kind a reader has to be told about, which is why the
+paragraph that tells them is the fix's own comment.
 
 ### Decisions not to
 
@@ -370,8 +378,9 @@ each has a reason:
   this tree defers work with a flag rather than with a task.  Its own module
   comment cited that loop and `fs::sync_global_caches_aged` as the drivers and
   neither existed, so the cache's clock never advanced and a dirty cached
-  block stayed in memory for the length of the boot -- the third claim this
-  tree has had to correct about itself.  Audit persistence is still absent:
+  block stayed in memory for the length of the boot.  That is the recurring
+  shape this tree keeps having to correct: code written, wired, and never
+  executed.  Audit persistence is still absent:
   `libs/audit` says in its own header that it is deliberately not there.
 - **NMI handling** and **softirqs** are the two halves of "work that must not
   run in the interrupted context".  This tree has no NMI registry -- vector 2

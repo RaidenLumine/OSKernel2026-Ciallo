@@ -16,9 +16,8 @@
 //! wrote a file and never called `sync` had its bytes in memory and nowhere
 //! else, for as long as the boot lasted.  `fs/src/pyrofs/vfs.rs` cited
 //! `kernel::maintenance` and `fs::sync_global_caches_aged` as the drivers,
-//! and neither existed.  That is the third claim this tree has had to correct
-//! about itself, and it is the same shape as the other two: code written,
-//! wired, and never executed.
+//! and neither existed.  That is the recurring shape this tree keeps having to
+//! correct: code written, wired, and never executed.
 //!
 //! ## Why it runs where it does
 //!
