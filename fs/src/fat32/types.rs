@@ -479,10 +479,55 @@ pub(super) fn lfn_checksum(short_name: &[u8; 11]) -> u8 {
     sum
 }
 
+/// Whether a long name is already a legal 8.3 short name, and so needs no
+/// long-name entry at all.
+///
+/// `created.txt` is `CREATED TXT` -- eight characters and three -- which is
+/// exactly what an 8.3 slot holds.  Writing a `~1` name and a long-name entry
+/// beside it for such a name is not wrong in the sense of unreadable, but it
+/// is wrong in the sense that matters: the entry set is twice the size it
+/// needs to be, the name a foreign reader sees first is a mangled one, and
+/// two names sharing a prefix collide when they need not.  Measured with
+/// `scripts/check-fat32-image.sh`: `created.txt` came back as
+/// `CREATE~1 TXT` with an LFN, and `alpha-long-name.txt` and
+/// `alpha-long-other.txt` both became `ALPHA-~1TXT`.
+///
+/// The rule is the format's: an 8.3 name is one to eleven characters of
+/// upper-case alphanumerics plus `_` and `-`, split at the last dot into at
+/// most eight and at most three.  A name that fits keeps every character, and
+/// one that does not is the case a generated name exists for.
+fn fits_short_name(long_name: &str) -> bool {
+    let (stem, ext) = match long_name.rfind('.') {
+        Some(dot) => (&long_name[..dot], &long_name[dot + 1..]),
+        None => (long_name, ""),
+    };
+    let legal = |text: &str| {
+        !text.is_empty()
+            && text
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    };
+    stem.len() <= 8 && ext.len() <= 3 && legal(stem) && (ext.is_empty() || legal(ext))
+}
+
 /// Generate an 8.3 short name from a long one: up to six kept characters,
 /// a `~1` suffix when the name needs one, and the extension's first three
 /// characters, unmappable characters become underscores.
-pub(super) fn generate_short_name(long_name: &str, code_page: OemCodePage) -> [u8; 11] {
+///
+/// The suffix exists because FAT requires the eleven bytes to be **unique**
+/// within a directory, and a name too long for them loses characters.  A name
+/// that already fits keeps all of itself and takes no suffix: see
+/// [`fits_short_name`] for the measurement that made that the rule.
+///
+/// `taken` is every short name the directory already holds, and it is what
+/// makes the answer unique.  Without it two long names sharing a prefix both
+/// became `ALPHA-~1TXT`, which is two entries a caller cannot tell apart and
+/// a lookup that answers whichever came first.
+pub(super) fn generate_short_name(
+    long_name: &str,
+    code_page: OemCodePage,
+    taken: &[[u8; 11]],
+) -> [u8; 11] {
     let mut short = [b' '; 11];
 
     let (stem, ext) = match long_name.rfind('.') {
@@ -507,22 +552,28 @@ pub(super) fn generate_short_name(long_name: &str, code_page: OemCodePage) -> [u
         .take(8)
         .collect();
 
-    let need_tilde = stem_chars.len() > 6 || stem.len() > 8 || !ext.is_empty();
-    let stem_len = if need_tilde {
-        let n = stem_chars.len().min(6);
-        for (i, &c) in stem_chars[..n].iter().enumerate() {
-            short[i] = c;
+    // A name that fits 8.3 exactly is its own short name, and a directory
+    // that does not already hold it needs nothing generated.
+    if fits_short_name(long_name) {
+        let fits = stem_chars.len() == stem.len();
+        if fits {
+            for (i, &c) in stem_chars.iter().enumerate() {
+                short[i] = c;
+            }
+            let ext_bytes = unicode::utf8_to_oem(ext, code_page);
+            for (i, &c) in ext_bytes.iter().take(3).enumerate() {
+                short[8 + i] = c.to_ascii_uppercase();
+            }
+            if !taken.iter().any(|held| held == &short) {
+                return short;
+            }
         }
-        short[6] = b'~';
-        short[7] = b'1';
-        8
-    } else {
-        for (i, &c) in stem_chars.iter().enumerate() {
-            short[i] = c;
-        }
-        stem_chars.len()
-    };
+    }
 
+    // Otherwise the name loses characters, so it takes a suffix that makes it
+    // unique.  The number runs from one upward until the directory does not
+    // hold it: two names that generate the same prefix is the ordinary case,
+    // not a corner.
     let ext_bytes = unicode::utf8_to_oem(ext, code_page);
     let ext_chars: Vec<u8> = ext_bytes
         .iter()
@@ -539,12 +590,76 @@ pub(super) fn generate_short_name(long_name: &str, code_page: OemCodePage) -> [u
         })
         .take(3)
         .collect();
-    for (i, &c) in ext_chars.iter().enumerate() {
-        short[8 + i] = c;
-    }
-    let _ = stem_len;
 
+    for number in 1..=9999u32 {
+        short = [b' '; 11];
+        let suffix = alloc::format!("~{number}");
+        let suffix = suffix.as_bytes();
+        // Six kept characters plus `~` and the digits, which is the eight an
+        // 8.3 stem allows.
+        let keep = 8usize.saturating_sub(suffix.len()).min(stem_chars.len());
+        for (i, &c) in stem_chars[..keep].iter().enumerate() {
+            short[i] = c;
+        }
+        for (i, &c) in suffix.iter().enumerate() {
+            short[keep + i] = c;
+        }
+        for (i, &c) in ext_chars.iter().enumerate() {
+            short[8 + i] = c;
+        }
+        if !taken.iter().any(|held| held == &short) {
+            return short;
+        }
+    }
+
+    // A directory holding 9999 names that all generate the same prefix is not
+    // a directory this driver can name into, and the caller's next call to
+    // `find_free_dir_offset` will refuse the create anyway.  Answering the
+    // last candidate rather than panicking keeps the arithmetic total.
     short
+}
+
+/// Every short name a directory's raw bytes already hold.
+///
+/// The eleven bytes FAT compares for uniqueness are the short entry's name
+/// field, so a long-name fragment (`0x0F`), a freed entry (`0xE5`) and the
+/// end marker (`0x00`) are not names and are skipped.  A caller building an
+/// entry set passes this so the name it generates is one the directory does
+/// not already have.
+pub(super) fn short_names_in(raw: &[u8]) -> Vec<[u8; 11]> {
+    let mut names = Vec::new();
+    for entry in raw.as_chunks::<DIR_ENTRY_SIZE>().0 {
+        if entry[0] == 0x00 || entry[0] == 0xE5 || entry[11] == 0x0F {
+            continue;
+        }
+        let mut name = [0u8; 11];
+        name.copy_from_slice(&entry[0..11]);
+        names.push(name);
+    }
+    names
+}
+
+/// Whether an 11-byte short name spells `long_name` exactly, so the entry
+/// set can be the short entry alone.
+///
+/// The comparison is against the name as FAT stores it: upper-cased, split at
+/// the last dot, the stem space-padded to eight and the extension to three.
+/// `created.txt` and `CREATED TXT` agree, so `created.txt` needs no long-name
+/// entry.  A generated `ALPHA-~2TXT` does not agree with
+/// `alpha-long-other.txt`, so that one keeps its entry set.
+fn short_name_spells(short_name: &[u8; 11], long_name: &str) -> bool {
+    let upper = long_name.to_uppercase();
+    let (stem, ext) = match upper.rfind('.') {
+        Some(dot) => (&upper[..dot], &upper[dot + 1..]),
+        None => (upper.as_str(), ""),
+    };
+    let mut expected = [b' '; 11];
+    if stem.len() > 8 || ext.len() > 3 {
+        return false;
+    }
+    expected[..stem.len()].copy_from_slice(stem.as_bytes());
+    expected[8..8 + ext.len()].copy_from_slice(ext.as_bytes());
+    &expected == short_name
 }
 
 /// Write an LFN entry's thirty-two bytes.
@@ -602,14 +717,30 @@ pub(super) fn build_dir_entry_set(
     first_cluster: u32,
     file_size: u32,
     code_page: OemCodePage,
+    taken: &[[u8; 11]],
 ) -> usize {
-    let short_name = generate_short_name(name, code_page);
+    let short_name = generate_short_name(name, code_page, taken);
     let checksum = lfn_checksum(&short_name);
 
     let name_utf16 = unicode::utf8_to_utf16le(name);
     let name_len = name_utf16.len();
 
     if name_len == 0 {
+        write_short_entry(raw, 0, &short_name, attrs, first_cluster, file_size);
+        return 1;
+    }
+
+    // A name that is already its own short name needs no long-name entry.
+    // The set is then one entry rather than two, and the name a foreign
+    // reader shows first is the name the caller asked for rather than a
+    // mangled one beside it.
+    //
+    // The test is the **generated bytes**, not the name: a name that fits
+    // but whose short name was taken (a directory already holding it) gets a
+    // suffix, and that suffix has to be spelled out in a long-name entry or
+    // the caller's name is lost.  So the entry set is short-only when what
+    // was generated reads back as what was asked for.
+    if short_name_spells(&short_name, name) {
         write_short_entry(raw, 0, &short_name, attrs, first_cluster, file_size);
         return 1;
     }

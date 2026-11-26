@@ -3941,7 +3941,7 @@ the ISO 9660 disc at `/cdrom` and the Btrfs volume the boot builds at
 `/btrfs`.  The rest of the boot's namespace is this tree's own -- PyroFS at
 `/` and `/data`, tmpfs at `/tmp` -- so eight of the ten are reached from the
 host suite and from no boot.  The ten are proven by the host suites and by
-three harnesses that make the volume with the format's own tool, and the
+four harnesses that make the volume with the format's own tool, and the
 evidence is named here so a reader can re-run it rather than take the word
 "ported".
 
@@ -4558,7 +4558,14 @@ boot fail, because the mount then finds a protective MBR where a superblock
 should be.  The writer lives in `fs/src/partition.rs` beside the reader, so one
 opinion about the format writes the table the same crate's reader takes apart.
 
-**Three foreign judges.**  `sh scripts/check-ext4-image.sh` is the third, and
+**Four foreign judges, one per format a boot may meet.**  Each makes a volume
+with the format's own tool, puts bytes in it this tree never wrote, hands it to
+the driver, and lets a foreign implementation judge what comes back.  The shape
+has one argument in all four: every fixture in this tree's suites is written by
+the same code that parses it, so a reader and a writer that omit the same field
+agree with each other and pass.
+
+`sh scripts/check-ext4-image.sh` is the third, and
 the one the roadmap's format question asked for: `mke2fs` makes a volume,
 `debugfs` injects a file this tree never wrote, the driver reads it and
 creates one of its own, and `e2fsck -fn` with `debugfs` judge the result.  It
@@ -4621,6 +4628,45 @@ the checksum tree.
 A punch through the interface, the old tree's third section, needs a userspace
 harness this tree does not have yet, and the script says so rather than
 skipping it silently.
+
+`sh scripts/check-fat32-image.sh` is the fourth, and it is the one the
+hotplug work needed first: a stick is mounted by identifying its format, and
+the format a real stick carries is FAT32, so the driver had to meet a volume
+`mkfs.vfat` made before anything could be built on it.  It found two defects,
+both in the **writer**, and both in the name a file gets:
+
+- **Every name with an extension took a `~1` short name and a long-name
+  entry.**  `need_tilde` was `stem_chars.len() > 6 || stem.len() > 8 ||
+  !ext.is_empty()`, and the last clause is true of every name that has a dot,
+  so created.txt -- eight characters and three, exactly what an 8.3 slot
+  holds -- was stored as ``CREATE~1 TXT`` with a long-name entry beside it.  A
+  foreign reader shows the short name first, so a person running `mdir` met a
+  name they never asked for.
+- **Two long names sharing a prefix got the same short name.**  The generator
+  appended `~1` unconditionally, so alpha-long-name.txt and
+  alpha-long-other.txt both became ``ALPHA-~1TXT``.  FAT requires the eleven
+  bytes to be unique in a directory, and `mdir` listed two rows a reader could
+  not tell apart.  The fix passes the directory's existing short names in and
+  runs the number up until one is free.
+
+Run here:
+
+```
+fat32 image check passed: read a volume mkfs.vfat made, created a file, and a foreign reader accepts what the driver wrote
+```
+
+`mtools` is the judge -- `mdir` lists, `mtype` reads both files' bytes -- and
+`fsck.fat -n` walks the metadata of what the driver wrote when it is installed,
+the same second opinion `e2fsck -fn` gives ext4.
+
+**A fix's first test was a test that could not fail.**  The collision test
+originally looked both names up by long name and passed against the unfixed
+generator, because the long-name chain beside each entry carries the name and
+a walk reads it -- the duplicate short names were invisible through the
+interface.  The property the format requires is that the eleven bytes differ,
+so the test now reads them off the disk.  Reverting the uniqueness half fails
+it with `two entries share the short name "ALPHA-~1TXT"`, and reverting the
+8.3 half fails the other new test; both were measured.
 
 ## x86_64
 

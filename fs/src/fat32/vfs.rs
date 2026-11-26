@@ -40,6 +40,7 @@ use super::types::FIRST_DATA_CLUSTER;
 use super::types::FatType;
 use super::types::build_dir_entry_set;
 use super::types::insert_dir_entry_set;
+use super::types::short_names_in;
 use super::types::write_short_entry;
 
 /// A mounted FAT volume, as the mount table holds one.
@@ -184,6 +185,7 @@ impl crate::filesystem::FileSystem for FatVolume {
                 first_cluster,
                 0,
                 fs.code_page,
+                &short_names_in(&raw),
             );
 
             let free_offset = fs.find_free_dir_offset(&raw).ok_or(Error::OutOfMemory)?;
@@ -274,6 +276,7 @@ impl crate::filesystem::FileSystem for FatVolume {
                 dir_cluster,
                 0,
                 fs.code_page,
+                &short_names_in(&raw),
             );
             let free_offset = fs.find_free_dir_offset(&raw).ok_or(Error::OutOfMemory)?;
             insert_dir_entry_set(&mut raw, free_offset, num, &entry_buf);
@@ -323,6 +326,7 @@ impl crate::filesystem::FileSystem for FatVolume {
                         entry.first_cluster,
                         entry.file_size,
                         fs.code_page,
+                        &short_names_in(&raw),
                     );
 
                     let free_offset = fs.find_free_dir_offset(&raw).ok_or(Error::OutOfMemory)?;

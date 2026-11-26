@@ -5,11 +5,24 @@
 //! root directory with its dot entries, and the read and write paths
 //! exercised against it through mount, write, flush, and re-open on the
 //! same device, which is what a boot does when it finds one.
+//!
+//! ## The one test that does not use the builder
+//!
+//! [`a_volume_mkfs_vfat_wrote_is_read_and_written_back`] takes a volume
+//! `mkfs.vfat` made, reads a file the host put there and leaves one of its
+//! own.  Everything above it mounts [`build_writable_image`], which this
+//! driver's own constants describe -- so a reader that agrees with its own
+//! fixture would pass all of them on a volume no real tool has ever made.
+//! That is the defect `docs/status.md` records for Btrfs, found the same way
+//! and forbidden here by the same argument.  `scripts/check-fat32-image.sh`
+//! drives it and hands the result to `mtools`, a reader that shares no code
+//! with this driver.
 
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 
+use block::BlockDevice as _;
 use block::MemoryBlockDevice;
 
 use super::types::write_short_entry;
@@ -260,4 +273,181 @@ fn a_truncated_file_reads_nothing_past_its_new_end() {
     let mut buffer = [0_u8; 16];
     let read = node.read(0, &mut buffer).expect("a read");
     assert_eq!(&buffer[..read], b"all ", "and nothing past the new end");
+}
+
+/// The driver reads a volume `mkfs.vfat` made, and writes it back.
+///
+/// Every other test here mounts [`build_writable_image`], so the reader and
+/// the fixture agree with each other by construction -- the weakness
+/// `scripts/check-ntfs-image.sh` names in its own header, and the one
+/// `docs/status.md` records for Btrfs, where the parser and the fixture
+/// omitted the same field and the suite passed on a driver that could not
+/// open a volume `mkfs.btrfs` had ever made.
+///
+/// So this one takes a volume from `mkfs.vfat`: a boot sector with fields
+/// this driver never chose, an FSInfo sector it did not write, and a file
+/// whose name and bytes came from the host.  It reads them, creates a file of
+/// its own through the same interface a program uses, flushes, and leaves the
+/// whole device for `scripts/check-fat32-image.sh` to hand to `mtools`.
+///
+/// It is driven by that script, which sets the paths and runs no test of its
+/// own, so the image this leaves is the one a foreign reader judges.
+#[ignore = "needs a volume mkfs.vfat wrote; scripts/check-fat32-image.sh drives it"]
+#[test]
+fn a_volume_mkfs_vfat_wrote_is_read_and_written_back() {
+    let path = std::env::var("PROTOFIRE_FAT32_IMAGE").expect("the volume path");
+    let expected = std::env::var("PROTOFIRE_FAT32_CONTENT").expect("what the host wrote");
+    let name = std::env::var("PROTOFIRE_FAT32_NAME").expect("the host's file name");
+    let writing = std::env::var("PROTOFIRE_FAT32_WRITE").expect("what the driver writes");
+    let out = std::env::var("PROTOFIRE_FAT32_OUT").expect("where to leave the volume");
+
+    let image = std::fs::read(&path).expect("read the volume");
+    let device = MemoryBlockDevice::new("mkfs-vfat", image, false);
+    let volume = FatVolume::open(device.clone()).expect("open a volume mkfs.vfat wrote");
+
+    // The host's file, byte for byte.  Its name and its bytes are both ones
+    // this driver never chose, and `name` is 8.3 because that is what
+    // `mcopy` writes without a long-name entry of its own.
+    let node = volume
+        .lookup(&alloc::format!("/{name}"))
+        .expect("the host's file");
+    let mut bytes = vec![0u8; node.size()];
+    assert_eq!(
+        node.read(0, &mut bytes).expect("read the host's file"),
+        expected.len(),
+        "the file is the size the host wrote"
+    );
+    assert_eq!(bytes, expected.as_bytes(), "the bytes are the host's");
+
+    // Everything the driver writes goes through the same interface a program
+    // uses, and a file is created before it is written.
+    let created = volume
+        .create_file("/created.txt")
+        .expect("create the file to write");
+    assert_eq!(
+        created.write(0, writing.as_bytes()).expect("write"),
+        writing.len()
+    );
+    volume.sync().expect("flush what was written to the device");
+
+    // Leave the whole device for the foreign tools.  Read through the
+    // interface rather than the file this test opened: what `mtools` judges is
+    // what reached the device.
+    let mut whole = vec![0u8; device.block_count() as usize * device.block_size() as usize];
+    for lba in 0..device.block_count() {
+        let at = lba as usize * device.block_size() as usize;
+        device
+            .read_blocks(lba, &mut whole[at..at + device.block_size() as usize])
+            .expect("read back");
+    }
+    std::fs::write(&out, &whole).expect("leave the volume for mtools");
+}
+
+/// Two long names that share a prefix get two **different** short names.
+///
+/// FAT's uniqueness rule is over the eleven short bytes, and a generator that
+/// appends `~1` to every name that needs one answers the same eleven for
+/// every name sharing a prefix.  Measured with
+/// `scripts/check-fat32-image.sh` before the fix: `alpha-long-name.txt` and
+/// `alpha-long-other.txt` both became `ALPHA-~1TXT`, and `mdir` listed two
+/// rows with the same short name.
+///
+/// **What this test must assert, and what it must not.**  A `lookup` by long
+/// name passes either way, because the long-name chain beside each short
+/// entry carries the name and a walk reads it: the first version of this test
+/// looked the names up and passed against the unfixed generator, which is a
+/// test that could not fail.  The property the format requires is that the
+/// eleven bytes are distinct, so that is what this reads off the disk.
+#[test]
+fn two_names_sharing_a_prefix_get_distinct_short_names() {
+    let device = MemoryBlockDevice::new("fat32-collide", build_writable_image(), false);
+    {
+        let volume = mounted_on(&device);
+        volume.create_file("/alpha-long-name.txt").expect("first");
+        volume.create_file("/alpha-long-other.txt").expect("second");
+        volume.sync().expect("a flush");
+    }
+
+    let mut root = [0u8; BYTES_PER_SECTOR];
+    device
+        .read_blocks(data_start_lba() as u64, &mut root)
+        .expect("the root");
+    let mut short_names = Vec::new();
+    for entry in root.as_chunks::<32>().0 {
+        if entry[0] == 0x00 || entry[0] == 0xE5 || entry[11] == 0x0F {
+            continue;
+        }
+        short_names.push(entry[0..11].to_vec());
+    }
+    assert_eq!(
+        short_names.len(),
+        4,
+        "the root's two dot entries and its two files"
+    );
+    for (index, name) in short_names.iter().enumerate() {
+        for other in short_names.iter().skip(index + 1) {
+            assert_ne!(
+                name,
+                other,
+                "two entries share the short name {:?}",
+                alloc::string::String::from_utf8_lossy(name)
+            );
+        }
+    }
+
+    // And both names are still reachable, which is what the entry set is for.
+    let volume = mounted_on(&device);
+    for name in ["/alpha-long-name.txt", "/alpha-long-other.txt"] {
+        assert!(
+            volume.lookup(name).is_ok(),
+            "{name} is reachable after a remount"
+        );
+    }
+}
+
+/// A name that already fits 8.3 takes no long-name entry.
+///
+/// `created.txt` is eight characters and three, which is exactly what an 8.3
+/// slot holds.  A generator that appends `~1` to every name with an extension
+/// wrote `CREATE~1 TXT` plus a long-name entry beside it, which a foreign
+/// reader shows first.  Measured with `scripts/check-fat32-image.sh`: the row
+/// read `CREATE~1 TXT ... created.txt`, and after the fix it reads
+/// `CREATED  TXT`.
+///
+/// The assertion is on the directory's raw bytes, because that is what a
+/// reader that is not this driver sees: a set of two entries where one would
+/// do is invisible through `lookup`, which follows the long name happily.
+#[test]
+fn a_name_that_fits_83_takes_no_long_name_entry() {
+    let device = MemoryBlockDevice::new("fat32-fitting-name", build_writable_image(), false);
+    let volume = mounted_on(&device);
+    volume.create_file("/created.txt").expect("the file");
+    volume.sync().expect("a flush");
+
+    // The root directory's raw bytes, read back through the device: what a
+    // reader that is not this driver sees.
+    let mut root = [0u8; BYTES_PER_SECTOR];
+    let root_lba = data_start_lba() as u64;
+    device.read_blocks(root_lba, &mut root).expect("the root");
+    let mut long_name_entries = 0;
+    let mut found = false;
+    for entry in root.as_chunks::<32>().0 {
+        if entry[0] == 0x00 {
+            break;
+        }
+        if entry[11] == 0x0F {
+            long_name_entries += 1;
+        }
+        if &entry[0..11] == b"CREATED TXT" {
+            found = true;
+        }
+    }
+    assert!(
+        found,
+        "the short entry spells the name the caller asked for"
+    );
+    assert_eq!(
+        long_name_entries, 0,
+        "a name that fits 8.3 needs no long-name entry"
+    );
 }
