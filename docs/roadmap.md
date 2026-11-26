@@ -368,8 +368,10 @@ verifiable on its own, and the first two do not depend on the decision:
   controller's lock is free.  Its evidence is `xtask hotplug`: a real QMP
   unplug and re-insertion, requiring `[usbmsd] its block device row went with
   the slot`, the port's removal line, and a `recorded as block device` line
-  **after** the removal.  Both mutations fail it: dropping the removal loses
-  the first line, and dropping the deferred probe loses the third.
+  **after** the removal, plus a second `[xhci  ] HID keyboard ready` from the
+  keyboard the same boot pulls and re-inserts.  Three mutations fail it:
+  dropping the removal loses the first line, dropping the deferred probe loses
+  the third, and giving the keyboard no id loses the second ready line.
 - **The mount and the unmount** follow from the decision above, and are not
   done.
 

@@ -1,7 +1,7 @@
 //! tools/xtask/src/hotplug.rs
 //!
-//! Unplug the USB stick from a running machine and plug it back, and require
-//! what the kernel says about each.
+//! Unplug a running machine's USB stick and keyboard, plug both back, and
+//! require what the kernel says about each.
 //!
 //! ## Why this is not part of `check`
 //!
@@ -114,9 +114,31 @@ pub(crate) fn hotplug(machine: Machine, profile: &str, timeout: u64) -> Result<(
         "[usbmsd] USB mass storage: 16384 blocks x 512 bytes",
     )?;
 
+    // The keyboard was pulled and put back, and its interrupt-IN read was armed
+    // a **second** time.
+    //
+    // One line is not enough: the boot writes `HID keyboard ready` once for the
+    // first enumeration, so a log carrying one line says nothing about the
+    // second.  Two is the claim -- a keyboard that came back and did not re-arm
+    // its read writes one, and it is a machine that keeps the keyboard it was
+    // born with and never hears it again.
+    let ready = report
+        .log
+        .lines()
+        .filter(|line| line.contains("[xhci  ] HID keyboard ready"))
+        .count();
+    if ready < 2 {
+        bail!(
+            "check failed: the keyboard was made ready {ready} time(s); a keyboard \
+             pulled out and plugged back arms its read again, which writes a \
+             second line"
+        );
+    }
+
     println!(
-        "hotplug passed: {} unplugged its stick and plugged it back, and the driver \
-         released the row and probed the device again",
+        "hotplug passed: {} unplugged its stick and its keyboard, and put both back \
+         -- the stick's row went and its geometry returned, and the keyboard \
+         armed its read a second time",
         machine.label()
     );
     Ok(())

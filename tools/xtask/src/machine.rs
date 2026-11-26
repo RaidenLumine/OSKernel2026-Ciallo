@@ -240,7 +240,13 @@ impl Machine {
                 "-device".to_string(),
                 "qemu-xhci".to_string(),
                 "-device".to_string(),
-                "usb-kbd".to_string(),
+                // `id=usbkbd` is what makes the keyboard removable at run
+                // time: QMP's `device_del` names an id, and a device QEMU was
+                // not given one for cannot be unplugged.  The hotplug check
+                // uses it, because a keyboard that is pulled and re-inserted
+                // has to re-arm its interrupt-IN read and nothing else proves
+                // that.
+                "usb-kbd,id=usbkbd".to_string(),
                 // The console the virtio keyboard is bound to.
                 //
                 // `-vga none` suppresses the machine's own display function and

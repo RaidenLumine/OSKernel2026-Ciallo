@@ -1013,32 +1013,56 @@ fn unplug_and_return(qmp_path: &std::path::Path, disk: &std::path::Path) {
     // The greeting arrives before anything is sent.
     let mut greeting = String::new();
     let _ = reader.read_line(&mut greeting);
-
     let mut send = |command: String| {
         crate::hotplug::qmp_until_reply(&mut stream, &mut reader, &command).is_ok()
     };
     if !send("{\"execute\":\"qmp_capabilities\"}".to_string()) {
         return;
     }
-    if !send("{\"execute\":\"device_del\",\"arguments\":{\"id\":\"usbdisk\"}}".to_string()) {
-        return;
+
+    // The stick: out, and back with a backend of its own.
+    if take_off(&mut send, "usbdisk") {
+        let add_back = format!(
+            "{{\"execute\":\"blockdev-add\",\"arguments\":{{\"driver\":\"file\",\
+             \"node-name\":\"usbfile\",\"filename\":\"{}\"}}}}",
+            disk.display()
+        );
+        if send(add_back) {
+            send(
+                "{\"execute\":\"device_add\",\"arguments\":{\"driver\":\"usb-storage\",\
+                 \"id\":\"usbdisk\",\"drive\":\"usbfile\"}}"
+                    .to_string(),
+            );
+        }
     }
-    // Long enough for the controller to raise the change bit and for the tick
-    // to drain it: the removal is reported from the timer, not from this call.
+
+    // The keyboard: out, and back.  Half of this tree's input is a HID report
+    // from a USB keyboard, and an interrupt-IN read that is not re-armed after
+    // a re-insertion is a keyboard a machine keeps for its whole life and never
+    // hears again.  Nothing else proves that re-arm happened: the boot's own
+    // `HID keyboard ready` line is written once, by the first enumeration.
+    if take_off(&mut send, "usbkbd") {
+        send(
+            "{\"execute\":\"device_add\",\"arguments\":{\"driver\":\"usb-kbd\",\
+             \"id\":\"usbkbd\"}}"
+                .to_string(),
+        );
+    }
+}
+
+/// Take one device off the bus and give the guest time to notice.
+///
+/// The wait is what makes this a removal rather than an intention: the
+/// controller raises the port's connect-status change bit, and the tick drains
+/// it on some later period.  Two seconds is a couple of those.
+fn take_off(send: &mut impl FnMut(String) -> bool, id: &str) -> bool {
+    if !send(format!(
+        "{{\"execute\":\"device_del\",\"arguments\":{{\"id\":\"{id}\"}}}}"
+    )) {
+        return false;
+    }
     std::thread::sleep(std::time::Duration::from_millis(2000));
-    let add_back = format!(
-        "{{\"execute\":\"blockdev-add\",\"arguments\":{{\"driver\":\"file\",\
-         \"node-name\":\"usbfile\",\"filename\":\"{}\"}}}}",
-        disk.display()
-    );
-    if !send(add_back) {
-        return;
-    }
-    send(
-        "{\"execute\":\"device_add\",\"arguments\":{\"driver\":\"usb-storage\",\
-         \"id\":\"usbdisk\",\"drive\":\"usbfile\"}}"
-            .to_string(),
-    );
+    true
 }
 
 /// A screendump reads the **host's** image of the display, which is the only

@@ -1149,8 +1149,9 @@ stick plugged back is enumerated, probed for geometry and recorded again.  Both
 are proved by their own boot rather than by intention: `xtask hotplug` removes
 the stick through QMP's `device_del`, puts it back through `device_add`, and
 requires `[usbmsd] its block device row went with the slot`, the port's removal
-line, and a `recorded as block device` line **after** the removal.  Dropping
-either the removal or the deferred probe fails it.
+line, a `recorded as block device` line **after** the removal, and a second
+`[xhci  ] HID keyboard ready` from the keyboard it pulls at the same time.
+Dropping the removal, the deferred probe, or the keyboard's id each fails it.
 
 The probe is the interesting half, because it cannot run where the events are
 found.  `xhci_poll` holds the controller's lock, every SCSI transfer takes that
