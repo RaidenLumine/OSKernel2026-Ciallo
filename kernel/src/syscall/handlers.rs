@@ -1347,8 +1347,12 @@ fn read_dir_resolved(
     }
 
     let namespace = table.namespace().ok_or(Error::NotFound)?;
-    let (filesystem, relative) = namespace.resolve(path)?;
-    let entry = filesystem.read_dir(&relative, index)?;
+    // Through the table rather than through the filesystem, because the table
+    // is the only thing that knows what is mounted below this directory: a
+    // filesystem answers for paths under its own root and cannot see a mount at
+    // one of its children.  Without the merge, `ls /` printed the boot volume's
+    // two files while seven more filesystems answered paths below `/`.
+    let entry = namespace.read_dir(path, index)?;
 
     let name = entry.name.as_bytes();
     if buffer.len() - fs_abi::DIRECTORY_ENTRY_RECORD_SIZE < name.len() {

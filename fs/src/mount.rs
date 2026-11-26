@@ -35,7 +35,9 @@ use alloc::vec::Vec;
 use abi::Error;
 use abi::Result;
 
+use crate::DirectoryEntry;
 use crate::FileSystem;
+use crate::NodeKind;
 use crate::path::normalize_path;
 use crate::vnode::VNode;
 
@@ -197,6 +199,111 @@ impl MountTable {
         }
     }
 
+    /// The `index`-th entry of the directory at `path`, with the mounts under
+    /// it merged in.
+    ///
+    /// ## Why this is the table's and not a filesystem's
+    ///
+    /// A filesystem answers for paths below its own root, so it cannot know
+    /// that something else is mounted at one of its children.  The table is the
+    /// only thing that knows both what a directory holds and what is mounted
+    /// where, which is why the merge happens here.
+    ///
+    /// ## What the merge is
+    ///
+    /// The entries a directory holds, then one directory entry for every mount
+    /// whose parent is exactly this path.  A mount's name shadows a real entry
+    /// of the same name, so a directory listing can never show a mount and the
+    /// thing it covers as two rows.
+    ///
+    /// Without this, a mounted filesystem is reachable by path and invisible to
+    /// a listing: `ls /` on this tree printed the boot volume's two files and
+    /// nothing else, while seven more filesystems answered paths below `/`.
+    /// The old tree had the same merge (`mount_overlay_entries`) and this is
+    /// the shape it had.
+    ///
+    /// ## Why it is one call and not a cursor
+    ///
+    /// The ABI's directory read is `(path, index)`, and the caller walks it
+    /// from zero until `NotFound`.  Merging per call means the real entries are
+    /// read to their end on every index, which is what makes a mount inserted
+    /// among them countable: the alternative is a cursor the table would have
+    /// to keep per caller, and a caller that abandoned a listing would leave
+    /// one behind.
+    pub fn read_dir(&self, path: &str, index: usize) -> Result<DirectoryEntry> {
+        let path = normalize_path(path, "/")?;
+        let mounts = self.mounts.lock();
+
+        // The directory's own entries, with a mount's name shadowing one.
+        let mut names: Vec<String> = Vec::new();
+        let mut entries: Vec<DirectoryEntry> = Vec::new();
+        let (filesystem, relative) = self.resolve_locked(&mounts, &path)?;
+        let mut at = 0;
+        loop {
+            match filesystem.read_dir(&relative, at) {
+                Ok(entry) => {
+                    if !names.iter().any(|seen| seen == &entry.name) {
+                        names.push(entry.name.clone());
+                        entries.push(entry);
+                    }
+                    at += 1;
+                }
+                // The end of the listing, which is how the ABI says so.
+                Err(Error::NotFound) => break,
+                // Anything else is the path's own answer and is passed on:
+                // a listing of a **file** is `InvalidArgument`, not "the
+                // directory ended".  Swallowing it here answered `NotFound`
+                // for a path that exists, which is a lie about which of the
+                // two the caller got wrong.
+                Err(other) => return Err(other),
+            }
+        }
+
+        // One entry per mount whose parent is exactly here.
+        for mount in mounts.iter() {
+            let Some(name) = child_name(&path, &mount.path) else {
+                continue;
+            };
+            if names.iter().any(|seen| seen == name) {
+                continue;
+            }
+            names.push(name.to_string());
+            entries.push(DirectoryEntry::new(
+                NodeKind::Directory,
+                0,
+                name.to_string(),
+            ));
+        }
+
+        entries.into_iter().nth(index).ok_or(Error::NotFound)
+    }
+
+    /// The filesystem that answers for `path`, in a table the caller already
+    /// holds.
+    ///
+    /// `resolve` takes the lock itself; a listing that must not release it
+    /// between reading the directory and adding the mounts uses this instead,
+    /// so a mount arriving mid-listing cannot make the two halves disagree.
+    fn resolve_locked(
+        &self,
+        mounts: &[MountPoint],
+        path: &str,
+    ) -> Result<(Arc<dyn FileSystem>, String)> {
+        let mount = mounts
+            .iter()
+            .filter(|mount| owns(&mount.path, path))
+            .max_by_key(|mount| mount.path.len())
+            .ok_or(Error::NotFound)?;
+        let relative = if mount.path == "/" {
+            path.to_string()
+        } else if path.len() == mount.path.len() {
+            "/".to_string()
+        } else {
+            path[mount.path.len()..].to_string()
+        };
+        Ok((mount.fs.clone(), relative))
+    }
+
     /// Write back every mounted filesystem's **aged** dirty blocks, answering
     /// how many blocks went out.
     ///
@@ -250,6 +357,29 @@ impl Default for MountTable {
 /// A component boundary, not a byte prefix: `/data` owns `/data` and
 /// `/data/file`, and does not own `/database`.  The distinction is the whole
 /// reason this is a function rather than a `starts_with`.
+/// The name `mount_path` appears under, when its parent is exactly `parent`.
+///
+/// `Some("data")` for `("/", "/data")`, and `Some("svc")` for `("/proc",
+/// "/proc/svc")`.  `None` when the mount is not a direct child: `/data/x` is
+/// reached through `/data` and must not appear in `/`'s listing, which is what
+/// keeps a two-level mount from showing up twice.
+fn child_name<'a>(parent: &str, mount_path: &'a str) -> Option<&'a str> {
+    if mount_path == parent || mount_path == "/" {
+        return None;
+    }
+    let rest = if parent == "/" {
+        mount_path.strip_prefix('/')?
+    } else {
+        mount_path.strip_prefix(parent)?.strip_prefix('/')?
+    };
+    // A direct child has no separator left; one that does is a grandchild and
+    // belongs to a listing further down.
+    if rest.is_empty() || rest.contains('/') {
+        return None;
+    }
+    Some(rest)
+}
+
 fn owns(prefix: &str, path: &str) -> bool {
     if prefix == "/" {
         return true;
@@ -301,14 +431,209 @@ mod tests {
     use abi::Error;
     use alloc::string::ToString;
     use alloc::sync::Arc;
+    use alloc::vec;
+    use alloc::vec::Vec;
     use core::sync::atomic::AtomicUsize;
     use core::sync::atomic::Ordering as AtomicOrdering;
 
+    /// A volume holding one file, and a root the file hangs under.
+    ///
+    /// The root is explicit because `read_dir` answers `InvalidArgument` for a
+    /// path that is not a directory node, and a volume built from its files
+    /// alone has no node at `/`.  A test volume without one lists nothing,
+    /// which is a property of the fixture rather than of the merge under test.
     fn volume(name: &'static str, file: &'static str) -> Arc<StaticFileSystem> {
         Arc::new(StaticFileSystem::with_entries(
             name,
-            &[(file, NodeKind::File, b"contents")],
+            &[
+                ("/", NodeKind::Directory, b""),
+                (file, NodeKind::File, b"contents"),
+            ],
         ))
+    }
+
+    /// A listing of a directory carries its real entries and its mounts.
+    ///
+    /// The two halves are both needed: a directory with no mount under it lists
+    /// what it holds, and a directory that only exists because something is
+    /// mounted at it lists that something.  A listing that had one without the
+    /// other is the state this tree was in -- `ls /` showed the boot volume's
+    /// files and none of the seven filesystems mounted below it.
+    #[test]
+    fn a_listing_carries_its_entries_and_its_mounts() {
+        let table = MountTable::new();
+        table
+            .mount("/", "root-fs", "root-dev", volume("root-fs", "/root.txt"))
+            .unwrap();
+        table
+            .mount(
+                "/data",
+                "data-fs",
+                "data-dev",
+                volume("data-fs", "/note.txt"),
+            )
+            .unwrap();
+        table
+            .mount(
+                "/proc",
+                "proc-fs",
+                "proc-dev",
+                volume("proc-fs", "/version"),
+            )
+            .unwrap();
+
+        let mut names = Vec::new();
+        let mut index = 0;
+        while let Ok(entry) = table.read_dir("/", index) {
+            names.push(entry.name.clone());
+            index += 1;
+        }
+        assert!(names.contains(&"root.txt".to_string()), "{names:?}");
+        assert!(names.contains(&"data".to_string()), "{names:?}");
+        assert!(names.contains(&"proc".to_string()), "{names:?}");
+        assert_eq!(names.len(), 3, "nothing else is invented: {names:?}");
+    }
+
+    /// A mount shows up as a directory, whatever it holds.
+    #[test]
+    fn a_mount_lists_as_a_directory() {
+        let table = MountTable::new();
+        table
+            .mount("/", "root-fs", "root-dev", volume("root-fs", "/root.txt"))
+            .unwrap();
+        table
+            .mount(
+                "/data",
+                "data-fs",
+                "data-dev",
+                volume("data-fs", "/note.txt"),
+            )
+            .unwrap();
+
+        let mut index = 0;
+        let mut found = None;
+        while let Ok(entry) = table.read_dir("/", index) {
+            if entry.name == "data" {
+                found = Some(entry);
+                break;
+            }
+            index += 1;
+        }
+        let entry = found.expect("the mount is listed");
+        assert_eq!(entry.kind, NodeKind::Directory);
+    }
+
+    /// A mount's name shadows a real entry of the same name.
+    ///
+    /// One row, not two: a listing that showed both would be a directory with
+    /// two things called `data`, and a caller reading the list cannot tell
+    /// which one a path would reach.
+    #[test]
+    fn a_mount_shadows_an_entry_of_the_same_name() {
+        let table = MountTable::new();
+        table
+            .mount("/", "root-fs", "root-dev", volume("root-fs", "/data"))
+            .unwrap();
+        table
+            .mount(
+                "/data",
+                "data-fs",
+                "data-dev",
+                volume("data-fs", "/note.txt"),
+            )
+            .unwrap();
+
+        let mut names = Vec::new();
+        let mut index = 0;
+        while let Ok(entry) = table.read_dir("/", index) {
+            names.push(entry.name.clone());
+            index += 1;
+        }
+        assert_eq!(names, vec!["data".to_string()], "{names:?}");
+    }
+
+    /// A grandchild mount is not in its grandparent's listing.
+    ///
+    /// `/proc/svc` belongs to the listing of `/proc`.  A merge that took every
+    /// mount whose prefix matched would put `svc` in `/` as well, which is a
+    /// directory that does not exist there.
+    #[test]
+    fn a_grandchild_mount_is_listed_one_level_down() {
+        let table = MountTable::new();
+        table
+            .mount("/", "root-fs", "root-dev", volume("root-fs", "/root.txt"))
+            .unwrap();
+        table
+            .mount(
+                "/proc",
+                "proc-fs",
+                "proc-dev",
+                volume("proc-fs", "/version"),
+            )
+            .unwrap();
+        table
+            .mount("/proc/svc", "svc-fs", "svc-dev", volume("svc-fs", "/state"))
+            .unwrap();
+
+        let mut root = Vec::new();
+        let mut index = 0;
+        while let Ok(entry) = table.read_dir("/", index) {
+            root.push(entry.name.clone());
+            index += 1;
+        }
+        assert!(!root.contains(&"svc".to_string()), "{root:?}");
+
+        let mut proc = Vec::new();
+        let mut index = 0;
+        while let Ok(entry) = table.read_dir("/proc", index) {
+            proc.push(entry.name.clone());
+            index += 1;
+        }
+        assert!(proc.contains(&"svc".to_string()), "{proc:?}");
+    }
+
+    /// Listing a path that names a **file** is `InvalidArgument`, not
+    /// `NotFound`.
+    ///
+    /// The two answers are different facts: `NotFound` says no such path, and
+    /// `InvalidArgument` says this path is not a directory.  A merge that read
+    /// "the listing ended" from any error turned the second into the first.
+    #[test]
+    fn listing_a_file_is_invalid_argument() {
+        let table = MountTable::new();
+        table
+            .mount("/", "root-fs", "root-dev", volume("root-fs", "/file.txt"))
+            .unwrap();
+        assert_eq!(
+            table.read_dir("/file.txt", 0).unwrap_err(),
+            Error::InvalidArgument
+        );
+    }
+
+    /// A path nothing answers for is still `NotFound`.
+    ///
+    /// The other half of the pair above: a resolver that answered
+    /// `InvalidArgument` for everything would pass that test and be wrong here.
+    #[test]
+    fn listing_an_unmounted_path_is_not_found() {
+        let table = MountTable::new();
+        table
+            .mount("/", "root-fs", "root-dev", volume("root-fs", "/file.txt"))
+            .unwrap();
+        assert_eq!(table.read_dir("/nowhere", 0).unwrap_err(), Error::NotFound);
+    }
+
+    /// Walking the listing past its last entry answers `NotFound`, which is how
+    /// a caller knows to stop.
+    #[test]
+    fn a_listing_ends_with_not_found() {
+        let table = MountTable::new();
+        table
+            .mount("/", "root-fs", "root-dev", volume("root-fs", "/only.txt"))
+            .unwrap();
+        assert!(table.read_dir("/", 0).is_ok());
+        assert_eq!(table.read_dir("/", 1).unwrap_err(), Error::NotFound);
+        assert_eq!(table.read_dir("/", 99).unwrap_err(), Error::NotFound);
     }
 
     /// A mount owns paths below it, and the root owns everything.

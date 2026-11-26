@@ -344,15 +344,21 @@ none of it.
   left.**  A stick pulled out while mounted leaves the mount in the table,
   pointing at a device whose slot has been released, so a write to that path
   reaches a driver with no device behind it.
-- **A user cannot see the mounted namespace.**  This is the one that surprised
-  the tree's own author, and it is worth stating plainly because it changes
-  what "mount it" would even mean.  `ls /` on a real boot prints two entries, the boot
-  volume's own two files and nothing else.  The seven other mounts (`/tmp`,
-  `/cdrom`, `/data`, `/btrfs`, `/proc`, `/service`, `/dev`) are
-  `MountTable` entries, not directory entries, so a path resolves into them
-  while a directory listing never mentions them.  `MountTable::mount` does not
-  require the mount point's parent to exist.  A file manager opening this tree
-  would show a directory with two files and no way to reach anything else.
+- **A user could not see the mounted namespace, and now can.**
+  `MountTable::read_dir` merges the mounts under a path into that path's
+  listing: the directory's own entries first, then one directory entry per
+  mount whose parent is exactly there, with a mount's name shadowing a real
+  entry of the same name.  The syscall's directory read goes through the table
+  rather than through the filesystem, because a filesystem answers for paths
+  under its own root and cannot see a mount at one of its children.
+  Before it, `ls /` printed the boot volume's own files and nothing else while
+  seven filesystems answered paths below `/`; a mount was reachable by path and
+  invisible to a listing.  The evidence is
+  `protofire: the root's listing carries its mounts`, a program walking `/` and
+  meeting `/dev`, `/proc`, `/service` and `/tmp` there, required on all four
+  machine builds.  A directory read of a path this table does not own still
+  answers `NotFound`, and a mount's own directory lists its children the same
+  way, so the merge is what a listing always was at every level.
 - **`set_device_publisher` has no caller.**  It is `devices/block`'s slot for
   "hand a found device to whoever owns the device map", and the old tree
   installed it in its kernel layer with a sink that inserted into a map keyed

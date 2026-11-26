@@ -456,6 +456,17 @@ impl Machine {
                 // the *wiring*: deleting the check from `open` turns "denied"
                 // into "MISPOLICED", which the gate refuses.
                 ("protofire: mac policy enabled, ", false),
+                // The namespace merged into a listing, on every machine.
+                //
+                // A mounted filesystem is reachable by path whoever writes the
+                // resolver, so a path alone proves nothing about what a program
+                // can *find*.  This line is a program walking `/` and meeting
+                // the mounts there: `/dev`, `/proc`, `/service` and `/tmp` are
+                // mounted on every boot of every machine, so their absence is
+                // the merge failing rather than a machine lacking something.
+                // Before the merge the walk met the boot volume's own files and
+                // no mount at all.
+                ("protofire: the root's listing carries its mounts", true),
                 // The audio controller: every machine is given one, and the
                 // driver is one file on every bus, so the three lines are
                 // required on all three machines rather than on the one whose
@@ -1732,6 +1743,7 @@ impl Machine {
                     // `open` turns "denied" into "MISPOLICED", which the gate
                     // refuses.
                     ("protofire: mac policy enabled, ", false),
+                    ("protofire: the root's listing carries its mounts", true),
                     // The audio controller: every machine is given one, and the
                     // driver is one file on every bus, so the three lines are
                     // required on all three machines rather than on the one
@@ -3165,6 +3177,7 @@ impl Machine {
                 ("protofire: time origin ", false),
                 ("protofire: random seeded, two reads differ", true),
                 ("protofire: mac policy enabled, ", false),
+                ("protofire: the root's listing carries its mounts", true),
                 // The audio controller: every machine is given one, and the
                 // driver is one file on every bus, so the three lines are
                 // required on all three machines rather than on the one whose

@@ -287,6 +287,31 @@ static SCRATCH_NAME: &[u8] = b"scratch.txt\0";
 /// twin served yet and the directory is named by its path.
 #[cfg(target_os = "none")]
 static NOTES_DIR: &[u8] = b"/tmp/notes\0";
+
+/// The namespace's root, listed for the count of what is mounted under it.
+///
+/// A listing of `/` is the only cheap way a program can see the namespace: a
+/// path resolves into a mount nobody can enumerate, and until this tree merged
+/// mounts into directory listings, `ls /` showed the boot volume's files and
+/// none of the seven filesystems answering below it.
+#[cfg(target_os = "none")]
+static NAMESPACE_ROOT: &[u8] = b"/\0";
+
+/// Four mounts every machine makes at a direct child of `/`.
+///
+/// `/dev`, `/proc` and `/service` are the synthetic filesystems and `/tmp` is
+/// the scratch volume; all four are mounted on every boot on every machine, so
+/// their absence from a listing of `/` is the merge failing rather than a
+/// machine that lacks something.  `/cdrom`, `/data` and `/btrfs` are left out
+/// on purpose: one of them is absent on two machines.
+#[cfg(target_os = "none")]
+static MOUNT_NAME_DEV: &[u8] = b"dev\0";
+#[cfg(target_os = "none")]
+static MOUNT_NAME_PROC: &[u8] = b"proc\0";
+#[cfg(target_os = "none")]
+static MOUNT_NAME_SERVICE: &[u8] = b"service\0";
+#[cfg(target_os = "none")]
+static MOUNT_NAME_TMP: &[u8] = b"tmp\0";
 /// The program this process starts: the tree's second image, on the same
 /// volume this program's own bytes came from.
 #[cfg(target_os = "none")]
@@ -763,6 +788,34 @@ pub extern "C" fn _start() -> ! {
     }
     // Every mounted filesystem flushed, in one call.
     insist(sys_sync());
+
+    // The root's listing carries the mounts, not only the boot volume's files.
+    //
+    // This is the one cheap way a program can see the namespace.  A path
+    // resolves into a mount nobody can enumerate, so before the table merged
+    // mounts into its listings, `ls /` showed the boot volume's own files and
+    // none of the seven filesystems answering below it.
+    //
+    // The names are the assertion rather than a count: a count says how many,
+    // and a listing that dropped one mount and invented another would pass it.
+    // Each of these is a mount this boot made at a direct child of `/`.
+    let mut reached = 0u32;
+    for wanted in [
+        MOUNT_NAME_DEV,
+        MOUNT_NAME_PROC,
+        MOUNT_NAME_SERVICE,
+        MOUNT_NAME_TMP,
+    ] {
+        if listing_carries(NAMESPACE_ROOT, wanted) {
+            reached += 1;
+        }
+    }
+    if reached != 4 {
+        sys_exit(243);
+    }
+    insist(sys_write_debug(
+        b"protofire: the root's listing carries its mounts\n",
+    ));
 
     // The listing: one entry of the directory, by index, parsed the way the
     // ABI's record says, four words, then the name where the third word
@@ -3056,6 +3109,35 @@ const SHM_REGION_BYTES: usize = 4096;
 /// name starts; the name that follows is compared byte for byte against the
 /// static, which is what makes "the listing answered" a claim about *this*
 /// entry and not about a buffer that stopped being zeros.
+#[cfg(target_os = "none")]
+/// Whether a directory's listing carries `wanted` anywhere in it.
+///
+/// Walks the ABI's `(path, index)` read from zero until it answers an error,
+/// which is how the listing ends.  A name is compared to the record's own
+/// name field rather than to the whole record, because the record carries a
+/// kind and a size beside the name.
+#[cfg(target_os = "none")]
+fn listing_carries(path: &[u8], wanted: &[u8]) -> bool {
+    let mut index = 0usize;
+    loop {
+        let mut entry = [0u8; 64];
+        let written = sys_read_dir(path.as_ptr() as usize, index, &mut entry);
+        if user_abi::is_error_status(written) || written == 0 {
+            return false;
+        }
+        if lists_name(&entry, written, wanted) {
+            return true;
+        }
+        index += 1;
+        // A listing longer than this is not one of the names above, and a
+        // bounded walk keeps a backend that never answers an error from
+        // hanging the boot.
+        if index > 64 {
+            return false;
+        }
+    }
+}
+
 #[cfg(target_os = "none")]
 fn lists_name(entry: &[u8; 64], written: usize, expected: &[u8]) -> bool {
     let _ = written;

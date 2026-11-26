@@ -1164,11 +1164,12 @@ section states the dead ends that shape was chosen over.
 
 What does not follow is everything after the device.  Nothing asks what
 filesystem is on a volume that appeared, nothing mounts it, and nothing
-unmounts one that left.  And the mounted namespace is not **visible**: `ls /`
-prints the boot volume's own two files and nothing else, because the other
-seven mounts are `MountTable` entries rather than directory entries.  A reader
-should not take "hotplug works" for "the stick works", which is why this
-paragraph stops where it does; the roadmap's
+unmounts one that left.  The namespace **is** visible: `MountTable::read_dir` merges the mounts under a
+path into that path's listing, so `ls /` names `/dev`, `/proc`, `/service` and
+`/tmp` beside the boot volume's own files, and the line
+`protofire: the root's listing carries its mounts` is required on all four
+machine builds.  A reader should not take "hotplug works" for "the stick
+works", which is why this paragraph stops where it does; the roadmap's
 [device lifecycle](roadmap.md#the-device-lifecycle-which-no-level-names)
 section carries the three shapes a fix could take and the visibility problem
 that comes before all of them.
