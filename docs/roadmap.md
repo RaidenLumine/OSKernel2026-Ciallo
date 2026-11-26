@@ -412,6 +412,35 @@ real parent, and a stick's own volume is numbered under it.  Linux's top-level
 this one is, and an eighth subtree owned by neither the kernel nor the user's
 data would be a name with no answer to "who owns it".
 
+**What the layout names and what each subtree actually holds.**  A name with no
+content behind it is the same defect one level down as a mount nobody can list,
+so the difference is stated rather than left to look built:
+
+| subtree | in the tree | named and absent |
+|---|---|---|
+| `/system` | `bin/` with the boot's three programs | `rc.d/`, `trusted-keys/`, `lib/`, `etc/`, `/system/dev`, `/system/logs` |
+| `/apps` | the directory, made by the boot | every application, and the install path that would write them |
+| `/data` | a PyroFS volume on the NVMe machine | `etc/`, `users/`, `var/log` |
+| `/tmp` | the tmpfs, on every machine | nothing |
+| `/dev` | the device facts and `/dev/media` | openable nodes (`vda`, `tty0`) and the `attr/` view |
+| `/proc` | `version`, `uptime`, `mounts`, `processes` | `self`, `1/`, `cpuinfo`, `meminfo`, and `fd/` |
+| `/service` | one directory per installed service | `local/`, `bus/`, `registry/` |
+
+The right-hand column is the old tree's content for the subtrees it had, and
+two entries are not porting work at all.  `bus/` is a distributed bus this tree
+has no mechanism for: it is a program's job (`apps/distributed_bus` in the old
+tree), not a kernel view, and nothing here says it should be one.  And an
+openable `/dev/vda` needs a device model -- a `VNode` here is bytes in an
+address space, with no dispatch table to turn one into a character device --
+which `kernel/src/devfs.rs` states as the reason it serves the read-only half.
+
+`/system/dev` and `/system/logs` are worth their own sentence because they look
+like the layout and are not: the old tree mounted the virtual-device view and
+the kernel log **inside** `/system`, and this tree mounts the device facts at
+`/dev`.  Two names for one thing is a decision, and this tree's is `/dev`:
+`/dev` is a subtree in the seven, so the view belongs at its root rather than
+under a subtree that `/dev` already describes.
+
 #### The decision, and the order the work falls in
 
 **Nothing in this section is owed by a level and nothing blocks one.**  What
