@@ -19,13 +19,20 @@ abi.workspace = true
 # and installs a table; what a table *is*, and the arithmetic that walks one,
 # is `paging`'s, which is why this crate names it and not `memory`.
 paging = { path = "../../libs/paging" }
-# The handler table.  A vector's frame is handed to whatever the kernel
-# installed as its sink; what a handler is belongs to the shared crate, because
-# every machine delivers to the same one.
+# The two crates only a bare-metal build names.
+#
+# `irq` is the handler table: a vector's frame is handed to whatever the kernel
+# installed as its sink, and a host build has no vectors to deliver.  `spin` is
+# the host console's record behind a lock, which a host's multi-threaded tests
+# need and the kernel's single-CPU boot path does not.
+#
+# Both are `[target.'cfg(...)']` for the reason `arch/aarch64`'s manifest
+# states: a dependency a build never names is what `cargo` reports as unused,
+# and a manifest that describes the build is better than a warning a reader is
+# told to ignore.
+[target.'cfg(target_os = "none")'.dependencies]
 irq = { path = "../../libs/irq" }
-# The host arm of the console records bytes behind a lock; a host build is
-# multi-threaded in its tests, and the recording is not the kernel's single-CPU
-# boot path.  Only a host build names it.
+
 [target.'cfg(not(target_os = "none"))'.dependencies]
 spin.workspace = true
 

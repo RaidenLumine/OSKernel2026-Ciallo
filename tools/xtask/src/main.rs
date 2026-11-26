@@ -111,7 +111,14 @@ fn main() -> Result<()> {
             profile,
             timeout,
             log,
-        } => run(machine, &profile, timeout, log.as_deref()).map(|_| ()),
+        } => {
+            let boot = run(machine, &profile, timeout, log.as_deref())?;
+            // The point of `run` is a person reading a boot, and a serial log
+            // written to a temporary file and then deleted is a boot nobody
+            // reads.  `check` is the command that asserts; this one shows.
+            print!("{}", boot.log);
+            Ok(())
+        }
         Commands::Check {
             machine,
             profile,

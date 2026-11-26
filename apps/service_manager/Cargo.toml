@@ -6,8 +6,31 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 
+# The ABI a program calls.
+#
+# A plain dependency and not a `[target.'cfg(target_os = "none")']` one, unlike
+# the other two programs: this one's tests name it.  Two of its helpers are
+# `#[cfg(any(test, target_os = "none"))]`, so the host build compiles them and
+# calls them, and a dependency moved under `cfg(target_os = "none")` breaks the
+# host tests with `unresolved import`.  `cargo` cannot see through
+# `any(test, ...)` and warns that the dependency is unused; it is not.
 [dependencies]
 user_abi = { path = "../../user_abi" }
 
-[lints]
-workspace = true
+# The workspace's lints, restated rather than inherited.
+#
+# `cargo` refuses `workspace = true` beside an explicit table, so the one lint
+# the workspace denies is named again here.  Restating is the cost of silencing
+# the other one below, and a crate whose lint set is two rows is the cheapest
+# place to pay it: a reader comparing the two sees exactly what this crate
+# changes.
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
+# The one warning this crate silences, and it is `cargo`'s own limit rather than
+# a fact about the code: `unused_dependencies` reads a dependency's uses in the
+# build it is compiling, and this crate's tests name `user_abi` through an
+# `any(test, target_os = "none")` gate the lint cannot see through.  The
+# dependency is used in both builds; the lint looks at one of them.
+[lints.cargo]
+unused_dependencies = "allow"

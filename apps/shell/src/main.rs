@@ -501,7 +501,10 @@ fn run_command(command: &[u8], argument: &[u8], input: usize) {
         // cannot back, so the walk stops there rather than printing fewer
         // records than the count named.
         let count = insist(sys_env_count());
-        for index in 0..count {
+        // The index is the loop's bound and nothing else: `sys_env_value` walks
+        // the records with its own cursor, so the count is what this needs and
+        // the value is not read.
+        for _index in 0..count {
             let mut record = [0u8; LINE_BYTES];
             let written = insist(sys_env_value(&mut record));
             if written == 0 {

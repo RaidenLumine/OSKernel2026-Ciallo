@@ -121,8 +121,7 @@ pub extern "C" fn _start() -> ! {
     let service = &declared[..written.min(declared.len())];
 
     let mut runs = 0usize;
-    let mut status = 0usize;
-    while let Some(run) = next_run(runs) {
+    while next_run(runs).is_some() {
         // The service path is NUL-terminated for the spawn call, which the
         // argument's own copy does not carry: the kernel's `ArgValue` answers
         // the bytes and writes the terminator separately.
@@ -146,7 +145,7 @@ pub extern "C" fn _start() -> ! {
         insist(sys_send_signal(started, SIGUSR1, ANSWER_PAYLOAD));
 
         // The exit, which is the fact the policy decides on.
-        status = insist(sys_wait_process_of(started));
+        let status = insist(sys_wait_process_of(started));
         runs += 1;
         report_exit(status, runs);
     }

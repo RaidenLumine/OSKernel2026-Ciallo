@@ -13,6 +13,12 @@ test = false
 bench = false
 
 [dependencies]
+
+# The kernel's entry, and only a bare-metal build calls it: the host build of
+# this binary has a `main` that does nothing, because there is no machine to
+# start.  A dependency a build never names is what `cargo` reports as unused, so
+# the manifest says which build names it.
+[target.'cfg(target_os = "none")'.dependencies]
 kernel = { path = "../kernel" }
 # The machine, for one thing: the stop a panic takes.  Every instruction that
 # used to be spelled here (`hlt`, `wfi`, the three `halt_forever` arms) is the

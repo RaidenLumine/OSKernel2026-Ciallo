@@ -834,7 +834,7 @@ pub extern "C" fn _start() -> ! {
     // plausible record.
     let mut by_descriptor = [0u8; 16];
     insist(sys_stat_fd(notes, &mut by_descriptor));
-    let (kind, size) = user_abi::stat_words(&by_descriptor);
+    let (kind, _size) = user_abi::stat_words(&by_descriptor);
     // A directory's stat: kind 1 is `FILE_KIND_DIRECTORY`, and the size is
     // the backend's to choose, so only the kind is asserted.
     if kind != 1 {
