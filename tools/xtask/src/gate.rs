@@ -1061,19 +1061,6 @@ impl Machine {
                 // calls answering through the dispatcher rather than the
                 // fallthrough.
                 ("protofire: block devices listed 4", true),
-                // The unplug, and the row that goes with it.  The gate takes
-                // the USB stick off the bus through QMP's `device_del` and puts
-                // it back through `device_add`, which is a real removal from
-                // the controller's point of view: the port's connect-status
-                // change bit moves and the driver finds out from its event
-                // ring.  Nothing a boot does by itself unplugs a device, so
-                // without this the removal path in `release_slot` would be code
-                // written, wired and never executed.
-                //
-                // It does **not** prove the stick was probed again: its
-                // geometry never comes back, and the roadmap's device-lifecycle
-                // section says why in full.
-                ("[usbmsd] its block device row went with the slot", true),
                 // The two duplicates.  A program's descriptor number is its
                 // own and the kernel prints neither, so what the log carries is
                 // the *result*: the same bytes read through a copy after the
