@@ -3267,6 +3267,17 @@ impl XhciController {
             if self.msd_slot == slot_id {
                 self.msd_slot = 0;
                 self.msd_endpoints = None;
+                // The row in the list a program asks for goes with the slot.
+                //
+                // A stick pulled out of a port has no device behind it, and a
+                // list that kept its row would answer `ListBlockDevices` for a
+                // disk that is not there -- and fill one of the four entries,
+                // so a later insertion would be refused.  `remove` also
+                // compacts, which keeps a program's index meaning the same
+                // thing across a removal.
+                if crate::block_devices::remove(crate::usb_msd::DEVICE_NAME) {
+                    crate::usb_log!("[usbmsd] its block device row went with the slot");
+                }
             }
             // The watch belongs to the slot: releasing the slot releases it.
             if let Some(index) = self.hub_index(slot_id) {

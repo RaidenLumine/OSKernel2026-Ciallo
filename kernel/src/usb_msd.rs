@@ -130,12 +130,20 @@ struct MsdDevice {
 
 // BlockDevice implementation
 
+/// The name this device answers to: in the list a program asks for, and in the
+/// removal that takes its row out when the stick is pulled.
+///
+/// One constant rather than three literals, because the removal matches on this
+/// string and a drift between the spellings would be a row that never went
+/// away, which is the defect the removal exists to fix.
+pub const DEVICE_NAME: &str = "usb-msd";
+
 /// The USB mass storage block device.
 pub struct UsbMsdBlockDevice;
 
 impl BlockDevice for UsbMsdBlockDevice {
     fn name(&self) -> &str {
-        "usb-msd"
+        DEVICE_NAME
     }
 
     fn block_size(&self) -> usize {
@@ -541,7 +549,7 @@ pub fn probe_geometry() {
     // mount table's volume is virtio's -- and a publish that returns false
     // here is the sink saying so, not a lost disk.
     let listed = crate::block_devices::record(
-        "usb-msd",
+        DEVICE_NAME,
         device.block_size(),
         device.block_count(),
         device.is_read_only(),
@@ -552,7 +560,7 @@ pub fn probe_geometry() {
             crate::block_devices::count() - 1
         );
     }
-    if !block::publish_device("usb-msd", device) {
+    if !block::publish_device(DEVICE_NAME, device) {
         crate::usb_log!("[usbmsd] no block-device sink installed; 'usb-msd' was not published");
     }
 }

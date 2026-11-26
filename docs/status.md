@@ -1144,12 +1144,18 @@ keyboard or mouse pulled and re-inserted is re-enumerated and its HID read
 re-armed.
 
 What does **not** follow is the storage half, and it is the first thing a
-person at a machine tries.  A mass-storage stick plugged in after the boot is
-enumerated, driven and recorded, and nothing asks what filesystem is on it;
-nothing mounts it, and nothing unmounts it if it is pulled.  The block-device
-list is also append-only, so the same stick unplugged and plugged back fills
-the four-entry list with its own old rows.  The reasons, the three shapes the
-fix could take, and the decision that comes first are the roadmap's
+person at a machine tries.  A mass-storage stick pulled out takes its row in the
+block-device list with it, and that is proved rather than intended: the gate
+removes the stick through QMP's `device_del` and the log carries
+`[usbmsd] its block device row went with the slot`.  What does not follow is
+everything after that.  A stick plugged back in is enumerated and its endpoints
+are configured, and it is **never probed for geometry**, so it answers zero
+blocks and never gets its row back.  The probe cannot simply be called on that
+path: it is drained from the poll that holds the controller's lock, and every
+SCSI transfer the probe makes takes the same lock, so a call there stops the
+boot.  Nothing mounts a removed or inserted volume either.  The reasons, the
+three shapes the fix could take, the two steps already done and the decision
+that comes first are the roadmap's
 [device lifecycle](roadmap.md#the-device-lifecycle-which-no-level-names)
 section; what belongs here is that every line above is about the controller,
 and a reader should not take "hotplug works" for "the stick works".

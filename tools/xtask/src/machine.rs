@@ -278,7 +278,11 @@ impl Machine {
                 "-device".to_string(),
                 "virtio-keyboard-pci,disable-legacy=on,display=disp0".to_string(),
                 "-device".to_string(),
-                "usb-storage,drive=usb0".to_string(),
+                // `id=usbdisk` is what makes the device **removable** at run
+                // time: QMP's `device_del` names an id, and a device without
+                // one cannot be unplugged.  The gate uses it to prove the
+                // removal path, which is otherwise a code path no boot reaches.
+                "usb-storage,drive=usb0,id=usbdisk".to_string(),
                 "-drive".to_string(),
                 format!("file={},format=raw,if=none,id=usb0", usb_disk.display()),
             ],

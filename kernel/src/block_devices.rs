@@ -20,6 +20,21 @@
 //! count is what the ABI's index is checked against, and a list that could grow
 //! under a reader would be a list whose index means something different between
 //! two calls.
+//!
+//! ## Why a removal compacts rather than leaves a hole
+//!
+//! A device can leave: a USB stick pulled out of a port has its slot released,
+//! and a list that still named it would answer `ListBlockDevices` for a disk
+//! that is not there.  Removing the entry is half the job; the other half is
+//! that the index stays dense.
+//!
+//! The ABI's index means "which of the devices this boot found", and
+//! `list_block_devices` reads `get(index)` for every index below `count`.  A
+//! hole would make those two disagree: `count` would say two devices exist,
+//! `get(0)` would answer a removed one, and no caller could tell a hole from a
+//! device.  So a removal shifts the entries after it down by one, and `count`
+//! follows.  That also means `record` needs no vacant-slot case: a removal is
+//! what makes room, and the only way to be full is to have four devices.
 
 use spin::Mutex;
 
@@ -124,6 +139,37 @@ pub fn get(index: usize) -> Option<ListedDevice> {
         return None;
     }
     Some(list.entries[index])
+}
+
+/// Remove the entry named `name`, answering whether there was one.
+///
+/// The entries after it shift down, so the index stays dense and `count` stays
+/// the number of devices a program can reach.  See this file's header for why a
+/// hole is not an option.
+///
+/// `false` means nothing by that name was listed, which is the ordinary answer
+/// for a removal that runs twice: a device's slot is released once, but a
+/// driver may be written to try.
+pub fn remove(name: &str) -> bool {
+    let mut list = DEVICES.lock();
+    let Some(at) = (0..list.count).find(|&index| list.entries[index].name() == name) else {
+        return false;
+    };
+    // Shift every later entry down by one.  The moved-from tail is cleared
+    // rather than left as a stale record: a `get` past `count` is refused, but
+    // a zeroed tail is what makes the array's own state readable in a probe.
+    let last = list.count - 1;
+    for index in at..last {
+        list.entries[index] = list.entries[index + 1];
+    }
+    list.entries[last] = ListedDevice {
+        name: [0; fs_abi::BLOCK_DEVICE_NAME_MAX],
+        block_size: 0,
+        block_count: 0,
+        read_only: false,
+    };
+    list.count = last;
+    true
 }
 
 /// Empty the list, and the reason it exists.
@@ -233,5 +279,76 @@ mod tests {
         let device = get(0).unwrap();
         assert_eq!(device.name().len(), fs_abi::BLOCK_DEVICE_NAME_MAX - 1);
         assert_eq!(device.name[fs_abi::BLOCK_DEVICE_NAME_MAX - 1], 0);
+    }
+
+    /// A removal takes its entry out and keeps the index dense.
+    ///
+    /// This is the property the ABI depends on: `count` says how many devices a
+    /// program can reach, and `get(index)` must answer for every index below
+    /// it. A hole would make the two disagree, and a program walking them would
+    /// read a device that is not there or skip one that is.
+    #[test]
+    fn a_removal_compacts_the_list() {
+        let _guard = serial();
+        clear();
+        assert!(record("first", 512, 1, false));
+        assert!(record("second", 512, 2, false));
+        assert!(record("third", 512, 3, false));
+
+        assert!(remove("second"));
+        assert_eq!(count(), 2);
+        assert_eq!(get(0).unwrap().name(), "first");
+        // The third moved into the vacated slot, so the index is still dense.
+        assert_eq!(get(1).unwrap().name(), "third");
+        assert!(get(2).is_none(), "the tail past the count answers nothing");
+    }
+
+    /// Removing a name the list does not hold answers `false` and changes
+    /// nothing.
+    ///
+    /// A removal is meant to be attempted rather than guarded by its caller: a
+    /// driver whose slot release runs twice would otherwise have to keep its
+    /// own record of how many times it had run.
+    #[test]
+    fn removing_an_unlisted_name_is_refused() {
+        let _guard = serial();
+        clear();
+        assert!(record("only", 512, 1, false));
+        assert!(!remove("missing"));
+        assert_eq!(count(), 1);
+        assert_eq!(get(0).unwrap().name(), "only");
+    }
+
+    /// The last entry comes out, and the one before it is untouched.
+    #[test]
+    fn the_last_entry_comes_out_too() {
+        let _guard = serial();
+        clear();
+        assert!(record("first", 512, 1, false));
+        assert!(record("last", 512, 2, false));
+        assert!(remove("last"));
+        assert_eq!(count(), 1);
+        assert_eq!(get(0).unwrap().name(), "first");
+    }
+
+    /// A device that leaves and comes back is one row, not one per insertion.
+    ///
+    /// The case a USB stick makes.  Before `remove` existed this could not
+    /// hold: the second insertion filled a second slot and the fourth was
+    /// refused.
+    #[test]
+    fn a_device_that_returns_does_not_fill_the_list() {
+        let _guard = serial();
+        clear();
+        let rounds = MAX_DEVICES * 3;
+        for round in 0..rounds {
+            assert!(
+                record("usb-msd", 512, 16, false),
+                "record {round} of a device that always comes back"
+            );
+            assert_eq!(count(), 1, "one stick is one row, round {round}");
+            assert!(remove("usb-msd"), "round {round}");
+            assert_eq!(count(), 0);
+        }
     }
 }

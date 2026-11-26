@@ -275,11 +275,34 @@ re-enumerates it and re-arms its HID read.
 
 **What does not, in the order a reader hits it.**
 
-- **The block-device list is append-only.**  `kernel/src/block_devices.rs`'s
-  `record` appends to a fixed four-entry array and there is no `remove`.
-  A stick unplugged and plugged back in leaves its old row, so three
-  insertions of one stick fill the list and a fourth device is refused with a
-  line that names the full list rather than the duplicate.
+- **A re-inserted stick is enumerated and never probed.**  This is the one
+  measured against a real unplug, and it is harder than it looks.
+  `usb_msd::register_msd` runs on every enumeration and clears the geometry
+  probe's guard, so the probe *would* run; the problem is **where it can run**.
+  The removal and insertion events are drained from `xhci_poll`, which holds
+  the controller's lock, and every SCSI transfer the probe makes takes that
+  same lock through `with_controller`.  `spin::Mutex` is not reentrant, so a
+  probe called from the drain locks the CPU against itself.  Measured: a build
+  that called it there stopped the boot inside `probe_geometry` with the log
+  ending at the call.  Deferring it to just after `xhci_poll` releases the lock
+  is not enough either: the bulk transfer needs the controller's own event ring
+  drained, and the consumer of that ring is the `xhci_poll` whose call frame is
+  still on the stack.  So the probe has to run from a context that is not the
+  poll, which means either a second deferred pass or handing it to a task -- and
+  that is the decision this bullet leaves open rather than a line of code.
+
+- **The list was append-only, and that is fixed.**  `block_devices::record`
+  appended to a fixed four-entry array with no way out, so a stick unplugged and
+  plugged back left its old row and three insertions filled the list.  It has a
+  `remove` now, and the removal is wired into the slot's release in
+  `kernel/src/xhci.rs`, so a pulled stick takes its row with it.  The removal
+  **compacts**: the entries after it shift down, because `list_block_devices`
+  reads `get(index)` for every index below `count()`, and a hole would make
+  those two disagree.  Its evidence is a host test that inserts and removes the
+  same device twelve times -- `a_device_that_returns_does_not_fill_the_list` --
+  and a boot line, `[usbmsd] its block device row went with the slot`, that a
+  real QMP unplug produces.  What is **not** fixed is the probe below: the row
+  comes out and the geometry does not come back.
 - **Nothing probes a newly inserted volume.**  A device that appears after the
   boot is enumerated, driven, and recorded.  No code asks what filesystem is
   on it, because every filesystem this boot knows is opened from a volume the
@@ -330,14 +353,18 @@ and none of them is decided:
 **The order the work falls in, whichever shape is chosen.**  Each step is
 verifiable on its own, and the first two do not depend on the decision:
 
-- **The list becomes a set.**  `block_devices::remove(name)` and a
-  full-list case that reuses a vacant slot rather than refusing outright.
-  A host test that inserts and removes the same device more than the array's
-  length proves it.
-- **A removal takes the row with it.**  `release_slot` clears the identity a
-  driver held; the block device list has to lose the row in the same place, or
-  `ListBlockDevices` answers for a stick that is not there.
+- **The list becomes a set.  Done.**  `block_devices::remove(name)` compacts
+  rather than leaving a hole, and the only way to be full is to have four
+  devices.  `a_device_that_returns_does_not_fill_the_list` inserts and removes
+  the same device twelve times and checks the count after each step.
+- **A removal takes the row with it.  Done.**  `release_slot` calls the removal
+  when it clears `msd_slot`, so a pulled stick leaves no row behind.  The boot
+  line `[usbmsd] its block device row went with the slot` is produced by a real
+  QMP `device_del` in the gate, not by a boot's own doing.
 - **The probe, the mount and the unmount** follow from the decision above.
+  The probe is the blocked one and the bullet under "what does not" says
+  exactly what blocks it: its transfers take the controller's lock, and the
+  only context that could issue them is the poll that holds it.
 
 None of it is owed by a level and none of it blocks one.  It is here because
 the alternative is that a reader finds the half that works, tries the other

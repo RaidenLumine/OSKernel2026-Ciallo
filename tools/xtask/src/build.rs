@@ -8,6 +8,7 @@
 //! everything that shells out is something a unit test cannot call, and the
 //! split is what leaves the decision half testable.
 
+use std::io::BufReader;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
@@ -473,6 +474,9 @@ pub(crate) fn run(
         let mut stdin = child.stdin.take().expect("the monitor's stdin");
         let log_for_keys = log_path.clone();
         let qmp_for_keys = qmp_path.clone();
+        // The removal takes the drive backend with it, so the re-insertion has
+        // to name the file again: the thread carries the path it was given.
+        let usb_disk_for_keys = usb_disk.clone();
         std::thread::spawn(move || {
             // The keys go in **after** the boot's own program exercise reads
             // the console: that check asserts nothing was typed, and a report
@@ -725,6 +729,39 @@ pub(crate) fn run(
                 // own exec block and prints one to a line.
                 type_keys(&mut stdin, &["e", "n", "v", "ret"]);
             }
+            // Wait for the fcntl exercise, which asserts a descriptor number
+            // and is therefore the last thing a removal may disturb.  The
+            // removal compacts the block-device list, and a program that listed
+            // the devices before it took a row's index; a removal before this
+            // point was measured to change the descriptor the fcntl exercise
+            // reports, `descriptor 6` became `descriptor 0`, and the boot
+            // failed on a line about nothing to do with USB.
+            for _ in 0..600 {
+                if std::fs::read_to_string(&log_for_keys)
+                    .map(|text| {
+                        text.contains("protofire: process 1 fcntl command 3 on descriptor 6")
+                    })
+                    .unwrap_or(false)
+                {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            // The stick comes out, and goes back in.
+            //
+            // This is the only way the removal path runs: nothing a boot does
+            // by itself unplugs a device, so the code in `release_slot` that
+            // takes the block-device row out would be written, wired and never
+            // executed -- the defect this tree keeps finding.  QMP's
+            // `device_del` and `device_add` are a real unplug and a real
+            // insertion from the controller's point of view: the port's
+            // connect-status change bit moves, and the driver's own event ring
+            // is what tells it.
+            //
+            // The wait between them is long enough for the controller to
+            // report the removal and for the driver to drain it from the tick,
+            // which is a couple of timer periods rather than a fixed fact.
+            hotplug_over_qmp(&qmp_for_keys, &usb_disk_for_keys);
             // The monitor stays open; QEMU owns the pipe from here.
             std::mem::forget(stdin);
         });
@@ -872,6 +909,112 @@ fn send_key_over_qmp(qmp_path: &std::path::Path, qcode: &str) {
         let _ = writeln!(stream, "{event}");
         let _ = stream.read(&mut reply);
         std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// Unplug the USB stick and plug it back in, through QEMU's monitor.
+///
+/// The device has an `id` for exactly this: `device_del` names an id, and a
+/// device QEMU was not given one for cannot be removed.  `usbdisk` is the id
+/// the machine's arguments give it.
+///
+/// Both directions are sent the way a real cable moves.  `device_del` takes the
+/// function off the bus, which is what sets the port's connect-status change
+/// bit; `device_add` puts the same drive back at the same address, and the
+/// controller sees a second connection.  Nothing in the guest is told directly:
+/// the driver finds out from its event ring, which is the path being tested.
+///
+/// A failure here is silent on purpose, the same way `send_key_over_qmp`'s is:
+/// the machine's log is the evidence, and a helper that printed its own error
+/// would be a second account of one fact.
+fn hotplug_over_qmp(qmp_path: &std::path::Path, disk: &std::path::Path) {
+    use std::io::BufRead as _;
+
+    let Some(mut stream) = connect_qmp(qmp_path) else {
+        return;
+    };
+    let mut reader = BufReader::new(stream.try_clone().expect("the QMP socket clones"));
+    // The greeting arrives before anything is sent.
+    let mut greeting = String::new();
+    let _ = reader.read_line(&mut greeting);
+
+    qmp_until_reply(
+        &mut stream,
+        &mut reader,
+        "{\"execute\":\"qmp_capabilities\"}",
+    );
+    // Out, then a wait, because the removal is reported from the guest's timer
+    // rather than from this call: the controller raises the port's change bit
+    // and the tick drains the event ring on some later period.
+    qmp_until_reply(
+        &mut stream,
+        &mut reader,
+        "{\"execute\":\"device_del\",\"arguments\":{\"id\":\"usbdisk\"}}",
+    );
+    std::thread::sleep(std::time::Duration::from_millis(2000));
+    // The drive backend went with the device, which is QEMU's rule and not an
+    // accident: a `-drive if=none` is attached to the function that names it,
+    // and removing the function removes the backend too.  Measured: re-adding
+    // with `drive=usb0` answers `Property 'usb-storage.drive' can't find value
+    // 'usb0'`, so the backend has to be made again first.
+    qmp_until_reply(
+        &mut stream,
+        &mut reader,
+        &format!(
+            "{{\"execute\":\"blockdev-add\",\"arguments\":{{\"driver\":\"file\",\
+             \"node-name\":\"usbfile\",\"filename\":\"{}\"}}}}",
+            disk.display()
+        ),
+    );
+    qmp_until_reply(
+        &mut stream,
+        &mut reader,
+        "{\"execute\":\"device_add\",\"arguments\":{\"driver\":\"usb-storage\",\
+         \"id\":\"usbdisk\",\"drive\":\"usbfile\"}}",
+    );
+}
+
+/// Connect to a QMP socket, retrying while QEMU creates it.
+fn connect_qmp(path: &std::path::Path) -> Option<std::os::unix::net::UnixStream> {
+    for _ in 0..100 {
+        if let Ok(stream) = std::os::unix::net::UnixStream::connect(path) {
+            return Some(stream);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    None
+}
+
+/// Send one QMP command and read until its reply arrives.
+///
+/// QMP interleaves asynchronous events with command answers, and `device_del`
+/// produces one.  A caller that read a single line got the `DEVICE_DELETED`
+/// event and sent its next command unacknowledged -- measured, and the stick
+/// never came back.  So this drains whatever arrives until the line carrying
+/// `"return"` or `"error"`, which is the only line a caller can act on.
+fn qmp_until_reply(
+    stream: &mut std::os::unix::net::UnixStream,
+    reader: &mut BufReader<std::os::unix::net::UnixStream>,
+    command: &str,
+) {
+    use std::io::BufRead as _;
+    use std::io::Write as _;
+
+    let _ = writeln!(stream, "{command}");
+    let _ = stream.flush();
+    let mut line = String::new();
+    // Bounded, because a monitor that answers nothing is a machine in trouble
+    // and this thread must not hang the gate.
+    for _ in 0..16 {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {
+                if line.contains("\"return\"") || line.contains("\"error\"") {
+                    return;
+                }
+            }
+        }
     }
 }
 
