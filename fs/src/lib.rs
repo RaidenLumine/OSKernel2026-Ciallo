@@ -47,6 +47,7 @@ pub mod f2fs;
 pub mod fat32;
 pub mod filesystem;
 pub mod fuse;
+pub mod identify;
 pub mod iso9660;
 pub mod mount;
 pub mod ntfs;
