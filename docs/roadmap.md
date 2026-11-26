@@ -387,7 +387,30 @@ volume.  It did **not** auto-mount a hotplugged stick either: it registered the
 device in a map keyed by name and left mounting to a caller.
 
 So neither the namespace layout nor the auto-mount is a module this tree failed
-to carry.  They are decisions, and the first one is the one that matters now.
+to carry.  They are decisions.
+
+**The layout is decided, and its semantics are in the tree.**
+`fs/src/layout.rs` names the seven subtrees -- `/system`, `/apps`, `/data`,
+`/tmp`, `/dev`, `/proc`, `/service` -- with the flags and case rule each one
+carries, and the boot's programs live under `/system/bin`.  The kernel's write
+check asks two questions, both of them this layout's: the path's zone
+(`Zone::refuses_write`, host-testable) and the mount's flags.  `/system` refuses
+a create on every machine, and the boot's evidence is
+`protofire: /system refuses a create and answers a read`.
+
+What is **not** decided, and what this section used to call "the decision", is
+the storage behind the zones: `/system` and `/apps` are directories in the boot
+volume today, not partitions of their own.  That is what makes the semantics
+shippable before the disk is repartitioned, and it is why the rules are stated
+by **path** rather than by mount.
+
+**Removable media is `/dev/media`, and it is not a subtree.**  A stick is a
+device, so where its volume is mounted is a fact about the device: `/dev` lists
+a `media` directory, the boot mounts a scratch volume there so the name has a
+real parent, and a stick's own volume is numbered under it.  Linux's top-level
+`/media` exists because its namespace is not partitioned by who owns a path;
+this one is, and an eighth subtree owned by neither the kernel nor the user's
+data would be a name with no answer to "who owns it".
 
 #### The decision, and the order the work falls in
 

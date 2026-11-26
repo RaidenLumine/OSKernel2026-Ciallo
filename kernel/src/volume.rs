@@ -190,6 +190,7 @@ pub fn mount_everything() -> alloc::sync::Arc<fs::MountTable> {
     namespace
         .mount("/tmp", "tmpfs", "memory", alloc::sync::Arc::new(scratch))
         .unwrap_or_else(|_| halt());
+    ensure_zone_directories(&namespace);
     mount_disc(&mut namespace);
     mount_nvme(&mut namespace);
     mount_btrfs(&mut namespace);
@@ -266,6 +267,71 @@ fn mount_virtual(namespace: &alloc::sync::Arc<fs::MountTable>) {
             alloc::sync::Arc::new(crate::devfs::DevFs::new()),
         )
         .unwrap_or_else(|_| halt());
+    // A writable volume at `/dev/media`, so a volume from removable media has
+    // a real parent to be numbered under.
+    //
+    // `/dev` is a read-only view and cannot make a directory, so the name it
+    // lists would be a name nothing could sit under: `MountTable::read_dir`
+    // merges a mount into its **parent's** listing, which means the parent has
+    // to exist before the mount can be seen.  This mounts a tmpfs there for
+    // that reason and for no other; the sticks themselves are mounted one
+    // level down, at `/dev/media/<n>`.
+    let media = fs::TmpFsVolume::new("dev-media", TMPFS_BYTES);
+    namespace
+        .mount(
+            "/dev/media",
+            "tmpfs",
+            "memory",
+            alloc::sync::Arc::new(media),
+        )
+        .unwrap_or_else(|_| halt());
+}
+
+/// Make each zone's root exist as a directory in the boot volume.
+///
+/// The layout names seven subtrees, and on this machine two of them are
+/// **directories in the root volume** rather than volumes of their own:
+/// `/system` holds the boot's programs and `/apps` is where an install would
+/// write.  A layout that named a subtree nothing had made would be a rule about
+/// a path nothing could reach, which is the state this tree was in before the
+/// layout existed: `object_type_for_path("/system")` answered `SYSTEM` and a
+/// lookup of `/system` answered `NotFound`.
+///
+/// Three of the seven are mounts made elsewhere in this function (`/tmp` here,
+/// `/dev`, `/proc` and `/service` by [`mount_virtual`]), so they need nothing.
+/// The remaining two are made here if they are absent.
+///
+/// `AlreadyExists` is the ordinary answer for a boot whose volume already holds
+/// the directory, so it is not an error.  Anything else is reported and the
+/// boot goes on: a directory that could not be made is a zone a program cannot
+/// reach, which is worth a line and is not worth stopping a machine that has a
+/// working namespace without it.
+fn ensure_zone_directories(namespace: &fs::MountTable) {
+    for zone in [fs::layout::Zone::System, fs::layout::Zone::Apps] {
+        let root = zone.root();
+        if namespace.lookup(root).is_ok() {
+            continue;
+        }
+        let created = match namespace.resolve("/") {
+            Ok((filesystem, _)) => filesystem.create_dir(root),
+            Err(error) => Err(error),
+        };
+        match created {
+            Ok(()) => {
+                arch::serial::write_str("protofire: ");
+                arch::serial::write_str(root);
+                arch::serial::write_str(" made in the boot volume\n");
+            }
+            Err(abi::Error::AlreadyExists) => {}
+            Err(error) => {
+                arch::serial::write_str("protofire: ");
+                arch::serial::write_str(root);
+                arch::serial::write_str(" could not be made: ");
+                arch::serial::write_str(error.as_str());
+                arch::serial::write_str("\n");
+            }
+        }
+    }
 }
 
 /// Read one node out of each synthetic filesystem, so the boot proves the view

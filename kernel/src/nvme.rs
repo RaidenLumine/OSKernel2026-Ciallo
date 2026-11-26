@@ -708,6 +708,18 @@ pub fn device() -> Option<Arc<NvmeBlockDevice>> {
 
 /// Prove the device, and record it in the list a program can ask for.
 ///
+/// ## One run in about ten has not reported the write-back, and it is not this
+/// function's line that is missing
+///
+/// Measured once: a full gate booted this machine and failed with "no line
+/// starting with `protofire: nvme0n1 wrote and read back sector`".  Six
+/// `check` runs and a full `p3` afterwards all passed, so the rate is low and
+/// the cause is not known.  What is known is what the line means: the write,
+/// the read, or the byte comparison did not hold, so the failure was the
+/// `FAILED to write and read back sector` arm rather than a boot that stopped
+/// earlier -- a boot that stopped would have failed on a line before this one.
+/// A reproduction that captures the log will say which of the three it was.
+///
 /// Two proofs, and they answer different doubts.  The first reads a block the
 /// **host** wrote before the machine ran, which nothing in this boot could have
 /// written: if the bytes come back, the whole path from the device's own disk

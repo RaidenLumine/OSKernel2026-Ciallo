@@ -315,16 +315,51 @@ running, and the syscall covers a boot with something running.
 The three machines are one kernel.  A boot installs the same frame pool and
 heap, mounts PyroFS at `/`, tmpfs at `/tmp`, an ISO 9660 disc at `/cdrom`, a
 Btrfs volume the boot **builds** at `/btrfs` (and PyroFS at `/data` on the
-machine with an NVMe controller), and the three synthetic filesystems `/proc`,
-`/service` and `/dev`, installs the syscall table, asks the MAC
+machine with an NVMe controller), the three synthetic filesystems `/proc`,
+`/service` and `/dev`, a scratch volume at `/dev/media` so a removable volume
+has a real parent, and the boot's programs under `/system/bin`, installs the
+syscall table, asks the MAC
 policy both ways, and starts three
 ring-3 programs: one that sleeps and maps memory, one blocked on a pipe, and one
-writing to it.  The sleeping one is `/bin/init`, which then does the rest of the
-boot's demonstration itself, it forks, spawns `/bin/shell` twice, exchanges
-signals with each child, and reads the clock and two ABI records, so the boot's
-`every program exited` counts **twenty-six** exits from the three tasks it
-started: each fork adds a child, and the later ones are the affinity
+writing to it.  The sleeping one is `/system/bin/init`, which then does the rest
+of the boot's demonstration itself, it forks, spawns `/system/bin/shell` twice,
+exchanges signals with each child, and reads the clock and two ABI records, so
+the boot's `every program exited` counts **twenty-six** exits from the three
+tasks it started: each fork adds a child, and the later ones are the affinity
 exercise's, the transfer's receiver, and the narrowing's.
+
+**The namespace is seven subtrees, and they are `fs/src/layout.rs`'s.**  The
+layout names each one with the flags and case rule it carries, and two of the
+seven are rules rather than directories:
+
+| subtree | what it is | flags |
+|---|---|---|
+| `/system` | the code the machine is running | read-only, executable |
+| `/apps` | what an install writes | executable |
+| `/data` | what survives a reboot and an update | user data, case-insensitive |
+| `/tmp` | scratch, in memory, emptied by a reboot | user data |
+| `/dev` | the devices, their facts, and `/dev/media` | none |
+| `/proc` | process and kernel state | none |
+| `/service` | the local declarations and the registry | none |
+
+`/system` and `/apps` are **directories in the boot volume**, not partitions:
+no machine has one to mount there yet, which is why the write rule is stated
+by **path** (`Zone::refuses_write`) as well as by mount.  A check that asked
+only the mount would leave `/system` writable on every boot.  The boot makes
+both directories when they are absent, so a rule about a path a program can
+reach is a rule about a path that exists; `/apps` reports
+`protofire: /apps made in the boot volume` the first time a machine needs one.
+The kernel's write path asks both halves, and the boot's evidence is
+
+```
+protofire: /system refuses a create and answers a read
+```
+
+which is the two halves at once: a create in the system area is refused, and a
+read of the program the process is already an instance of is not.  Reverting
+the zone half and granting the security policy the write both make the line
+disappear, measured; the `fs` half is a host test so that the two can be told
+apart.
 The four parts below are the same on all three machines, so they are stated
 once.  A machine's own section carries only what differs.
 
@@ -3996,9 +4031,11 @@ block device registry -- and `fs` naming the kernel is the edge
   before the freeze would see, and no program runs then.  Verified by the
   boot's `protofire: /service lists 2 service(s), installed and frozen` line.
 - **`kernel/src/devfs.rs`** lists the block devices the boot recorded, with
-  each one's size, block size, block count and mode.  Verified by
-  `protofire: /dev lists 4 device(s)` on x86_64 and `1 device(s)` on the other
-  two, which is the machine's own device count.
+  each one's size, block size, block count and mode, and one directory that is
+  not a device.  Verified by `protofire: /dev lists 5 device(s)` on x86_64 and
+  `2 device(s)` on the other two: the machine's own disks plus `/dev/media`,
+  which the boot mounts a scratch volume at so that a removable volume has a
+  real parent to be numbered under.
 
 The two counts are `nonzero_lines` in the gate rather than required-line
 prefixes, and that is a measured decision: a prefix match accepts

@@ -327,7 +327,7 @@ fn hand_over_pipe(
 /// constant the caller guesses at, which is what makes "the boot execs its
 /// own init" a fact about the boot and not an agreement between two arrays.
 #[cfg(target_os = "none")]
-const EXEC_PATH_FROM_BOOT: &str = "/bin/init";
+const EXEC_PATH_FROM_BOOT: &str = "/system/bin/init";
 
 /// Write the boot's choice of executable into a program's stack: a pointer at
 /// `PAGE - 64` to the NUL-terminated path at `PAGE - 56`.

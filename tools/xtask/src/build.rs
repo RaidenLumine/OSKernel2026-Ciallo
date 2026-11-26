@@ -91,9 +91,9 @@ const NVME_DISK_MAGIC: &[u8; 8] = b"PFNVME01";
 const VOLUME_LABEL: &str = "protofire";
 const GREETING_PATH: &str = "/greeting.txt";
 const GREETING_CONTENT: &[u8] = b"the quick brown pyrofox";
-const INIT_PATH: &str = "/bin/init";
-const SHELL_PATH: &str = "/bin/shell";
-const SERVICE_MANAGER_PATH: &str = "/bin/service_manager";
+const INIT_PATH: &str = "/system/bin/init";
+const SHELL_PATH: &str = "/system/bin/shell";
+const SERVICE_MANAGER_PATH: &str = "/system/bin/service_manager";
 
 /// The profile every boot's `init` is built in.
 ///
@@ -357,8 +357,8 @@ fn run_inner(
     }
 
     // The volume, formatted **here**: the greeting the boot's self-check reads
-    // back, and `/bin/init`, the compiled program the kernel execs from its
-    // own filesystem.  A PyroFS image built on the host from the same crate
+    // back, and `/system/bin/init`, the compiled program the kernel execs from
+    // its own filesystem.  A PyroFS image built on the host from the same crate
     // the kernel mounts, the disk file is the delivery channel, and the
     // kernel's `format_if_empty` finds it already a volume.
     let init = build_program(machine, "init")?;

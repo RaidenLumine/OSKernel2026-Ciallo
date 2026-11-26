@@ -129,7 +129,7 @@ pub const EXEC_PATH_OFFSET: usize = 32;
 /// -- the boot's first program has no parent that typed one -- and no call to
 /// set one; `EnvCount` answers the record count and `EnvValue` copies a
 /// record, and both are answers about bytes this kernel really wrote.
-pub const DEFAULT_ENVIRONMENT: &[u8] = b"PATH=/bin";
+pub const DEFAULT_ENVIRONMENT: &[u8] = b"PATH=/system/bin";
 
 /// What the kernel does with a program's supervisor call.
 ///

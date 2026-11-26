@@ -32,7 +32,7 @@
 //! recorded again.
 //!
 //! Proves, since RFC 0020: the volume on the stick is **identified**, mounted
-//! at `/media/0`, and read back through the mount table -- the file is one
+//! at `/dev/media/0`, and read back through the mount table -- the file is one
 //! `mcopy` put there, so the bytes are ones this tree never wrote.  Proves the
 //! mount goes with the slot **before** the block-device row does, which is the
 //! window this ordering exists to close.
@@ -43,7 +43,7 @@
 //! enumerations, so the driver records the device twice -- as block device 2
 //! and again as 3 -- and mounts a volume twice.  The second mount is the one
 //! that answers, and the first is unmounted first, which writes
-//! `the mount at /media/0 went before this one arrived`.  A driver that
+//! `the mount at /dev/media/0 went before this one arrived`.  A driver that
 //! overwrote its record of where it had mounted would leave the first mount in
 //! the table with nothing holding its name.  The count of mount lines is
 //! therefore not asserted as one: what is asserted is that a record and a mount
@@ -136,7 +136,7 @@ pub(crate) fn hotplug(machine: Machine, profile: &str, timeout: u64) -> Result<(
     // saw it.  The line names the format the volume's own bytes answered and
     // the path the namespace gave it, which is what a reader needs to tell a
     // mount from a device that merely appeared.
-    require(&report.log, "[usbmsd] fat32 volume mounted at /media/0")?;
+    require(&report.log, "[usbmsd] fat32 volume mounted at /dev/media/0")?;
 
     // The mounted volume answered a read of the host's own file.
     //
@@ -146,17 +146,17 @@ pub(crate) fn hotplug(machine: Machine, profile: &str, timeout: u64) -> Result<(
     // table, the FAT32 driver, the BOT transport and the stick.
     require(
         &report.log,
-        "[usbmsd] /media/0/STICK.TXT reads back from the stick",
+        "[usbmsd] /dev/media/0/STICK.TXT reads back from the stick",
     )?;
 
     // The mount went with the slot, and it went **before** the row did.
     require(
         &report.log,
-        "[usbmsd] the mount at /media/0 went with the slot",
+        "[usbmsd] the mount at /dev/media/0 went with the slot",
     )?;
     let unmount_at = report
         .log
-        .find("[usbmsd] the mount at /media/0 went with the slot");
+        .find("[usbmsd] the mount at /dev/media/0 went with the slot");
     let row_at = report
         .log
         .find("[usbmsd] its block device row went with the slot");
@@ -173,11 +173,11 @@ pub(crate) fn hotplug(machine: Machine, profile: &str, timeout: u64) -> Result<(
     //
     // A stick unplugged and plugged back in has to be mounted again, and the
     // path it takes is the one the table had freed: a count that only grew
-    // would answer `/media/1` for a machine's second look at one stick.
+    // would answer `/dev/media/1` for a machine's second look at one stick.
     let mounted = report
         .log
         .lines()
-        .filter(|line| line.contains("fat32 volume mounted at /media/0"))
+        .filter(|line| line.contains("fat32 volume mounted at /dev/media/0"))
         .count();
     if mounted < 2 {
         bail!(

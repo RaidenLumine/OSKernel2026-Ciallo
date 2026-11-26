@@ -127,8 +127,19 @@ missing piece and leaves it missing is a design half in the tree.
 
 ### 3. A mount point is chosen, not configured
 
-`/media/<n>`, where `n` is the lowest number the namespace does not already
-have a mount at.  The alternative -- naming the volume by its label -- needs a
+`/dev/media/<n>`, where `n` is the lowest number the namespace does not already
+have a mount at.
+
+**Under `/dev` and not a top-level `/media`.**  This kernel's namespace is seven
+subtrees, and removable media is not one of them: a stick is a device, so where
+its volume is mounted is a fact about the device and belongs under the subtree
+that holds devices.  Linux's top-level `/media` exists because its namespace is
+not partitioned by who owns a path.  The path still belongs to `Zone::Dev`, so
+a rule about `/dev` reaches it.
+
+`/dev` is a read-only view, so the boot mounts a scratch volume at `/dev/media`
+first: `MountTable::read_dir` merges a mount into its **parent's** listing, and
+a parent that does not exist is a mount no listing shows.  The alternative -- naming the volume by its label -- needs a
 label reader per format, and a volume may not carry one.
 
 `MountTable` grows a call that answers the choice, so the policy is one place:
@@ -140,8 +151,8 @@ pub fn free_mount_point(&self, prefix: &str) -> String;
 The parent directory is created through the root filesystem when it is absent,
 because `MountTable::mount` does not require a mount point's parent to exist and
 `read_dir`'s merge only lists a mount whose **parent** it can list.  A mount at
-`/media/0` with no `/media` is a mount no listing shows, which is the defect
-commit `5e153af8` fixed one level up.
+`/dev/media/0` with no `/dev/media` is a mount no listing shows, which is the
+defect commit `5e153af8` fixed one level up.
 
 ### 4. The removal unmounts first
 
@@ -186,8 +197,8 @@ the bytes and ask.  In the kernel it would be reachable only by plugging a stick
 into a running machine, which is a probe nobody runs twice.
 
 **Name the mount point after the volume's label.**  Deferred, not rejected: it
-is a better name than `/media/0` for a person, and it needs a label reader in
-each of eleven drivers.  `/media/0` is what the mechanism can choose with what
+is a better name than `/dev/media/0` for a person, and it needs a label reader in
+each of eleven drivers.  `/dev/media/0` is what the mechanism can choose with what
 the tree already has.
 
 ## Drawbacks
@@ -195,7 +206,7 @@ the tree already has.
 - **The kernel's policy is not a user's.**  A machine where the user wants to
   choose gets option 1's mounts and no say in them.  That is the price of having
   no user-space half, and the alternative is no mounts at all.
-- **`/media/<n>` is a number a person cannot read.**  It is stable within a
+- **`/dev/media/<n>` is a number a person cannot read.**  It is stable within a
   boot and not across boots, because the number depends on what is already
   mounted.
 - **The adapter is new interface for one device.**  A `QueuedBlockDevice` over a
@@ -226,7 +237,7 @@ the tree already has.
   own formatter wrote is identified, opened through `fs::volume::open`, and
   listed.  A `Format` the opener does not answer is a compile error, not a test.
 - **Host tests for the mount-point choice**: an empty namespace answers
-  `/media/0`, one with `/media/0` mounted answers `/media/1`, and a mount point
+  `/dev/media/0`, one with `/dev/media/0` mounted answers `/dev/media/1`, and a mount point
   whose parent exists is preferred to creating one.
 - **The boot's evidence** is new required lines in `tools/xtask/src/gate.rs`:
   the mount on insertion and the unmount on removal, each naming the format and
@@ -243,13 +254,13 @@ the tree already has.
 
 ## Unresolved questions
 
-- **Where the mount appears in a listing.**  `/media/0` needs `/media` to exist
-  in the root volume before `read_dir`'s merge can show it.  This document
-  creates it on demand, which is a write to the boot volume at hotplug time.
-  Whether the root volume should carry `/media` from the start is a question
-  about the CorePC layout this tree has not adopted yet: `/system`, `/apps`,
-  `/data` and `/tmp` are the zones that layout names, and a mount point is not
-  one of them.
+- **Where the mount appears in a listing.  Settled since this document was
+  written.**  `/dev/media/0` needs `/dev/media` to exist before `read_dir`'s
+  merge can show it, and `/dev` is a read-only view that cannot make one.  The
+  boot now mounts a scratch volume at `/dev/media` before any stick arrives, so
+  the parent is a mount and not a write into a volume that may be closed.  The
+  directory `devfs` lists is what gives that mount a place to be resolved
+  through.
 - **Whether a stick's volume is writable.**  `FatVolume` will serve a write.
   A mount made by policy could be read-only until a user says otherwise, and
   nothing in this tree yet says which is the default.

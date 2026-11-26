@@ -297,13 +297,20 @@ static NOTES_DIR: &[u8] = b"/tmp/notes\0";
 #[cfg(target_os = "none")]
 static NAMESPACE_ROOT: &[u8] = b"/\0";
 
-/// Four mounts every machine makes at a direct child of `/`.
+/// Six names every machine's `/` listing carries at a direct child.
 ///
-/// `/dev`, `/proc` and `/service` are the synthetic filesystems and `/tmp` is
-/// the scratch volume; all four are mounted on every boot on every machine, so
-/// their absence from a listing of `/` is the merge failing rather than a
-/// machine that lacks something.  `/cdrom`, `/data` and `/btrfs` are left out
-/// on purpose: one of them is absent on two machines.
+/// `/dev`, `/proc` and `/service` are the synthetic filesystems, `/tmp` is the
+/// scratch volume, and `/system` is the directory the boot's own programs live
+/// in, and `/apps` is where an install would write; all six are on every boot
+/// on every machine, so their absence from a listing of `/` is the merge
+/// failing rather than a machine that lacks something.  `/cdrom`, `/data` and
+/// `/btrfs` are left out on purpose: they are absent on at least one machine,
+/// or they are volumes the boot builds only when it has the controller.
+///
+/// `/system` and `/apps` are **directories in the boot volume**, not mounts of
+/// their own.  That is deliberate and it is the layout's current state: the
+/// zone's rules are stated by path, so they hold whether or not a second
+/// partition is mounted there.  See `fs::layout` for why.
 #[cfg(target_os = "none")]
 static MOUNT_NAME_DEV: &[u8] = b"dev\0";
 #[cfg(target_os = "none")]
@@ -312,10 +319,27 @@ static MOUNT_NAME_PROC: &[u8] = b"proc\0";
 static MOUNT_NAME_SERVICE: &[u8] = b"service\0";
 #[cfg(target_os = "none")]
 static MOUNT_NAME_TMP: &[u8] = b"tmp\0";
+#[cfg(target_os = "none")]
+static MOUNT_NAME_SYSTEM: &[u8] = b"system\0";
+#[cfg(target_os = "none")]
+static MOUNT_NAME_APPS: &[u8] = b"apps\0";
+/// A path in the read-only system area, for the create that must be refused.
+///
+/// The name does not exist and never will: the claim is that the **area**
+/// refuses a write, so a path with nothing at it is the honest probe.  A file
+/// the area really held would make the refusal confusable with a permission
+/// the file itself carries.
+#[cfg(target_os = "none")]
+static SYSTEM_CREATE_PATH: &[u8] = b"/system/cannot-exist\0";
+
+/// The system area's own program, for the read that must be allowed.
+#[cfg(target_os = "none")]
+static SYSTEM_INIT_PATH: &[u8] = b"/system/bin/init\0";
+
 /// The program this process starts: the tree's second image, on the same
 /// volume this program's own bytes came from.
 #[cfg(target_os = "none")]
-static SHELL_PATH: &[u8] = b"/bin/shell\0";
+static SHELL_PATH: &[u8] = b"/system/bin/shell\0";
 /// The argument the second shell is started with, NUL-terminated.
 ///
 /// One word and no spaces, because the kernel does not split what a spawner
@@ -335,9 +359,9 @@ const SHELL_STATUS: usize = 23;
 /// image is the tree's: a manager started with no argument has nothing to
 /// hold, which is the one refusal its body makes on purpose.
 #[cfg(target_os = "none")]
-static SERVICE_MANAGER_PATH: &[u8] = b"/bin/service_manager\0";
+static SERVICE_MANAGER_PATH: &[u8] = b"/system/bin/service_manager\0";
 #[cfg(target_os = "none")]
-static SERVICE_DECLARATION: &[u8] = b"/bin/shell\0";
+static SERVICE_DECLARATION: &[u8] = b"/system/bin/shell\0";
 /// The absolute path of the `/tmp` mount, reached once through the sentinel
 /// to become every later call's anchor.
 #[cfg(target_os = "none")]
@@ -805,16 +829,45 @@ pub extern "C" fn _start() -> ! {
         MOUNT_NAME_PROC,
         MOUNT_NAME_SERVICE,
         MOUNT_NAME_TMP,
+        MOUNT_NAME_SYSTEM,
+        MOUNT_NAME_APPS,
     ] {
         if listing_carries(NAMESPACE_ROOT, wanted) {
             reached += 1;
         }
     }
-    if reached != 4 {
+    if reached != 6 {
         sys_exit(243);
     }
     insist(sys_write_debug(
         b"protofire: the root's listing carries its mounts\n",
+    ));
+
+    // The system area refuses a create, and that is the CorePC layout's whole
+    // claim about `/system`.
+    //
+    // The area is read-only because a running kernel cannot change the code it
+    // is running.  Two things answer for it and both are asked: the zone the
+    // path belongs to (`fs::layout::Zone::for_path`, which knows `/system` is
+    // the system area whether or not a second partition is mounted there) and
+    // the mount's own flags.  On every machine this tree boots the first is
+    // the one that fires, because `/system` is a directory in the boot volume.
+    //
+    // The check is a **create**, not an `open` of an existing file: an open of
+    // `/system/bin/init` for writing would be refused for the same reason, but
+    // a create needs no file to exist, so a refusal here cannot be the
+    // filesystem's `NotFound` wearing a denial's clothes.
+    let refused = sys_open(SYSTEM_CREATE_PATH.as_ptr() as usize, OPEN_WRITE_CREATE);
+    if !user_abi::is_error_status(refused) {
+        sys_exit(318);
+    }
+    // And a read of the same area is allowed, which is the other half: a
+    // `/system` nothing could read is a machine that cannot run its own code.
+    // The file is the program this process is already an instance of.
+    let readable = insist(sys_open(SYSTEM_INIT_PATH.as_ptr() as usize, OPEN_READ));
+    insist(sys_close(readable));
+    insist(sys_write_debug(
+        b"protofire: /system refuses a create and answers a read\n",
     ));
 
     // The listing: one entry of the directory, by index, parsed the way the
@@ -2359,12 +2412,12 @@ pub extern "C" fn _start() -> ! {
     }
     let mut record = [0u8; 64];
     let written = insist(user_abi::sys_env_value(&mut record));
-    if &record[..written] != b"PATH=/bin" {
+    if &record[..written] != b"PATH=/system/bin" {
         sys_exit(317);
     }
     let mut path_buffer = [0u8; 64];
     let path_length = insist(user_abi::sys_image_path(&mut path_buffer));
-    if &path_buffer[..path_length] != b"/bin/init" {
+    if &path_buffer[..path_length] != b"/system/bin/init" {
         sys_exit(299);
     }
     let mut dir_buffer = [0u8; 64];

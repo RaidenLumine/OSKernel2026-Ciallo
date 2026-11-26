@@ -100,6 +100,28 @@ fn open_resolved(
     };
     mac::check_file(subject, resolved, mac::MAC_CLASS_FILE, permission, 0)?;
 
+    // Then whether this is a place anything writes at all, which is a
+    // different question from who is asking.
+    //
+    // The policy above answers "may this caller write here".  This answers
+    // "is this a place a write can land", and the two are asked separately
+    // because they can disagree and both answers are wanted: a recovery token
+    // may bypass a read-only mount (which is what the old tree's
+    // `may_bypass_read_only_mounts` was for), and a caller allowed to write
+    // into `/apps` is still refused a write into `/system`.  A single check
+    // that folded them together would have to decide which of the two it was
+    // reporting, and the refusal a caller sees would name the wrong one.
+    //
+    // The old tree's `StorageZone::device_read_only` put this at the *device*:
+    // `/system`'s slice refused writes itself, so no code path could reach the
+    // bytes.  This tree's volumes come from `fs::volume::open`, which is
+    // handed a device by whoever mounts it, and a device-level refusal needs
+    // each call site to remember.  The zone and the mount are both answered by
+    // the namespace, which is the layer that knows the path.
+    if flags & (fs_abi::OPEN_FLAG_WRITE | fs_abi::OPEN_FLAG_CREATE) != 0 {
+        write_allowed_by_mount(table, resolved)?;
+    }
+
     // Through the namespace: the table resolves the path to a mount and a path
     // relative to it, and the filesystem answers for that.  `open` names no
     // filesystem, which is what lets a second one be mounted without this
@@ -1157,7 +1179,7 @@ fn create_dir_resolved(
 ) -> Result<Dispatch> {
     // A creation is a write: the same permission the open-with-create asks
     // for, asked of the same policy.
-    mac_write_checked(context, resolved)?;
+    mac_write_checked(table, context, resolved)?;
 
     let namespace = table.namespace().ok_or(Error::NotFound)?;
     let (filesystem, relative) = namespace.resolve(resolved)?;
@@ -1195,7 +1217,7 @@ fn remove_path_resolved(
     context: &SyscallContext,
     resolved: &str,
 ) -> Result<Dispatch> {
-    mac_write_checked(context, resolved)?;
+    mac_write_checked(table, context, resolved)?;
 
     let namespace = table.namespace().ok_or(Error::NotFound)?;
     let (filesystem, relative) = namespace.resolve(resolved)?;
@@ -1242,8 +1264,8 @@ fn rename_resolved(
     old_resolved: &str,
     new_resolved: &str,
 ) -> Result<Dispatch> {
-    mac_write_checked(context, old_resolved)?;
-    mac_write_checked(context, new_resolved)?;
+    mac_write_checked(table, context, old_resolved)?;
+    mac_write_checked(table, context, new_resolved)?;
 
     let namespace = table.namespace().ok_or(Error::NotFound)?;
     let (old_filesystem, old_relative) = namespace.resolve(old_resolved)?;
@@ -1258,15 +1280,57 @@ fn rename_resolved(
     Ok(Dispatch::complete(0))
 }
 
-/// Ask the policy whether this caller may write this path.
+/// Ask whether this caller may write this path, and whether the path is
+/// writable at all.
 ///
 /// The three mutations share the question and the order: the policy is asked
 /// before the path resolves, so a denial does not tell the caller whether
 /// the path exists.  A caller with no identity is unlabelled, which is what
 /// `open` treats it as too.
-fn mac_write_checked(context: &SyscallContext, path: &str) -> Result<()> {
+///
+/// Two questions and not one, for the reason `open_resolved` gives: the policy
+/// answers who is asking, and the mount answers whether anything writes there.
+/// Folding them together would make `/system`'s refusal depend on a caller
+/// lacking a permission rather than on the mount being the running code, and a
+/// caller granted everything would be granted that too.
+fn mac_write_checked(table: &SyscallTable, context: &SyscallContext, path: &str) -> Result<()> {
     let subject = context.identity.unwrap_or(mac::MAC_TYPE_UNLABELED);
-    mac::check_file(subject, path, mac::MAC_CLASS_FILE, mac::MAC_PERM_WRITE, 0)
+    mac::check_file(subject, path, mac::MAC_CLASS_FILE, mac::MAC_PERM_WRITE, 0)?;
+    write_allowed_by_mount(table, path)
+}
+
+/// Refuse a write into a place that is closed to writes.
+///
+/// Two questions, and both are asked because the answer can come from either.
+///
+/// **The path's zone**, which says what the path is.  This is the one that
+/// decides on every machine this tree boots today: no machine has a second
+/// partition to mount at `/system`, so `/system` is a directory in the boot
+/// volume and the mount that answers for `/system/bin/init` claims nothing.
+/// Asking only the mount would leave the system area writable on every boot,
+/// and the layout would be a statement of intent rather than a rule.
+///
+/// **The mount's flags**, which say what the volume is.  A `/system` mounted
+/// as its own read-only volume is refused here too, and so is anything else a
+/// boot chooses to mount read-only.  This half is not redundant: a boot may
+/// mount a recovery or installer volume read-only at a path no zone names.
+///
+/// See `fs::layout::Zone::for_path` for why the path and the mount are
+/// different questions, and `open_resolved` for why neither is the policy's.
+fn write_allowed_by_mount(table: &SyscallTable, path: &str) -> Result<()> {
+    if fs::layout::Zone::refuses_write(path) {
+        return Err(Error::PermissionDenied);
+    }
+    match table.namespace() {
+        Some(namespace)
+            if namespace
+                .flags_for(path)
+                .is_some_and(fs::mount::MountFlags::is_read_only) =>
+        {
+            Err(Error::PermissionDenied)
+        }
+        _ => Ok(()),
+    }
 }
 
 /// List one entry of a directory, by index.

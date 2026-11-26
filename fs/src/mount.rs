@@ -49,7 +49,105 @@ struct MountPoint {
     name: String,
     /// The device it was mounted from, for a boot line that names it.
     device: String,
+    /// What a caller may do with this mount, whatever the volume beneath it
+    /// allows.
+    flags: MountFlags,
     fs: Arc<dyn FileSystem>,
+}
+
+/// What a mount is, as distinct from what the volume behind it holds.
+///
+/// ## Why this is here and not in the kernel
+///
+/// The mount table is the only thing that knows a path belongs to `/system`
+/// rather than to `/data`, so the flags have to be reachable from where a
+/// lookup resolves.  `kernel` may name `fs` and `fs` may not name `kernel`,
+/// which is `scripts/layering.txt`'s rule and the reason these live here.
+///
+/// The old tree had the same split and the same reason: its
+/// `StorageZone::flags` lived in the filesystem crate, its security labels
+/// lived in the security crate, and a mount was cut with one while the policy
+/// decided the other.
+///
+/// ## What a flag is not
+///
+/// A flag is not a permission.  It is a property of the **mount**, which the
+/// namespace knows and a volume cannot: whether the machine is running the code
+/// on it, whether installing into it is the point of it.  Who may write is the
+/// security policy's answer, asked against the caller rather than against the
+/// path.  The old tree's `/apps` is the case that shows the difference: it is
+/// writable at the mount *because* installing is writing it, and a guest is
+/// refused by the zone's descriptor rather than by the flag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MountFlags(u32);
+
+impl MountFlags {
+    /// Nothing is claimed about this mount.
+    pub const NONE: Self = Self(0);
+    /// The machine runs code from here, and nothing writes it.
+    ///
+    /// This is the `/system` bit, and the argument for it is the old tree's: a
+    /// running kernel cannot change the code it is running.  An update replaces
+    /// a whole system *volume* rather than a file inside it, which is a write
+    /// to a different device on purpose.
+    pub const READ_ONLY: Self = Self(1 << 0);
+    /// Programs are executed from here.
+    ///
+    /// Executability is a property of the mount because the loader has to
+    /// decide before it reads the header, and a volume cannot answer "may I
+    /// hold a program": a PyroFS volume serving ELF bytes and a PyroFS volume
+    /// serving notes are the same bytes to the driver.
+    pub const EXECUTABLE: Self = Self(1 << 1);
+    /// This is a user's own data, and the zone a machine keeps across a
+    /// reinstall.
+    pub const USER_DATA: Self = Self(1 << 2);
+
+    /// Every flag this tree defines, so a caller that validates does not
+    /// invent a mask.
+    pub const KNOWN: Self = Self(0b111);
+
+    /// Whether `READ_ONLY` is set.
+    pub const fn is_read_only(self) -> bool {
+        self.0 & Self::READ_ONLY.0 != 0
+    }
+
+    /// Whether `EXECUTABLE` is set.
+    pub const fn is_executable(self) -> bool {
+        self.0 & Self::EXECUTABLE.0 != 0
+    }
+
+    /// Whether `USER_DATA` is set.
+    pub const fn is_user_data(self) -> bool {
+        self.0 & Self::USER_DATA.0 != 0
+    }
+
+    /// The raw bits, for a caller that stores or compares them.
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+
+    /// These flags together with `other`.
+    ///
+    /// A `const fn` rather than `BitOr`, because a zone's flags are a `const`
+    /// and an operator impl cannot be used in one.  The flags that are
+    /// combined are `/system`'s, which is read-only *and* executable and is
+    /// one answer rather than a choice between them.
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// The flags these bits name, or `None` for a bit this tree does not
+    /// define.
+    ///
+    /// A caller that passes an unknown bit is a caller asking for a policy this
+    /// tree has no opinion about, and answering `NONE` would silently grant
+    /// nothing rather than refuse the request.
+    pub const fn from_bits(bits: u32) -> Option<Self> {
+        if bits & !Self::KNOWN.0 != 0 {
+            return None;
+        }
+        Some(Self(bits))
+    }
 }
 
 /// What a mount reports about itself.
@@ -58,6 +156,7 @@ pub struct MountInfo {
     pub path: String,
     pub fs_name: String,
     pub device: String,
+    pub flags: MountFlags,
 }
 
 /// The namespace: every mounted filesystem, by the prefix it owns.
@@ -81,7 +180,7 @@ impl MountTable {
         }
     }
 
-    /// Mount `fs` at `path`.
+    /// Mount `fs` at `path`, claiming nothing about it.
     ///
     /// The path is normalised first, so `/data/` and `/data` name the same
     /// mount point and a caller that spelled it either way gets one table
@@ -91,11 +190,33 @@ impl MountTable {
     /// tried one volume and then a better one needs.  The replacement is
     /// reported rather than silent: a mount that quietly disappeared is a
     /// volume whose files are gone with nothing to point at.
+    ///
+    /// A caller with something to claim about the mount -- that it is the
+    /// read-only system zone, that programs run from it -- calls
+    /// [`mount_with`](Self::mount_with) instead.  This one is the ordinary
+    /// case, and it is separate so that the fifty call sites that mount a
+    /// scratch volume or a test fixture do not each have to spell `NONE`.
     pub fn mount(
         &self,
         path: &str,
         name: &str,
         device: &str,
+        fs: Arc<dyn FileSystem>,
+    ) -> Result<bool> {
+        self.mount_with(path, name, device, MountFlags::NONE, fs)
+    }
+
+    /// Mount `fs` at `path`, claiming `flags` about it.
+    ///
+    /// The flags are the namespace's statement rather than the volume's: what
+    /// the machine means to do with this mount.  See [`MountFlags`] for why
+    /// that distinction is the whole point of the type.
+    pub fn mount_with(
+        &self,
+        path: &str,
+        name: &str,
+        device: &str,
+        flags: MountFlags,
         fs: Arc<dyn FileSystem>,
     ) -> Result<bool> {
         let path = normalize_path(path, "/")?;
@@ -106,6 +227,7 @@ impl MountTable {
             path,
             name: name.to_string(),
             device: device.to_string(),
+            flags,
             fs,
         });
         Ok(replaced)
@@ -164,8 +286,25 @@ impl MountTable {
                 path: mount.path.clone(),
                 fs_name: mount.name.clone(),
                 device: mount.device.clone(),
+                flags: mount.flags,
             })
             .collect()
+    }
+
+    /// The flags of the mount that answers for `path`.
+    ///
+    /// A path no mount owns answers `None` rather than `NONE`, because the two
+    /// are different statements: "nothing claims this path" and "a mount
+    /// claims it and claims nothing about it".  A caller deciding whether a
+    /// write is allowed needs the first to be distinguishable from the second.
+    pub fn flags_for(&self, path: &str) -> Option<MountFlags> {
+        let path = normalize_path(path, "/").ok()?;
+        self.mounts
+            .lock()
+            .iter()
+            .filter(|mount| owns(&mount.path, &path))
+            .max_by_key(|mount| mount.path.len())
+            .map(|mount| mount.flags)
     }
 
     /// Flush every mounted filesystem to its device, answering how many were

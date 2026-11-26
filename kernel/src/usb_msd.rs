@@ -612,10 +612,26 @@ static MOUNTED_AT: Mutex<Option<alloc::string::String>> = Mutex::new(None);
 
 /// Where a volume that appeared after the boot is mounted.
 ///
-/// `/media`, and the number under it comes from `MountTable::free_mount_point`
-/// rather than from a counter here, because the namespace is what knows which
-/// numbers are taken.
-const MEDIA_ROOT: &str = "/media";
+/// `/dev/media`, and the number under it comes from
+/// `MountTable::free_mount_point` rather than from a counter here, because the
+/// namespace is what knows which numbers are taken.
+///
+/// ## Why it is under `/dev` and not a top-level `/media`
+///
+/// This kernel's namespace has seven subtrees, and removable media is not one
+/// of them.  A stick is a **device**: it appears when a port reports it,
+/// disappears when the port loses it, and what the machine knows about it is
+/// what `devfs` already lists.  Where the volume inside it is mounted is a fact
+/// about that device, so it belongs under the subtree that holds devices.
+///
+/// Linux has a top-level `/media` because its namespace is not partitioned by
+/// who owns a path; this one is, and a username-readable `/media` beside
+/// `/dev`, `/proc` and `/service` would be an eighth subtree whose owner is
+/// neither the kernel nor the user's data.
+///
+/// The path still belongs to `Zone::Dev`, which is why a rule about `/dev`
+/// reaches it and why `Zone::for_path("/dev/media/0")` answers `Some(Dev)`.
+const MEDIA_ROOT: &str = "/dev/media";
 
 /// Identify the volume that just arrived, open it, and mount it.
 ///
@@ -681,7 +697,7 @@ fn mount_what_arrived() {
     // removal path would unmount the second and the first would outlive its
     // device.  And taking it out later would still be wrong: the number is
     // chosen from what the table holds, so the stale mount would push this one
-    // to `/media/1` and the free point would never be reused.
+    // to `/dev/media/1` and the free point would never be reused.
     if let Some(previous) = MOUNTED_AT.lock().take()
         && namespace.unmount(&previous).is_ok()
     {
@@ -703,9 +719,9 @@ fn mount_what_arrived() {
 
     // The parent has to exist as a **real** directory in the root volume, and
     // not merely as a path a mount sits under.  `MountTable::read_dir` merges a
-    // mount into its parent's listing, so a mount at `/media/0` whose parent
-    // does not exist is a mount no listing shows: the defect commit 5e153af8
-    // fixed one level up, at the level below it.
+    // mount into its parent's listing, so a mount at `/dev/media/0` whose
+    // parent does not exist is a mount no listing shows: the defect commit
+    // 5e153af8 fixed one level up, at the level below it.
     //
     // The filesystem is asked for the path **under its own root**, which is
     // what `resolve` answers: `MEDIA_ROOT` is already absolute, and the root

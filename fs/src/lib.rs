@@ -49,6 +49,7 @@ pub mod filesystem;
 pub mod fuse;
 pub mod identify;
 pub mod iso9660;
+pub mod layout;
 pub mod mount;
 pub mod ntfs;
 pub mod partition;

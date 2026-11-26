@@ -169,6 +169,20 @@ impl Fact {
 }
 
 /// The facts in the order a listing answers them.
+/// The one directory in `/dev` that is not a device.
+///
+/// Removable media is mounted under `/dev/media`, and a mount point has to be
+/// a real directory in the filesystem it is mounted into before anything can
+/// sit there.  `devfs` is read-only, so this view cannot create one at run
+/// time; it lists the name instead, and the boot mounts a writable volume over
+/// it.
+///
+/// It is a **fixed** name and not one per device, because the thing being
+/// named is the idea "volumes from removable media", not any particular stick.
+/// A stick's own volume is a numbered directory inside it, which
+/// `MountTable::free_mount_point` chooses.
+pub const MEDIA_DIR: &str = "media";
+
 const FACTS: [Fact; 4] = [Fact::Size, Fact::BlockSize, Fact::Blocks, Fact::Mode];
 
 /// A fact file.
@@ -212,6 +226,38 @@ struct DeviceDirVNode {
 impl VNode for DeviceDirVNode {
     fn name(&self) -> &str {
         &self.name
+    }
+
+    fn kind(&self) -> NodeKind {
+        NodeKind::Directory
+    }
+
+    fn size(&self) -> usize {
+        0
+    }
+
+    fn read(&self, _offset: u64, _buffer: &mut [u8]) -> Result<usize> {
+        Err(Error::InvalidArgument)
+    }
+}
+
+/// `/dev/media`: where the volumes from removable media are mounted.
+///
+/// An empty directory and nothing more.  What sits inside it is a **mount**,
+/// not a node this view makes: the boot mounts a writable volume at
+/// `/dev/media` so that `free_mount_point` has a real parent to number under,
+/// and a stick's own volume is mounted at `/dev/media/<n>` by
+/// `kernel/src/usb_msd.rs`.
+///
+/// It answers `NotFound` for a listing because there is nothing in it that
+/// this view knows about: the entries are another filesystem's, and the mount
+/// table is what resolves them.  A view that answered here would have to know
+/// what is mounted, which is the table's business and not the device list's.
+struct MediaDirVNode;
+
+impl VNode for MediaDirVNode {
+    fn name(&self) -> &str {
+        super::devfs::MEDIA_DIR
     }
 
     fn kind(&self) -> NodeKind {
@@ -298,6 +344,11 @@ impl ReadOnlyFileSystem for DevFs {
         let parts = segments(path);
         match parts.as_slice() {
             [] => Ok(Arc::new(RootVNode)),
+            // The media directory, which is the one name here that is not a
+            // device.  It has to answer a lookup because a mount over it is
+            // resolved through this view: `MountTable` asks the filesystem
+            // that owns the parent path before the mount's own entry answers.
+            [name] if *name == super::devfs::MEDIA_DIR => Ok(Arc::new(MediaDirVNode)),
             [device] => {
                 let found = self.device(device).ok_or(Error::NotFound)?;
                 Ok(Arc::new(DeviceDirVNode {
@@ -321,16 +372,27 @@ impl ReadOnlyFileSystem for DevFs {
         let parts = segments(path);
         match parts.as_slice() {
             [] => {
-                let device = self
-                    .devices()
-                    .into_iter()
-                    .nth(index)
-                    .ok_or(Error::NotFound)?;
-                Ok(DirectoryEntry::new(
-                    NodeKind::Directory,
-                    0,
-                    device.name.to_string(),
-                ))
+                let devices = self.devices();
+                // The devices first and the media directory after them, so a
+                // device's index does not move when the media name exists.
+                // `read_dir` is walked by index until it answers `NotFound`,
+                // and a name inserted at the front would renumber every device
+                // a program had already read.
+                if index < devices.len() {
+                    return Ok(DirectoryEntry::new(
+                        NodeKind::Directory,
+                        0,
+                        devices[index].name.to_string(),
+                    ));
+                }
+                if index == devices.len() {
+                    return Ok(DirectoryEntry::new(
+                        NodeKind::Directory,
+                        0,
+                        super::devfs::MEDIA_DIR.to_string(),
+                    ));
+                }
+                Err(Error::NotFound)
             }
             [device] => {
                 let found = self.device(device).ok_or(Error::NotFound)?;
@@ -399,11 +461,20 @@ mod tests {
         alloc::string::String::from(core::str::from_utf8(&buffer[..count]).expect("utf-8"))
     }
 
+    /// An empty registry still lists the media directory, and nothing else.
+    ///
+    /// `/dev/media` is not a device: it is the one name this view carries by
+    /// design, because removable media has to be mounted under a real
+    /// directory and a read-only view cannot make one.  A machine with no
+    /// disks therefore lists one entry, and that is the layout rather than a
+    /// device that was not found.
     #[test]
-    fn an_empty_registry_lists_nothing() {
+    fn an_empty_registry_lists_only_the_media_directory() {
         let fs = over(none);
+        let only = ReadOnlyFileSystem::read_dir(&fs, "/", 0).expect("the media directory");
+        assert_eq!(only.name, super::MEDIA_DIR);
         assert_eq!(
-            ReadOnlyFileSystem::read_dir(&fs, "/", 0).err(),
+            ReadOnlyFileSystem::read_dir(&fs, "/", 1).err(),
             Some(abi::Error::NotFound)
         );
         assert_eq!(
@@ -448,15 +519,42 @@ mod tests {
         assert_eq!(read_text(&mode), "read-only\n");
     }
 
+    /// The devices come first, in the order found, and the media directory
+    /// after them.
+    ///
+    /// The order is the property, not the set: a device's index is something a
+    /// program holds after reading the listing, and a name inserted at the
+    /// front would renumber every one of them.  The media directory is last
+    /// for that reason.
     #[test]
-    fn the_listing_names_every_device_in_the_order_found() {
+    fn the_listing_names_every_device_then_the_media_directory() {
         let fs = over(two);
         let first = ReadOnlyFileSystem::read_dir(&fs, "/", 0).expect("first");
         let second = ReadOnlyFileSystem::read_dir(&fs, "/", 1).expect("second");
+        let third = ReadOnlyFileSystem::read_dir(&fs, "/", 2).expect("the media directory");
         assert_eq!(first.name, "nvme0n1");
         assert_eq!(second.name, "bootdisc");
+        assert_eq!(third.name, super::MEDIA_DIR);
         assert_eq!(
-            ReadOnlyFileSystem::read_dir(&fs, "/", 2).err(),
+            ReadOnlyFileSystem::read_dir(&fs, "/", 3).err(),
+            Some(abi::Error::NotFound)
+        );
+    }
+
+    /// `/dev/media` is a directory the view answers for, and nothing else is.
+    ///
+    /// A mount at `/dev/media` is resolved through this view before the mount's
+    /// own entry answers, so the name has to look up.  A name this view does
+    /// not know still answers `NotFound`, which is the half that says the
+    /// media directory was added and the listing was not opened to every name.
+    #[test]
+    fn the_media_directory_looks_up_and_a_stranger_does_not() {
+        let fs = over(two);
+        let media = ReadOnlyFileSystem::lookup(&fs, "/media").expect("the media directory");
+        assert_eq!(media.kind(), NodeKind::Directory);
+        assert_eq!(media.name(), super::MEDIA_DIR);
+        assert_eq!(
+            ReadOnlyFileSystem::lookup(&fs, "/sda").err(),
             Some(abi::Error::NotFound)
         );
     }

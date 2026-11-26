@@ -14,6 +14,21 @@
 //! prefix checks pass on two lines that said different things; one program's
 //! line twice reads exactly like two programs' lines once.
 //!
+//! ## Two boots have lost a required line, and neither reproduced
+//!
+//! Measured across the CorePC layout work, both once: x86_64 failed with no
+//! `protofire: nvme0n1 wrote and read back sector`, and riscv64 with no
+//! `protofire: a program blocks on a pipe`.  Six `check` runs of x86_64 and
+//! ten of the two riscv64 machines afterwards all passed, so neither is
+//! reproducible at this rate and neither cause is known.
+//!
+//! Both lines are **inside** the boot's sequence rather than at its end, which
+//! is what a required line means: a boot that stopped earlier fails on the
+//! line it stopped at, and these are later ones.  So both were a step that ran
+//! and answered the wrong thing, not a machine that never got there.  A
+//! reproduction that keeps the log will name which step; until then these two
+//! are recorded rather than explained, which is the honest state.
+//!
 //! ## Why the decision is code
 //!
 //! A gate written as a `grep` in a shell is a string nothing tests: the only
@@ -467,6 +482,10 @@ impl Machine {
                 // Before the merge the walk met the boot volume's own files and
                 // no mount at all.
                 ("protofire: the root's listing carries its mounts", true),
+                (
+                    "protofire: /system refuses a create and answers a read",
+                    true,
+                ),
                 // The audio controller: every machine is given one, and the
                 // driver is one file on every bus, so the three lines are
                 // required on all three machines rather than on the one whose
@@ -643,7 +662,10 @@ impl Machine {
                 // parent's delivery to the child's own handler, and the
                 // queued record a suspend answers.  The pids are the
                 // table's, so prefixes.
-                ("protofire: process 1 spawned /bin/shell as pid ", false),
+                (
+                    "protofire: process 1 spawned /system/bin/shell as pid ",
+                    false,
+                ),
                 ("protofire: a wait answered status 23 for process ", false),
                 // The arguments, all the way through.  One of the two shells is
                 // started with a string, and this line is that string coming
@@ -1002,7 +1024,7 @@ impl Machine {
                 ("protofire: process 1 wrote 9 byte(s) to a stream", true),
                 ("protofire: process 8 read 9 byte(s) from a stream", true),
                 (
-                    "protofire: namespace: pyrofs on / (protofire), tmpfs on /tmp (memory), iso9660 on /cdrom (bootdisc), pyrofs on /data (nvme0n1), btrfs on /btrfs (protofire-btrfs), procfs on /proc (/dev/protofire-procfs), servicefs on /service (/dev/protofire-servicefs), devfs on /dev (/dev/protofire-devfs)",
+                    "protofire: namespace: pyrofs on / (protofire), tmpfs on /tmp (memory), iso9660 on /cdrom (bootdisc), pyrofs on /data (nvme0n1), btrfs on /btrfs (protofire-btrfs), procfs on /proc (/dev/protofire-procfs), servicefs on /service (/dev/protofire-servicefs), devfs on /dev (/dev/protofire-devfs), tmpfs on /dev/media (memory)",
                     true,
                 ),
                 // The three synthetic filesystems: system state exposed as
@@ -1207,9 +1229,9 @@ impl Machine {
                     true,
                 ),
                 ("[usbmsd] recorded as block device 2", true),
-                ("[usbmsd] fat32 volume mounted at /media/0", true),
+                ("[usbmsd] fat32 volume mounted at /dev/media/0", true),
                 (
-                    "[usbmsd] /media/0/STICK.TXT reads back from the stick",
+                    "[usbmsd] /dev/media/0/STICK.TXT reads back from the stick",
                     true,
                 ),
                 ("[xhci  ] HID keyboard ready at slot 2", true),
@@ -1305,16 +1327,16 @@ impl Machine {
                 // `kept` on a line of its own is the chord's evidence.
                 ("kept", true),
                 // The environment, read back by the program it was written
-                // for.  `env` walks the exec block's records, and `PATH=/bin`
-                // on a line of its own is the kernel's one record answering
-                // by name: a count the kernel did not write could not have
-                // produced it.
-                ("PATH=/bin", true),
+                // for.  `env` walks the exec block's records, and
+                // `PATH=/system/bin` on a line of its own is the kernel's one
+                // record answering by name: a count the kernel did not write
+                // could not have produced it.
+                ("PATH=/system/bin", true),
                 // The supervisor, and the policy it holds.  `init` declares
-                // `/bin/shell` and the manager runs it, waits for the exit,
-                // restarts it once under its bound, and gives up: the three
-                // lines together are one whole supervision, and the second
-                // line is the decision's own, printed by no kernel path.
+                // `/system/bin/shell` and the manager runs it, waits for the
+                // exit, restarts it once under its bound, and gives up: the
+                // three lines together are one whole supervision, and the
+                // second line is the decision's own, printed by no kernel path.
                 // The run the policy owes is the one about to start, so the
                 // restart is run 2 of 2.  Measured: with the restart removed,
                 // the first and third lines still print and this one does
@@ -1515,8 +1537,8 @@ impl Machine {
                 // The loader's own line, required as a prefix: the segment
                 // count and the entry are the compiled image's facts, and the
                 // line is what separates "the loader ran" from "a program ran".
-                ("protofire: loaded /bin/init, ", false),
-                ("protofire: process 1 exec'd /bin/init", true),
+                ("protofire: loaded /system/bin/init, ", false),
+                ("protofire: process 1 exec'd /system/bin/init", true),
                 ("protofire: process 1 opened /greeting.txt", true),
                 // The refused pointer: an address inside the program's own
                 // window that its page tables do not map.  This is the line the
@@ -1749,6 +1771,10 @@ impl Machine {
                     // refuses.
                     ("protofire: mac policy enabled, ", false),
                     ("protofire: the root's listing carries its mounts", true),
+                    (
+                        "protofire: /system refuses a create and answers a read",
+                        true,
+                    ),
                     // The audio controller: every machine is given one, and the
                     // driver is one file on every bus, so the three lines are
                     // required on all three machines rather than on the one
@@ -1892,8 +1918,8 @@ impl Machine {
                     // count and the entry are the compiled image's facts, and
                     // the line is what separates "the loader ran" from "a
                     // program ran".
-                    ("protofire: loaded /bin/init, ", false),
-                    ("protofire: process 1 exec'd /bin/init", true),
+                    ("protofire: loaded /system/bin/init, ", false),
+                    ("protofire: process 1 exec'd /system/bin/init", true),
                     ("protofire: process 1 opened /greeting.txt", true),
                     // The refused pointer: an address inside the program's own
                     // window that its page tables do not map.  This is the line
@@ -2243,7 +2269,10 @@ impl Machine {
                     // send, the parent's delivery to the child's own
                     // handler, and the queued record a suspend answers.  The
                     // pids are the table's, so prefixes.
-                    ("protofire: process 1 spawned /bin/shell as pid ", false),
+                    (
+                        "protofire: process 1 spawned /system/bin/shell as pid ",
+                        false,
+                    ),
                     ("protofire: a wait answered status 23 for process ", false),
                     (
                         "protofire: a signal wait answered signal 10 from process ",
@@ -2581,7 +2610,7 @@ impl Machine {
                     // what turns "the driver asked" into "the device answered".
                     ("protofire: virtio-blk negotiated flush=", false),
                     (
-                        "protofire: namespace: pyrofs on / (protofire), tmpfs on /tmp (memory), iso9660 on /cdrom (bootdisc), btrfs on /btrfs (protofire-btrfs), procfs on /proc (/dev/protofire-procfs), servicefs on /service (/dev/protofire-servicefs), devfs on /dev (/dev/protofire-devfs)",
+                        "protofire: namespace: pyrofs on / (protofire), tmpfs on /tmp (memory), iso9660 on /cdrom (bootdisc), btrfs on /btrfs (protofire-btrfs), procfs on /proc (/dev/protofire-procfs), servicefs on /service (/dev/protofire-servicefs), devfs on /dev (/dev/protofire-devfs), tmpfs on /dev/media (memory)",
                         true,
                     ),
                     // The three synthetic filesystems: system state exposed as
@@ -2797,7 +2826,10 @@ impl Machine {
                 // parent's delivery to the child's own handler, and the
                 // queued record a suspend answers.  The pids are the
                 // table's, so prefixes.
-                ("protofire: process 1 spawned /bin/shell as pid ", false),
+                (
+                    "protofire: process 1 spawned /system/bin/shell as pid ",
+                    false,
+                ),
                 ("protofire: a wait answered status 23 for process ", false),
                 (
                     "protofire: a signal wait answered signal 10 from process ",
@@ -3156,7 +3188,7 @@ impl Machine {
                 // other's.
                 ("protofire: network message(s) taken = ", false),
                 (
-                    "protofire: namespace: pyrofs on / (protofire), tmpfs on /tmp (memory), iso9660 on /cdrom (bootdisc), btrfs on /btrfs (protofire-btrfs), procfs on /proc (/dev/protofire-procfs), servicefs on /service (/dev/protofire-servicefs), devfs on /dev (/dev/protofire-devfs)",
+                    "protofire: namespace: pyrofs on / (protofire), tmpfs on /tmp (memory), iso9660 on /cdrom (bootdisc), btrfs on /btrfs (protofire-btrfs), procfs on /proc (/dev/protofire-procfs), servicefs on /service (/dev/protofire-servicefs), devfs on /dev (/dev/protofire-devfs), tmpfs on /dev/media (memory)",
                     true,
                 ),
                 // The three synthetic filesystems: system state exposed as
@@ -3183,6 +3215,10 @@ impl Machine {
                 ("protofire: random seeded, two reads differ", true),
                 ("protofire: mac policy enabled, ", false),
                 ("protofire: the root's listing carries its mounts", true),
+                (
+                    "protofire: /system refuses a create and answers a read",
+                    true,
+                ),
                 // The audio controller: every machine is given one, and the
                 // driver is one file on every bus, so the three lines are
                 // required on all three machines rather than on the one whose
@@ -3248,8 +3284,8 @@ impl Machine {
                 // The loader's own line, required as a prefix: the segment
                 // count and the entry are the compiled image's facts, and the
                 // line is what separates "the loader ran" from "a program ran".
-                ("protofire: loaded /bin/init, ", false),
-                ("protofire: process 1 exec'd /bin/init", true),
+                ("protofire: loaded /system/bin/init, ", false),
+                ("protofire: process 1 exec'd /system/bin/init", true),
                 ("protofire: process 1 opened /greeting.txt", true),
                 // The refused pointer: an address inside the program's own
                 // window that its page tables do not map.  This is the line the
