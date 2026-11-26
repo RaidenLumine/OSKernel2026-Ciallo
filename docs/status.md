@@ -71,6 +71,28 @@ order, the timer interrupt's device work and a write-back path with no driver
 open](#the-three-defects-that-were-open).  This section is the record of what a
 contributor reported and what closed it.
 
+**Open, and reproduced.**  One defect is known and not fixed, and it is here
+rather than in a roadmap because it is a claim the tree makes that is false.
+
+- **The pipe demonstration's ordering is a time window, not an event.**  The
+  boot's writer program sleeps for 2000 microseconds before it writes and the
+  reader program is expected to have parked by then.  Two programs on two CPUs
+  do not order themselves by a duration: on a loaded machine the reader's first
+  `Read` finds bytes already in the pipe, so it never blocks, and the required
+  line `protofire: a program blocks on a pipe` is never printed.  The evidence
+  in the failing log is `protofire: a write woke 0 blocked and 0 keyed
+  task(s)`: a write that woke nobody is a write into a pipe nothing waited on.
+
+  **Reproduced 1 round in 3**, by running `x86_64` and `aarch64` and then this
+  machine, which is the order a gate runs them in.  Twelve plain `run`s of the
+  machine and fifteen of the tree before the CorePC work passed, so the window
+  is wide only under the load a full gate leaves.
+
+  The fix is not the program's: it has no call that asks "is a reader parked
+  here", and an event is what the ordering needs.  `arch/riscv64/src/program.rs`
+  carries the mechanism and says what a fix would have to be.  **The gate does
+  not retry**, because a retry that turns green hides exactly this.
+
 **Fixed.**
 
 - **A user pointer's value is checked and its mapping is not.**  Fixed by

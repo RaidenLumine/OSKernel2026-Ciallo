@@ -897,6 +897,22 @@ fn run_inner(
     }
     let _ = std::fs::remove_file(&audio_path);
     let _ = std::fs::remove_file(&qmp_path);
+    // The four disk images, and this is a defect that cost real time.
+    //
+    // A boot writes them and nothing removed them, so every run left 1 MiB, 16
+    // MiB, 32 MiB and 33 MiB behind.  The last grew from 8 MiB when the USB
+    // stick learned to carry a FAT32 volume, and a session of gate runs filled
+    // the machine's write quota: the *next* run then failed with "Disk quota
+    // exceeded" from inside `fs::partition::write_gpt`'s file write, which
+    // reads as a disk-image defect and is not one.  Measured: `/tmp` held 6.0
+    // GB of them, and removing them made a 5 MiB write succeed again.
+    //
+    // The images are this run's and nothing else reads them: a caller that
+    // wants one after the boot has to ask for a path, the same rule the log
+    // follows.
+    for path in [&disk, &nvme_disk, &sata_disk, &usb_disk] {
+        let _ = std::fs::remove_file(path);
+    }
     Ok(Boot {
         log: text,
         screen,

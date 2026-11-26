@@ -14,20 +14,25 @@
 //! prefix checks pass on two lines that said different things; one program's
 //! line twice reads exactly like two programs' lines once.
 //!
-//! ## Two boots have lost a required line, and neither reproduced
+//! ## Two required lines have been lost, and only one of them is understood
 //!
-//! Measured across the CorePC layout work, both once: x86_64 failed with no
-//! `protofire: nvme0n1 wrote and read back sector`, and riscv64 with no
-//! `protofire: a program blocks on a pipe`.  Six `check` runs of x86_64 and
-//! ten of the two riscv64 machines afterwards all passed, so neither is
-//! reproducible at this rate and neither cause is known.
+//! **riscv64 and `a program blocks on a pipe` is diagnosed and reproduced.**
+//! The writer program's delay is `Sleep(2000 microseconds)`, a duration and
+//! not the event "the reader has parked", and the two programs run on two
+//! CPUs.  Running `x86_64` and `aarch64` first and then this machine, which is
+//! the order a gate runs them in, failed **one round in three**.  The log's
+//! own evidence is `a write woke 0 blocked and 0 keyed task(s)`: the write
+//! found nothing waiting, so the reader's first `Read` took bytes that were
+//! already there and never blocked.  `arch/riscv64/src/program.rs` states the
+//! mechanism and what a fix would have to be.  **A gate that retried until
+//! green would hide exactly this**, which is why it is written down instead.
 //!
-//! Both lines are **inside** the boot's sequence rather than at its end, which
-//! is what a required line means: a boot that stopped earlier fails on the
-//! line it stopped at, and these are later ones.  So both were a step that ran
-//! and answered the wrong thing, not a machine that never got there.  A
-//! reproduction that keeps the log will name which step; until then these two
-//! are recorded rather than explained, which is the honest state.
+//! **x86_64 and `nvme0n1 wrote and read back sector` is not understood.**
+//! Measured once, and six runs afterwards passed.  The line is inside the
+//! boot's sequence rather than at its end, so the step ran and answered the
+//! wrong thing rather than the machine stopping, and the write-back's three
+//! outcomes are the write, the read and the comparison.  A reproduction that
+//! keeps the log will say which.
 //!
 //! ## Why the decision is code
 //!

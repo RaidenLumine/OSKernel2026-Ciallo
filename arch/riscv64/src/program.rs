@@ -274,9 +274,35 @@ const EXEC_TARGET_PROGRAM: [u32; 20] = [
 /// the write end.
 ///
 /// The reader must reach its `Read` first and block, or a write into a pipe
-/// nobody has read yet is an ordinary copy.  The reader's loop is shorter and
-/// it makes no earlier call; this sleep then makes the order a fact rather
-/// than a hope.
+/// nobody has read yet is an ordinary copy.
+///
+/// ## The ordering is a time window, and it loses one run in three under load
+///
+/// **This is a known defect, measured, and the paragraph below used to claim
+/// the opposite.**  The claim was that the sleep "makes the order a fact
+/// rather than a hope".  It does not: `Sleep(2000 microseconds)` is a
+/// **duration**, not the event "the reader has blocked", and the two programs
+/// run on two CPUs at once.
+///
+/// Measured, with the gate's own conditions: running `x86_64` and `aarch64`
+/// first and then `riscv64` failed **one round in three**, and the failure is
+/// the reader's `Read` finding bytes already there.  The evidence in that log
+/// is `protofire: a write woke 0 blocked and 0 keyed task(s)`: a write that
+/// woke nobody is a write into a pipe nothing was waiting on.  Twelve plain
+/// `run`s of this machine and fifteen of the tree before the CorePC work
+/// passed, so the window is wide only when the machine is loaded as a full
+/// gate leaves it.
+///
+/// What would fix it is an ordering that is an **event**: the writer waits
+/// until the pipe reports a reader parked, rather than until a duration
+/// elapses.  That is a kernel question and not this program's, because the
+/// program has no call that asks "is someone blocked here".  Until then the
+/// line this run is supposed to produce is one the gate can lose, and it is
+/// recorded rather than papered over: a gate that retries until green would
+/// hide exactly this.
+///
+/// The reader's loop is shorter and it makes no earlier call, which is why the
+/// window is usually won.
 ///
 /// The `Close` is the boot's own proof of end-of-file: the reader's second
 /// read can only return because the write end went away, and a close that
