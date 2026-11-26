@@ -149,6 +149,16 @@ pub fn kernel_main() -> ! {
     install_registry(namespace);
     crate::policy::exercise();
 
+    // The stick the boot found, mounted now that the registry holds the
+    // namespace.
+    //
+    // The device was probed during `xhci::bring_up`, several steps before the
+    // namespace existed, so the mount could not happen there.  A stick present
+    // at boot is the ordinary case and not a hotplug, but it is new to the
+    // namespace in exactly the same way, and a design that only mounted what
+    // arrived later would leave a machine's own stick unreachable.
+    crate::usb_msd::mount_the_stick_the_boot_found();
+
     let read_ok = crate::volume::read_greeting_through_syscall();
 
     arch::serial::write_str("protofire: filesystem ");

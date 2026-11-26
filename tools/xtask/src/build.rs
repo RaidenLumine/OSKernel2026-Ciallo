@@ -59,11 +59,18 @@ const SATA_DISK_BYTES: usize = 32 * 1024 * 1024;
 /// garbage and the gate goes red.
 const SATA_DISK_MAGIC: &[u8; 8] = b"PFATAH01";
 
-/// The disk the USB storage device is given: 8 MiB.
+/// The disk the USB storage device is given: 33 MiB.
 ///
 /// A third size, so the MSC driver's geometry line names a number the other
 /// two disks' lines cannot be confused with.
-const USB_DISK_BYTES: usize = 8 * 1024 * 1024;
+///
+/// 33 and not 8, because a stick now carries a **filesystem**: the hotplug
+/// path identifies the volume and mounts it, and a blank image has no
+/// superblock to identify.  `mkfs.vfat -F 32` warns below 33 MiB that the
+/// cluster count is under the format's suggested minimum, and a check that
+/// shipped a warning-producing volume would be proving the driver on a shape
+/// the format's own tool calls marginal.
+const USB_DISK_BYTES: usize = 33 * 1024 * 1024;
 
 /// The disk's first block, as the kernel's probe expects to find it.
 ///
@@ -265,6 +272,17 @@ fn run_inner(
     if machine.has_xhci() {
         std::fs::write(&usb_disk, vec![0u8; USB_DISK_BYTES])
             .with_context(|| format!("creating the USB disk at {}", usb_disk.display()))?;
+        // A FAT32 volume with one file, made by the tool that owns the format.
+        //
+        // The stick used to be blank, which was enough while the driver only
+        // probed its geometry.  It is not enough now: the hotplug path
+        // identifies the volume's filesystem and mounts it, so the stick has
+        // to carry one, and a superblock this tree's own formatter wrote would
+        // prove only that the reader agrees with the writer.  `mkfs.vfat` and
+        // `mcopy` are the same foreign judge `scripts/check-fat32-image.sh`
+        // uses, applied to the volume a boot mounts.
+        format_usb_disk(&usb_disk)
+            .with_context(|| format!("formatting the USB disk at {}", usb_disk.display()))?;
     }
 
     // The file QEMU's WAV backend writes what the codec's voice produced into.
@@ -1136,3 +1154,67 @@ fn quit_over_qmp(qmp_path: &std::path::Path) {
 
 /// The virtio GPU's device id, as the machine's arguments name it.
 const GPU_CONSOLE_ID: &str = "gpu0";
+
+/// The file the FAT32 volume on the USB stick carries.
+///
+/// A name and bytes the kernel never wrote, so a read that answers them came
+/// off the stick rather than out of the driver's own memory.  The name is 8.3
+/// because `mcopy` writes a long-name entry beside anything longer, and the
+/// entry set is a second shape a mount does not need to prove.
+pub(crate) const USB_STICK_FILE: &str = "STICK.TXT";
+
+/// What the file on the USB stick holds.
+pub(crate) const USB_STICK_CONTENT: &str = "a volume that arrived after the boot";
+
+/// Make the USB stick a FAT32 volume with one file on it.
+///
+/// The tools are required rather than optional, the rule the other image
+/// checks keep: a check that skipped itself when a tool was missing would
+/// report nothing, and a green line from a run that proved nothing reads like
+/// one that proved something.
+fn format_usb_disk(path: &Path) -> Result<()> {
+    for tool in ["mkfs.vfat", "mcopy"] {
+        let found = Command::new("sh")
+            .arg("-c")
+            .arg(format!("command -v {tool}"))
+            .output()
+            .map(|output| output.status.success())
+            .unwrap_or(false);
+        if !found {
+            bail!(
+                "{tool} is not installed (dosfstools and mtools); the USB stick cannot \
+                 carry a filesystem without it, and a stick without one is a volume the \
+                 mount path has nothing to mount"
+            );
+        }
+    }
+
+    let status = Command::new("mkfs.vfat")
+        .args(["-F", "32", "-n", "PROTOFIRE"])
+        .arg(path)
+        .status()
+        .context("running mkfs.vfat")?;
+    if !status.success() {
+        bail!("mkfs.vfat refused the USB disk");
+    }
+
+    // A host file, copied on with `mcopy` so its name and bytes are ones this
+    // tree never chose.
+    let source =
+        std::env::temp_dir().join(format!("protofire-usb-stick-{}.txt", std::process::id()));
+    std::fs::write(&source, USB_STICK_CONTENT)
+        .with_context(|| format!("writing the stick's file at {}", source.display()))?;
+    let status = Command::new("mcopy")
+        .env("MTOOLS_SKIP_CHECK", "1")
+        .arg("-i")
+        .arg(path)
+        .arg(&source)
+        .arg(format!("::{USB_STICK_FILE}"))
+        .status()
+        .context("running mcopy")?;
+    let _ = std::fs::remove_file(&source);
+    if !status.success() {
+        bail!("mcopy could not put a file on the USB disk");
+    }
+    Ok(())
+}

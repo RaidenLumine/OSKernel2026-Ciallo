@@ -344,6 +344,35 @@ impl MountTable {
     pub fn is_empty(&self) -> bool {
         self.mounts.lock().is_empty()
     }
+
+    /// The lowest `<prefix>/<n>` this namespace has no mount at.
+    ///
+    /// A device that appeared after the boot has to be given somewhere to
+    /// stand, and the number has to be chosen from what is already mounted:
+    /// mounting at a path another volume holds would replace it, which
+    /// `mount` does deliberately for a boot that tries one volume and then a
+    /// better one, and which is the wrong answer for a second stick.
+    ///
+    /// It is the **lowest** free number rather than the highest plus one, so a
+    /// stick unplugged and plugged back in takes the same name it had.  A
+    /// count that only ever grows is a namespace where a machine left running
+    /// overnight accumulates `/media/47` for the fourth stick it has seen.
+    ///
+    /// The prefix is normalised, so `/media/` and `/media` are one prefix.
+    pub fn free_mount_point(&self, prefix: &str) -> Result<String> {
+        let prefix = normalize_path(prefix, "/")?;
+        let mounts = self.mounts.lock();
+        for number in 0.. {
+            let candidate = format!("{prefix}/{number}");
+            if !mounts.iter().any(|mount| mount.path == candidate) {
+                return Ok(candidate);
+            }
+        }
+        // The loop is bounded by the number of mounts: each iteration names a
+        // distinct path and the table is finite.  An unreachable arm is still
+        // one the compiler makes a caller handle.
+        Err(Error::OutOfMemory)
+    }
 }
 
 impl Default for MountTable {
@@ -930,5 +959,58 @@ mod tests {
     fn an_empty_namespace_flushes_nothing() {
         let table = MountTable::new();
         assert_eq!(table.flush_aged_all(600).expect("nothing to do"), 0);
+    }
+
+    /// The lowest free mount point is chosen, and a freed one is reused.
+    ///
+    /// The number has to come from what is already mounted, because mounting
+    /// over a path another volume holds replaces it: `mount` does that
+    /// deliberately for a boot that tries one volume and then a better one,
+    /// and it is the wrong answer for a second stick.
+    ///
+    /// Reuse is the property that makes the choice stable.  A count that only
+    /// ever grew would answer `/media/47` for the fourth stick a machine left
+    /// running overnight had seen, and a stick unplugged and plugged back in
+    /// would take a different name than it had.
+    #[test]
+    fn the_lowest_free_mount_point_is_chosen_and_reused() {
+        let table = MountTable::new();
+        table
+            .mount("/", "root-fs", "root-dev", volume("root-fs", "/root.txt"))
+            .unwrap();
+        assert_eq!(table.free_mount_point("/media").unwrap(), "/media/0");
+
+        table
+            .mount("/media/0", "one", "first", volume("one", "/a.txt"))
+            .unwrap();
+        assert_eq!(table.free_mount_point("/media").unwrap(), "/media/1");
+
+        table
+            .mount("/media/1", "two", "second", volume("two", "/b.txt"))
+            .unwrap();
+        assert_eq!(table.free_mount_point("/media").unwrap(), "/media/2");
+
+        // The middle one leaves, and its name is the next answer.
+        table.unmount("/media/1").unwrap();
+        assert_eq!(
+            table.free_mount_point("/media").unwrap(),
+            "/media/1",
+            "a freed mount point is taken before a new number"
+        );
+    }
+
+    /// A prefix spelled two ways names one prefix.
+    ///
+    /// `MountTable::mount` normalises the path it is given, so a caller that
+    /// asked with a trailing slash would otherwise be answered a candidate
+    /// that the table considers distinct from the path it is already mounted
+    /// at.
+    #[test]
+    fn a_mount_point_prefix_is_normalised() {
+        let table = MountTable::new();
+        table
+            .mount("/media/0", "one", "first", volume("one", "/a.txt"))
+            .unwrap();
+        assert_eq!(table.free_mount_point("/media/").unwrap(), "/media/1");
     }
 }

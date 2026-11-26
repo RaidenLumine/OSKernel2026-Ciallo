@@ -1117,7 +1117,7 @@ protofire: xhci at 0xfeb94000, 16384 byte(s)
 [xhci  ] controller initialised and running
 [xhci  ] mass storage initialised at slot 1
 [usbmsd] INQUIRY: vendor='QEMU' product='QEMU HARDDISK'
-[usbmsd] USB mass storage: 16384 blocks x 512 bytes = 8 MiB
+[usbmsd] USB mass storage: 67584 blocks x 512 bytes = 33 MiB
 [usbmsd] recorded as block device 2
 [xhci  ] HID keyboard ready at slot 2
 [hid  ] keyboard report: modifiers=0x00 keys=[04,00,00,00,00,00]
@@ -1162,17 +1162,50 @@ device polls.  The roadmap's
 [device lifecycle](roadmap.md#the-device-lifecycle-which-no-level-names)
 section states the dead ends that shape was chosen over.
 
-What does not follow is everything after the device.  Nothing asks what
-filesystem is on a volume that appeared, nothing mounts it, and nothing
-unmounts one that left.  The namespace **is** visible: `MountTable::read_dir` merges the mounts under a
-path into that path's listing, so `ls /` names `/dev`, `/proc`, `/service` and
-`/tmp` beside the boot volume's own files, and the line
-`protofire: the root's listing carries its mounts` is required on all four
-machine builds.  A reader should not take "hotplug works" for "the stick
-works", which is why this paragraph stops where it does; the roadmap's
+**The namespace half follows too: the volume is mounted, read and unmounted.**
+`fs::identify` answers the format from the volume's own superblock,
+`fs::volume::open` opens a device as that format, and the mount point comes
+from `MountTable::free_mount_point`, which picks the lowest number the
+namespace has no mount at.  The line is
+
+```
+[usbmsd] fat32 volume mounted at /media/0
+[usbmsd] /media/0/STICK.TXT reads back from the stick
+[usbmsd] the mount at /media/0 went with the slot
+```
+
+and the three are required in that order by `xtask hotplug`, with the first two
+also required by `check`, because the stick the boot itself found is mounted
+too.  The read is the file `xtask` put on the stick with `mcopy`: its name and
+bytes are ones this tree never wrote, so an answer that matches came through
+the mount table, the FAT32 driver, the BOT transport and the stick.  A mount
+that resolved and could not read would be worse than one that refused, which is
+why the read and not the mount is the evidence.
+
+**The unmount comes first, and the order is the point.**  Between the slot's
+release and the block-device row's removal there is a window in which a path
+still resolves to a mount whose device has no ring behind it, so a read through
+it reaches a driver that cannot answer.  `release_slot` unmounts before it
+removes the row, and `xtask hotplug` asserts the order rather than the presence:
+a check for two lines would pass on a build that printed them the wrong way
+round.  Dropping the unmount fails it; dropping the boot-time mount fails
+`check`.
+
+**The parent directory is made in the root volume, not merely mounted under.**
+`MountTable::read_dir` merges a mount into its **parent's** listing, so a mount
+at `/media/0` whose parent does not exist is a mount no listing shows: the
+defect commit `5e153af8` fixed one level up, at the level below it.  The mount
+path creates `/media` in the root filesystem when it is absent, and a volume
+that could not be given one says so rather than mounting invisibly.
+
+`MountTable::read_dir` merges the mounts under a path into that path's listing,
+so `ls /` names `/dev`, `/proc`, `/service` and `/tmp` beside the boot volume's
+own files, and the line `protofire: the root's listing carries its mounts` is
+required on all four machine builds.  [RFC 0020](rfcs/0020-mount-a-volume-the-machine-found-after-it-booted.md)
+is the decision about who mounts and where; the roadmap's
 [device lifecycle](roadmap.md#the-device-lifecycle-which-no-level-names)
-section carries the three shapes a fix could take and the visibility problem
-that comes before all of them.
+section carries what is left open, which is the CorePC layout the mount points
+would belong to.
 
 ### Input devices and the display
 
@@ -3986,6 +4019,35 @@ a device vnode with a dispatch table, and this tree has no such mechanism --
 a `VNode` here is bytes in an address space.  That half is absent rather than
 unfinished, and it is named here so a reader comparing the two trees sees
 which half is present.
+
+**A volume whose format is not known in advance can be opened now.**  Until
+this landed, every open in the tree named its driver: `fs::pyrofs::PyroFs::open`
+and `fs::iso9660::Iso9660Volume::open`, called with a type the boot had chosen
+because it built the volume or found the disc.  A device that arrives after the
+boot has no such answer, and the ten drivers disagree about how to be opened:
+six take an `Arc<dyn QueuedBlockDevice>`, three take an `Arc<dyn BlockDevice>`,
+Btrfs takes a `Vec`, and four answer `Arc<Self>` where five answer `Self`.
+
+`fs::volume::open(format, device)` is that one way, and it is the only place
+the nine signatures are named.  The match is exhaustive over `identify::Format`,
+so a format the identifier learns to recognise is a compile error here until it
+is given an open: a table of `Format -> fn` would quietly answer `None` for the
+new one, which is a format the tree claims to read and does not.  The queued
+device is what the three plain-device drivers get by upcasting, because
+`QueuedBlockDevice` refines `BlockDevice` and the coercion needs no conversion.
+A device that cannot queue is wrapped by `block::SynchronousDevice`, whose
+`queue_depth` of one is what a BOT transfer already is.
+
+Measured by `volume::tests::a_built_volume_is_identified_opened_and_listed`,
+which formats a PyroFS, an ext4 and a Btrfs volume, identifies each from its
+own bytes, opens it through the one call and lists its root.  Replacing the
+ext4 arm with the FAT32 driver fails it with `Ext4 opens: unsupported`.
+`identify::tests::a_device_smaller_than_the_largest_signature_is_still_read`
+is the test that found the wrapper's over-read; it is the other half of the
+same change.
+
+[RFC 0020](rfcs/0020-mount-a-volume-the-machine-found-after-it-booted.md)
+decides what mounts such a volume and where.
 
 **All ten formats write, in four different scopes, and the FUSE client is
 the protocol.**  `ext4`, `f2fs`, `fat32`, `exfat`, `iso9660` and `ntfs`

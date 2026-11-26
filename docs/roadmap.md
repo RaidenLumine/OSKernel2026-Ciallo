@@ -290,10 +290,20 @@ mount it has not been answered.
   `[xhci  ] HID keyboard ready` is written once per enumeration, so a second
   one is the only thing that can say a pulled keyboard is not a keyboard the
   machine keeps forever without hearing.
+- **The volume on the stick is mounted, read and unmounted.**  The format is
+  read from the volume's own superblock, the filesystem is opened by
+  `fs::volume::open`, and the mount point is chosen from what the namespace
+  already holds.  The file the host put on the stick reads back through the
+  mount table, and the mount goes with the slot before the block-device row
+  does.  Evidence: `[usbmsd] fat32 volume mounted at /media/0`,
+  `[usbmsd] /media/0/STICK.TXT reads back from the stick`, and
+  `[usbmsd] the mount at /media/0 went with the slot`.
 
-All four are proved by `cargo xtask hotplug`, which boots a machine, takes the
+All six are proved by `cargo xtask hotplug`, which boots a machine, takes the
 stick and the keyboard off the bus through QMP, puts both back, and asserts
-those lines.  It is its own boot rather than a step of `check`, because a
+those lines.  The mount and the read-back are asserted by `check` as well,
+because a stick the boot itself found is mounted too: the device is new to the
+namespace even when it is not new to the machine.  It is its own boot rather than a step of `check`, because a
 removal during a boot compacts the block-device list under the programs that
 already read it, and because waiting for the boot to finish leaves a halted
 machine with no tick to drain the controller's event ring.  See
@@ -334,16 +344,19 @@ none of it.
 
 #### What is not done
 
-- **Nothing probes a newly inserted volume's filesystem.**  A device that
-  appears after the boot is enumerated, driven, probed for *geometry* and
-  recorded.  No code asks what filesystem is on it.  Every filesystem this
-  boot opens is one whose type the boot already knew, because it built the
-  volume or found the disc while mounting.  There is no `identify` function in
-  `fs` that answers "what is on this device" from its superblock.
-- **Nothing mounts a device that appeared, and nothing unmounts one that
-  left.**  A stick pulled out while mounted leaves the mount in the table,
-  pointing at a device whose slot has been released, so a write to that path
-  reaches a driver with no device behind it.
+- **A volume that appeared is identified and mounted, and a removal unmounts
+  it first.**  `fs::identify` answers the format from the volume's own
+  superblock, `fs::volume::open` opens a device as that format, and
+  `kernel/src/usb_msd.rs` mounts it under `/media/<n>` with the number taken
+  from `MountTable::free_mount_point`.  The removal unmounts **before** the
+  block-device row leaves, so a path never outlives the slot behind it.
+  Evidence: `[usbmsd] fat32 volume mounted at /media/0`,
+  `[usbmsd] /media/0/STICK.TXT reads back from the stick`, and
+  `[usbmsd] the mount at /media/0 went with the slot`, the first and last
+  asserted in the order they must happen.
+  [RFC 0020](rfcs/0020-mount-a-volume-the-machine-found-after-it-booted.md)
+  is the decision, and the stick the machine boots with is mounted too: the
+  device is new to the namespace even when it is not new to the machine.
 - **A user could not see the mounted namespace, and now can.**
   `MountTable::read_dir` merges the mounts under a path into that path's
   listing: the directory's own entries first, then one directory entry per

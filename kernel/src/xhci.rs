@@ -3282,6 +3282,17 @@ impl XhciController {
             if self.msd_slot == slot_id {
                 self.msd_slot = 0;
                 self.msd_endpoints = None;
+                // The mount goes **first**, and the order is the whole point.
+                //
+                // Between here and the row's removal there is a window in which
+                // a path still resolves to a mount whose device has no ring
+                // behind it, so a read through it reaches a driver that cannot
+                // answer.  Taking the mount out of the table first turns that
+                // path into `NotFound`, which is the truth, instead of a
+                // transfer to a freed endpoint.
+                if let Some(path) = crate::usb_msd::unmount_what_left() {
+                    crate::usb_log!("[usbmsd] the mount at {} went with the slot", path.as_str());
+                }
                 // The row in the list a program asks for goes with the slot.
                 //
                 // A stick pulled out of a port has no device behind it, and a

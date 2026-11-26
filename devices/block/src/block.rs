@@ -538,6 +538,81 @@ impl QueuedBlockDevice for MemoryBlockDevice {
     }
 }
 
+/// A plain [`BlockDevice`] seen as a device whose queue is one deep.
+///
+/// ## Why this exists
+///
+/// The filesystems disagree about which interface they take: six want
+/// [`QueuedBlockDevice`] and four want [`BlockDevice`].  A caller that has a
+/// device and does not already know which filesystem will read it -- the
+/// hotplug path, which learns the format from the volume's own bytes -- cannot
+/// answer the first interface for a driver that only implements the second.
+///
+/// The upcast goes the wrong way for that: `QueuedBlockDevice: BlockDevice`,
+/// so a queued device becomes plain for free, and a plain one cannot become
+/// queued at all.  This wrapper is that direction, and it is honest about what
+/// it can promise: a device that completes every request before its submit
+/// returns is a queue of depth one, which is exactly the default
+/// [`QueuedBlockDevice`] methods already implement.
+///
+/// It is not a second interface and it does not copy anything.  A driver that
+/// really queues keeps its own impl and is not wrapped; this is for a driver
+/// like the USB mass storage one, which does one BOT transfer at a time and
+/// has nothing to overlap.
+pub struct SynchronousDevice(Arc<dyn BlockDevice>);
+
+impl SynchronousDevice {
+    /// Wrap a device whose requests complete before their submit returns.
+    ///
+    /// Named `wrap` rather than `new` because it answers the trait object a
+    /// caller needs rather than `Self`: a caller with a `BlockDevice` wants a
+    /// `QueuedBlockDevice`, and a `new` that returned one would be a
+    /// constructor named like every other and typed like none of them.
+    pub fn wrap(device: Arc<dyn BlockDevice>) -> Arc<dyn QueuedBlockDevice> {
+        Arc::new(Self(device))
+    }
+}
+
+impl BlockDevice for SynchronousDevice {
+    fn name(&self) -> &str {
+        self.0.name()
+    }
+
+    fn block_size(&self) -> usize {
+        self.0.block_size()
+    }
+
+    fn block_count(&self) -> u64 {
+        self.0.block_count()
+    }
+
+    fn is_read_only(&self) -> bool {
+        self.0.is_read_only()
+    }
+
+    fn read_blocks(&self, lba: u64, buffer: &mut [u8]) -> Result<()> {
+        self.0.read_blocks(lba, buffer)
+    }
+
+    fn write_blocks(&self, lba: u64, data: &[u8]) -> Result<()> {
+        self.0.write_blocks(lba, data)
+    }
+
+    fn flush(&self) -> Result<()> {
+        self.0.flush()
+    }
+
+    fn device_health(&self) -> DeviceHealth {
+        self.0.device_health()
+    }
+}
+
+impl QueuedBlockDevice for SynchronousDevice {
+    fn as_block_device(&self) -> &dyn BlockDevice {
+        self
+    }
+}
+
 impl BlockDevice for BlockSliceDevice {
     fn name(&self) -> &str {
         &self.name

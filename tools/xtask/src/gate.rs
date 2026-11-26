@@ -1203,10 +1203,15 @@ impl Machine {
                     true,
                 ),
                 (
-                    "[usbmsd] USB mass storage: 16384 blocks x 512 bytes = 8 MiB",
+                    "[usbmsd] USB mass storage: 67584 blocks x 512 bytes = 33 MiB",
                     true,
                 ),
                 ("[usbmsd] recorded as block device 2", true),
+                ("[usbmsd] fat32 volume mounted at /media/0", true),
+                (
+                    "[usbmsd] /media/0/STICK.TXT reads back from the stick",
+                    true,
+                ),
                 ("[xhci  ] HID keyboard ready at slot 2", true),
                 ("[hid  ] keyboard report: modifiers=", false),
                 // The virtio keyboard's own key, typed through QMP.  The

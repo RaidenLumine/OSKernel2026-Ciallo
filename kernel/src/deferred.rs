@@ -118,6 +118,12 @@ pub fn run() {
         // asked for the poll.
         if crate::xhci::take_msd_probe_request() {
             crate::usb_msd::probe_geometry();
+            // The geometry is what makes the superblock readable, so the mount
+            // follows the probe and not the enumeration.  This is the path a
+            // stick takes when it is plugged in **after** the boot; the one the
+            // boot itself found is mounted by `boot` once the registry holds
+            // the namespace, because at bring-up there is none.
+            crate::usb_msd::mount_the_stick_the_boot_found();
         }
     }
 

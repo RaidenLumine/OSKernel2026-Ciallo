@@ -573,4 +573,245 @@ pub fn probe_geometry() {
     if !block::publish_device(DEVICE_NAME, device) {
         crate::usb_log!("[usbmsd] no block-device sink installed; 'usb-msd' was not published");
     }
+
+    // The mount is not attempted here.
+    //
+    // `probe_geometry` runs from `xhci::bring_up`, which is step eleven of the
+    // boot and **before** the namespace is built: a mount at this point has no
+    // table to mount into.  So a stick present at boot is mounted by
+    // [`mount_the_stick_the_boot_found`], which the boot calls once the
+    // registry holds the namespace, and a stick that arrives later is mounted
+    // by the same function from the probe's deferred context.
+}
+
+/// Mount the stick the boot found, once there is a namespace to mount into.
+///
+/// Called by the boot after `install_registry`, because that is the first
+/// moment the table is reachable from anywhere but the local that built it.
+/// A machine with no stick prints nothing, which is why this answers nothing.
+///
+/// The stick present at boot is the ordinary case for a machine whose USB
+/// controller comes up before its filesystems, and it is the one a
+/// "hotplug only" design would miss: the device is not new to the machine, but
+/// it is new to the namespace.
+pub fn mount_the_stick_the_boot_found() {
+    if MSD_DEVICE.lock().is_none() {
+        return;
+    }
+    mount_what_arrived();
+}
+
+/// Where a volume this driver found was mounted, and the device it came from.
+///
+/// One entry and not a registry, because the driver handles one stick: its
+/// endpoints, its slot and its tag are all single, so a second mount would be a
+/// second stick this code cannot drive anyway.  The pair is what the removal
+/// needs -- the path to unmount, and the name to tell the mount table what
+/// left.
+static MOUNTED_AT: Mutex<Option<alloc::string::String>> = Mutex::new(None);
+
+/// Where a volume that appeared after the boot is mounted.
+///
+/// `/media`, and the number under it comes from `MountTable::free_mount_point`
+/// rather than from a counter here, because the namespace is what knows which
+/// numbers are taken.
+const MEDIA_ROOT: &str = "/media";
+
+/// Identify the volume that just arrived, open it, and mount it.
+///
+/// Runs after [`probe_geometry`] has filled in the block count and the block
+/// size, which is why it is at the end of that probe and not at the end of
+/// enumeration: a device with no geometry is a device whose superblock cannot
+/// be read.
+///
+/// ## What it does not do
+///
+/// It does not halt on a volume it cannot use, and that is the difference
+/// between this and the boot's own mount.  A stick is not the volume the
+/// machine runs from: a format this tree does not read, or a signature that
+/// matched and a body that is corrupt, is a stick the machine leaves alone and
+/// says so once.
+///
+/// It does not replace a mount that is already there with this driver's,
+/// except its own.  A second stick while the first is mounted is not a device
+/// this driver can carry -- one slot, one set of endpoints -- so the mount
+/// point is taken from the table and the first mount is left where it is.  A
+/// mount **this driver** made is a different case: a re-enumeration of the same
+/// stick mounts twice, and the first one is unmounted before the second goes
+/// in, which is measured in `xtask hotplug`'s own header.
+fn mount_what_arrived() {
+    // The namespace the boot installed.  Before the registry takes it there is
+    // nothing to mount into, which is the state a stick inserted during the
+    // boot's first steps would find.
+    let Some(namespace) = crate::syscall::table::mounted_table() else {
+        crate::usb_log!("[usbmsd] no namespace yet; the volume arrived before there was one");
+        return;
+    };
+
+    // The device as an interface `fs::volume::open` can take.
+    // `UsbMsdBlockDevice` does one BOT transfer at a time, so a queued device
+    // of depth one is what it already is; `SynchronousDevice` is that
+    // statement, not a wrapper that changes the timing.
+    let plain: Arc<dyn BlockDevice> = Arc::new(UsbMsdBlockDevice);
+    let Some(format) = fs::identify::identify_device(plain.as_ref()) else {
+        crate::usb_log!("[usbmsd] the volume carries no filesystem this tree reads");
+        return;
+    };
+
+    let queued = block::SynchronousDevice::wrap(plain);
+    let filesystem = match fs::volume::open(format, queued) {
+        Ok(filesystem) => filesystem,
+        Err(error) => {
+            crate::usb_log!(
+                "[usbmsd] {} was identified but would not open: {}",
+                format.name(),
+                error.as_str()
+            );
+            return;
+        }
+    };
+
+    // A mount this driver already made is taken out **before** the number is
+    // chosen, not after.
+    //
+    // Two enumerations of one stick is the recorded case: QEMU's `device_add`
+    // produced it once, which is why `xtask hotplug` counts the mount lines
+    // rather than assuming one per insertion.  Overwriting `MOUNTED_AT` would
+    // leave the first mount in the table with nothing holding its name, so the
+    // removal path would unmount the second and the first would outlive its
+    // device.  And taking it out later would still be wrong: the number is
+    // chosen from what the table holds, so the stale mount would push this one
+    // to `/media/1` and the free point would never be reused.
+    if let Some(previous) = MOUNTED_AT.lock().take()
+        && namespace.unmount(&previous).is_ok()
+    {
+        crate::usb_log!(
+            "[usbmsd] the mount at {} went before this one arrived",
+            previous.as_str()
+        );
+    }
+
+    // The number comes from the table, so a stick unplugged and plugged back
+    // in takes the name it had rather than the next one.
+    let path = match namespace.free_mount_point(MEDIA_ROOT) {
+        Ok(path) => path,
+        Err(_) => {
+            crate::usb_log!("[usbmsd] no free mount point under {}", MEDIA_ROOT);
+            return;
+        }
+    };
+
+    // The parent has to exist as a **real** directory in the root volume, and
+    // not merely as a path a mount sits under.  `MountTable::read_dir` merges a
+    // mount into its parent's listing, so a mount at `/media/0` whose parent
+    // does not exist is a mount no listing shows: the defect commit 5e153af8
+    // fixed one level up, at the level below it.
+    //
+    // The filesystem is asked for the path **under its own root**, which is
+    // what `resolve` answers: `MEDIA_ROOT` is already absolute, and the root
+    // volume's relative path for `/` is `/`, so the two spell the same path.
+    // Resolving `/` rather than `MEDIA_ROOT` is deliberate: `resolve` fails for
+    // a path nothing answers, and a `/media` that does not exist yet fails that
+    // way.
+    if namespace.lookup(MEDIA_ROOT).is_err()
+        && let Ok((filesystem, _)) = namespace.resolve("/")
+        && let Err(error) = filesystem.create_dir(MEDIA_ROOT)
+    {
+        crate::usb_log!(
+            "[usbmsd] {} could not be made, so the volume has nowhere to show: {}",
+            MEDIA_ROOT,
+            error.as_str()
+        );
+        return;
+    }
+
+    match namespace.mount(&path, format.name(), DEVICE_NAME, filesystem) {
+        Ok(_) => {
+            *MOUNTED_AT.lock() = Some(path.clone());
+            crate::usb_log!(
+                "[usbmsd] {} volume mounted at {}",
+                format.name(),
+                path.as_str()
+            );
+            // A mount that resolves and cannot read is worse than one that
+            // refused: it is a path every caller trusts and none can use.  The
+            // read is the file the host put on the stick, whose name and bytes
+            // this tree never chose, so an answer that matches came through the
+            // mount table, the FAT32 driver, the BOT transport and the stick.
+            read_the_sticks_file(&namespace, &path);
+        }
+        Err(error) => {
+            crate::usb_log!("[usbmsd] mount at {} failed: {}", path, error.as_str());
+        }
+    }
+}
+
+/// The file `xtask` puts on the stick, and what it holds.
+///
+/// Two copies of one constant, here and in the host builder, for the reason
+/// `iso_disc`'s content is two copies: a comparison against a string the
+/// kernel also wrote would pass on a stick that was never read.  The host's
+/// `mcopy` is what puts these bytes there, and the kernel never writes them.
+const STICK_FILE: &str = "STICK.TXT";
+const STICK_CONTENT: &[u8] = b"a volume that arrived after the boot";
+
+/// Read the stick's file through the mount table and say whether it matched.
+///
+/// The line names the path and the verdict together, so a reader can tell a
+/// read that answered from one that failed to find the file: a mount that
+/// resolved and answered `NotFound` is a merged listing that disagrees with
+/// the mount table, which is a different defect from a driver that cannot
+/// read.
+fn read_the_sticks_file(namespace: &fs::MountTable, mount_point: &str) {
+    use core::fmt::Write as _;
+
+    let mut path = alloc::string::String::from(mount_point);
+    path.push('/');
+    path.push_str(STICK_FILE);
+    let mut verdict = alloc::string::String::new();
+    match namespace.lookup(&path) {
+        Ok(node) => {
+            let mut buffer = [0u8; 64];
+            match node.read(0, &mut buffer) {
+                Ok(count) if count == STICK_CONTENT.len() && buffer[..count] == *STICK_CONTENT => {
+                    verdict.push_str("reads back from the stick");
+                }
+                Ok(count) => {
+                    let _ = write!(verdict, "read {count} byte(s) that are not the stick's");
+                }
+                Err(error) => {
+                    verdict.push_str("FAILED to read: ");
+                    verdict.push_str(error.as_str());
+                }
+            }
+        }
+        Err(_) => verdict.push_str("FAILED to find"),
+    }
+    crate::usb_log!("[usbmsd] {} {}", path.as_str(), verdict.as_str());
+}
+
+/// Unmount what this driver mounted, before the slot that carries it is freed.
+///
+/// Called from `release_slot`'s `msd_slot` arm, **before** the block-device row
+/// goes.  The order is the point: between the slot's release and the row's
+/// removal there is a window in which a path still resolves to a mount whose
+/// device has no ring behind it, and a read through it reaches a driver that
+/// cannot answer.  Taking the mount out of the table first closes that window,
+/// because a path that is not in the table is `NotFound` rather than a
+/// transfer to a freed endpoint.
+///
+/// Answers whether there was a mount to take out, which the caller logs: a
+/// removal that reported an unmount it did not do would be evidence for a
+/// mechanism that did not run.
+pub fn unmount_what_left() -> Option<alloc::string::String> {
+    let path = MOUNTED_AT.lock().take()?;
+    match crate::syscall::table::mounted_table() {
+        Some(namespace) => match namespace.unmount(&path) {
+            Ok(()) => Some(path),
+            Err(_) => None,
+        },
+        // No namespace means the mount could not still be there; the record is
+        // dropped rather than kept for a table that will never exist.
+        None => None,
+    }
 }

@@ -60,6 +60,7 @@ pub mod stats;
 pub mod tmpfs;
 pub mod types;
 pub mod vnode;
+pub mod volume;
 pub mod xfs;
 
 // Everything the type module publishes, because the contract's vocabulary is

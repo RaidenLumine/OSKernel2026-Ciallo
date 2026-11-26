@@ -31,9 +31,23 @@
 //! enumerated again, and the geometry probe runs for the new device, so it is
 //! recorded again.
 //!
-//! Does not prove: that anything is mounted or unmounted.  Nothing in this tree
-//! mounts a device that appeared after the boot, and the roadmap's
-//! device-lifecycle section says what that would take.
+//! Proves, since RFC 0020: the volume on the stick is **identified**, mounted
+//! at `/media/0`, and read back through the mount table -- the file is one
+//! `mcopy` put there, so the bytes are ones this tree never wrote.  Proves the
+//! mount goes with the slot **before** the block-device row does, which is the
+//! window this ordering exists to close.
+//!
+//! ## The re-insertion is enumerated twice, and the log says so
+//!
+//! Measured in one run: after the plug, `device_add` produces two
+//! enumerations, so the driver records the device twice -- as block device 2
+//! and again as 3 -- and mounts a volume twice.  The second mount is the one
+//! that answers, and the first is unmounted first, which writes
+//! `the mount at /media/0 went before this one arrived`.  A driver that
+//! overwrote its record of where it had mounted would leave the first mount in
+//! the table with nothing holding its name.  The count of mount lines is
+//! therefore not asserted as one: what is asserted is that a record and a mount
+//! follow the removal.
 
 use std::io::BufRead as _;
 use std::io::BufReader;
@@ -111,8 +125,66 @@ pub(crate) fn hotplug(machine: Machine, profile: &str, timeout: u64) -> Result<(
     // leave the capacity at the driver's defaults.
     require(
         &report.log,
-        "[usbmsd] USB mass storage: 16384 blocks x 512 bytes",
+        "[usbmsd] USB mass storage: 67584 blocks x 512 bytes",
     )?;
+
+    // The volume that arrived was **mounted**, and the mount is at the path the
+    // table chose.
+    //
+    // This is the claim the whole hotplug chain was built for: before it, a
+    // stick was enumerated, driven, probed and listed, and no filesystem ever
+    // saw it.  The line names the format the volume's own bytes answered and
+    // the path the namespace gave it, which is what a reader needs to tell a
+    // mount from a device that merely appeared.
+    require(&report.log, "[usbmsd] fat32 volume mounted at /media/0")?;
+
+    // The mounted volume answered a read of the host's own file.
+    //
+    // A mount that resolves and cannot read is worse than one that refused: it
+    // is a path every caller trusts and none can use.  The bytes are ones the
+    // host's `mcopy` wrote, so an answer that matches came through the mount
+    // table, the FAT32 driver, the BOT transport and the stick.
+    require(
+        &report.log,
+        "[usbmsd] /media/0/STICK.TXT reads back from the stick",
+    )?;
+
+    // The mount went with the slot, and it went **before** the row did.
+    require(
+        &report.log,
+        "[usbmsd] the mount at /media/0 went with the slot",
+    )?;
+    let unmount_at = report
+        .log
+        .find("[usbmsd] the mount at /media/0 went with the slot");
+    let row_at = report
+        .log
+        .find("[usbmsd] its block device row went with the slot");
+    if let (Some(unmount_at), Some(row_at)) = (unmount_at, row_at)
+        && unmount_at > row_at
+    {
+        bail!(
+            "check failed: the block device's row went before its mount did; a path \
+             that outlives the slot resolves to a device with no ring behind it"
+        );
+    }
+
+    // The mount came back with the re-inserted stick, in the same path.
+    //
+    // A stick unplugged and plugged back in has to be mounted again, and the
+    // path it takes is the one the table had freed: a count that only grew
+    // would answer `/media/1` for a machine's second look at one stick.
+    let mounted = report
+        .log
+        .lines()
+        .filter(|line| line.contains("fat32 volume mounted at /media/0"))
+        .count();
+    if mounted < 2 {
+        bail!(
+            "check failed: the volume was mounted {mounted} time(s); a stick pulled out \
+             and plugged back is identified and mounted again, which writes a second line"
+        );
+    }
 
     // The keyboard was pulled and put back, and its interrupt-IN read was armed
     // a **second** time.
