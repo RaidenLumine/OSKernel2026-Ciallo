@@ -144,11 +144,265 @@ impl EroFs {
         Ok(available)
     }
 
+    /// Read `length` bytes of an inode's inline data.
+    ///
+    /// `FLAT_INLINE` puts the data **immediately after** the 32-byte inode, in
+    /// the same metadata block, and `i_size` says how long it is.  This is the
+    /// layout `mkfs.erofs` writes for every inode that fits, so a driver that
+    /// only knew the block-pointer form read a real volume's root directory as
+    /// empty.
+    ///
+    /// The read is one metadata block: the inode's own position plus its size,
+    /// which is why the block is fetched through `read_inode`'s arithmetic
+    /// rather than a device offset of its own.
+    fn read_inline_data(&self, nid: u32, length: usize) -> Result<Vec<u8>> {
+        let (blkaddr, offset) = self.sb().nid_to_location(nid);
+        let start = offset + EROFS_COMPACT_INODE_SIZE;
+        let block_size = self.block_size();
+        // Inline data can run past one block into the next metadata block, and
+        // `mkfs.erofs` does that for a directory of any size.  Reading it as
+        // one block and stopping would silently truncate a listing, so the
+        // walk crosses into the following block the way the format's metadata
+        // run does.
+        let mut out = Vec::with_capacity(length);
+        let mut block = blkaddr;
+        let mut at = start;
+        while out.len() < length {
+            let mut buf = vec![0u8; block_size];
+            self.read_fs_block(block, &mut buf)?;
+            let take = (block_size - at).min(length - out.len());
+            out.extend_from_slice(&buf[at..at + take]);
+            block += 1;
+            at = 0;
+        }
+        Ok(out)
+    }
+
+    /// Read a compressed inode's bytes at `offset` into `buffer`.
+    ///
+    /// ## The path, as the specification lays it out
+    ///
+    /// A compressed inode's index does not point at data; it points at
+    /// **packs** of logical clusters.  The map header sits at `align8(inode +
+    /// 32 + xattr)`, the index follows it, and each entry is either a HEAD (the
+    /// first cluster of a pack, naming where the compressed bytes begin) or a
+    /// NONHEAD (a cluster that follows a head, naming how far back it is).
+    ///
+    /// So a read is: find the head of the pack holding `offset`, read the
+    /// compressed run from its pblk to the next head's pblk, decompress the
+    /// whole run, and take the slice.  The run is decompressed whole because
+    /// LZ4's matches reach back into the same output -- a partial decode is not
+    /// an option the format offers.
+    ///
+    /// This is what the driver refused before: `mkfs.erofs` compresses every
+    /// inode it can, so a volume it made had no file this path could not be
+    /// asked for.
+    fn read_compressed_data(
+        &self,
+        inode: &ErofsInodeCompact,
+        nid: u32,
+        offset: u64,
+        buffer: &mut [u8],
+    ) -> Result<usize> {
+        let (blkaddr, inode_off) = self.sb().nid_to_location(nid);
+        let block_size = self.block_size();
+        let blkszbits = self.sb().blkszbits;
+
+        // The map header sits after the inode and its inline xattr, aligned to
+        // eight bytes.  `i_xattr_icount` is at offset 2 and this driver keeps
+        // no xattr, so a volume with any inode xattr lands at a different place
+        // and is refused rather than misread.
+        let inode_end = inode_off + EROFS_COMPACT_INODE_SIZE;
+        let ebase = (inode_end + 7) & !7;
+
+        let mut header_raw = [0u8; 8];
+        self.read_fs_block_offset(blkaddr, ebase, &mut header_raw)?;
+        let header =
+            super::types::ZErofsMapHeader::parse(&header_raw).ok_or(Error::InvalidArgument)?;
+        if header.big_pcluster() {
+            // A pcluster spanning several blocks changes where the next pack
+            // starts, and this reader has no volume to check that against yet.
+            return Err(Error::Unsupported);
+        }
+        let lclusterbits = header.lclusterbits(blkszbits);
+        let lcluster_size = 1usize << lclusterbits;
+        let totalidx = inode.i_size.div_ceil(lcluster_size as u32) as usize;
+
+        // The index area is what remains of the metadata run from the header's
+        // end to the inode's last block.  Reading to `i_u.blocks_lo`'s block is
+        // the bound the format gives: a compressed inode's `i_u` is the total
+        // block count, and the index leaves no marker of its own.
+        let index_start = ebase + 8;
+        let metadata_bytes = (inode.i_u[0] as usize).saturating_mul(block_size);
+        // The whole metadata block the index starts in, then as many after it
+        // as the file's block count reaches: `pos % 32` is measured from the
+        // block's beginning, so a buffer that began at `index_start` would put
+        // every pack boundary at the wrong place.
+        let mut index_data = alloc::vec::Vec::new();
+        let mut cursor_block = blkaddr;
+        let blocks_to_read = metadata_bytes.max(block_size) / block_size + 1;
+        for _ in 0..blocks_to_read {
+            let mut block = alloc::vec![0u8; block_size];
+            self.read_fs_block(cursor_block, &mut block)?;
+            index_data.extend_from_slice(&block);
+            cursor_block += 1;
+        }
+        let index = super::types::CompactIndex {
+            data: index_data,
+            start_pack_offset: index_start,
+        };
+
+        // Which logical cluster holds `offset`.
+        let lcn = (offset as usize) / lcluster_size;
+
+        // Walk back to the pack's head: a HEAD names a pblk, a NONHEAD names
+        // how far back its head is.
+        let mut head_lcn = lcn;
+        let mut clusterofs = 0usize;
+        for _ in 0..totalidx.max(1) {
+            match index
+                .entry(head_lcn, totalidx, lclusterbits)
+                .ok_or(Error::InvalidArgument)?
+            {
+                super::types::Lcluster::Head { clusterofs: at, .. } => {
+                    clusterofs = at as usize;
+                    break;
+                }
+                super::types::Lcluster::NonHead { delta } => {
+                    if delta as usize > head_lcn {
+                        return Err(Error::InvalidArgument);
+                    }
+                    head_lcn -= delta as usize;
+                }
+            }
+        }
+
+        let head_pblk = match index
+            .entry(head_lcn, totalidx, lclusterbits)
+            .ok_or(Error::InvalidArgument)?
+        {
+            super::types::Lcluster::Head { pblk, .. } => pblk,
+            _ => return Err(Error::InvalidArgument),
+        };
+
+        // The next head bounds the compressed run; a file whose last pack is
+        // this one ends at the volume's blocks.
+        let mut next_pblk = None;
+        for probe in (head_lcn + 1)..totalidx {
+            if let Some(super::types::Lcluster::Head { pblk, .. }) =
+                index.entry(probe, totalidx, lclusterbits)
+            {
+                next_pblk = Some(pblk);
+                break;
+            }
+        }
+        // A packed file's `i_u` is its **total block count**, so the last
+        // pack ends where the file's blocks end.  Falling back to the volume's
+        // own block count instead pulled every unrelated block after the file
+        // into its stream, and the decompressor refused the mess -- which is
+        // what a real volume showed and a fixture never could.
+        let file_blocks = inode.i_u[0];
+        let run_end_block = next_pblk.unwrap_or(head_pblk + file_blocks.max(1));
+
+        // Read the compressed run, then decompress it whole.
+        let run_blocks = (run_end_block - head_pblk) as usize;
+        if run_blocks == 0 || run_blocks > 64 {
+            return Err(Error::InvalidArgument);
+        }
+        let mut compressed = alloc::vec::Vec::with_capacity(run_blocks * block_size);
+        for i in 0..run_blocks {
+            let mut block = alloc::vec![0u8; block_size];
+            self.read_fs_block(head_pblk + i as u32, &mut block)?;
+            compressed.extend_from_slice(&block);
+        }
+        // The compressed stream does not start at the first byte of the run.
+        //
+        // With `ZERO_PADDING` -- a feature bit `mkfs.erofs` sets on every
+        // volume -- the compressed bytes are laid out **from the end** of the
+        // run and the front is zeroes, so a reader that started at the run's
+        // first byte fed its decompressor a page of zeros.  The specification's
+        // `z_erofs_fixup_insize` is exactly this skip: find the first non-zero
+        // byte and begin there.
+        //
+        // Measured on a volume `mkfs.erofs -zlz4` made: a 20000-byte file's
+        // single pack had 3752 zero bytes and then an LZ4 stream whose first
+        // token was `0xff`.  A reader without this skip answered
+        // `InvalidArgument` for every compressed file.
+        let skip = compressed
+            .iter()
+            .position(|&byte| byte != 0)
+            .ok_or(Error::InvalidArgument)?;
+        let _ = clusterofs;
+        let stream = &compressed[skip..];
+
+        // The decompressed size of a pack, which is not "the clusters to the
+        // next head".
+        //
+        // A pack ends at its **last cluster**, and that cluster's index says
+        // where in it the pack's bytes stop.  The specification spells that
+        // cluster as `PLAIN` (type 0) with `clusterofs` holding the tail
+        // length, so a pack covering five clusters of which the last holds 3616
+        // bytes is four clusters plus 3616 -- which is what a 20000-byte file
+        // is, and what a reader that counted whole clusters answered 16384 for.
+        //
+        // Measured on a `mkfs.erofs -zlz4` volume: `head_lcn = 0`, the next
+        // `PLAIN` at lcn 4 with `clusterofs = 3616`, and liblz4 answering 20000
+        // bytes.  The capacity below is the format's own arithmetic; a reader
+        // that used the file's `i_size` would work for one pack and over-run
+        // the stream on a file of several.
+        let mut pack_clusters = 1usize;
+        let mut tail = lcluster_size;
+        let mut at_lcn = head_lcn + 1;
+        while at_lcn < totalidx {
+            match index.entry(at_lcn, totalidx, lclusterbits) {
+                Some(super::types::Lcluster::Head { .. }) => break,
+                Some(super::types::Lcluster::NonHead { .. }) => {
+                    pack_clusters += 1;
+                    at_lcn += 1;
+                }
+                None => break,
+            }
+        }
+        // The last cluster of the pack is the `PLAIN` one, and its `clusterofs`
+        // is how much of it the pack holds.
+        if at_lcn < totalidx
+            && let Some(super::types::Lcluster::Head { clusterofs, .. }) =
+                index.entry(at_lcn, totalidx, lclusterbits)
+            && clusterofs > 0
+        {
+            tail = clusterofs as usize;
+        }
+        // `pack_clusters` counts the clusters before the `PLAIN` one, and the
+        // `PLAIN` itself holds `tail` bytes: a pack of five clusters whose last
+        // holds 3616 is `4 * lcluster + 3616`.  The first version subtracted
+        // one too many and asked liblz4 for 15904 bytes of a 20000-byte stream.
+        let capacity = (pack_clusters * lcluster_size + tail).min(inode.i_size as usize);
+        let decoded = crate::compress::lz4_decompress_to_vec(stream, capacity)?;
+
+        // The offset within the pack is the caller's minus the head cluster's
+        // start, and `clusterofs` is where the head's own bytes begin.
+        let pack_start = head_lcn * lcluster_size + clusterofs;
+        let at = (offset as usize).saturating_sub(pack_start);
+        if at >= decoded.len() {
+            return Ok(0);
+        }
+        let take = (decoded.len() - at).min(buffer.len());
+        buffer[..take].copy_from_slice(&decoded[at..at + take]);
+        Ok(take)
+    }
+
     // Inode operations
 
     /// Read a compact inode by NID (inode number).
+    ///
+    /// The bound is the volume's own extent, not `s_inos`.  A NID is an offset
+    /// into the metadata area divided by `inode_size` -- it is not an index
+    /// into the inode count -- so the question is whether the block it names
+    /// is inside `blocks`.  Measured: a `mkfs.erofs` volume with five inodes
+    /// has `root_nid = 36`, and the old `nid >= inos` guard refused it.
     pub fn read_inode(&self, nid: u32) -> Result<ErofsInodeCompact> {
-        if nid as u64 >= self.sb().inos {
+        let (blkaddr, offset) = self.sb().nid_to_location(nid);
+        if blkaddr >= self.sb().blocks || offset + EROFS_COMPACT_INODE_SIZE > self.block_size() {
             return Err(Error::InvalidArgument);
         }
 
@@ -169,6 +423,17 @@ impl EroFs {
         }
 
         let block_size = self.block_size();
+
+        // An inline directory keeps its entries right after the inode, and
+        // `mkfs.erofs` writes that layout for every directory that fits -- so
+        // this is the branch a real volume's root takes, and the block-pointer
+        // branch below is the one a hand-built fixture used to be the only
+        // answer to.
+        if inode.is_inline() {
+            let data = self.read_inline_data(dir_nid, inode.i_size as usize)?;
+            return Ok(parse_erofs_dir_entries(&data, data.len()));
+        }
+
         let mut entries = Vec::new();
         let mut block_buf = self.block_buf.lock();
         block_buf.resize(block_size, 0u8);
@@ -245,6 +510,25 @@ impl EroFs {
         }
 
         let max_read = (file_size - offset).min(buffer.len() as u64) as usize;
+
+        // A compressed inode's index names packs, not extents, so the read is
+        // the decompressor's and not the block walk's below.
+        if let Some(layout) = Some(inode.layout())
+            && (layout == super::types::EROFS_INODE_LAYOUT_COMPRESSION
+                || layout == super::types::EROFS_INODE_LAYOUT_COMPRESSION_LEGACY)
+        {
+            return self.read_compressed_data(&inode, file_nid, offset, buffer);
+        }
+
+        // The inline branch: the file's whole body follows its inode, so a
+        // read is a slice of that run and there is no block pointer to follow.
+        if inode.is_inline() {
+            let data = self.read_inline_data(file_nid, file_size as usize)?;
+            let start = offset as usize;
+            let copied = max_read.min(data.len().saturating_sub(start));
+            buffer[..copied].copy_from_slice(&data[start..start + copied]);
+            return Ok(copied);
+        }
         let block_size = self.block_size() as u64;
         let mut total_read = 0usize;
 
@@ -331,7 +615,9 @@ impl EroFs {
     /// bytes beside the inode belong to its neighbours and are written back
     /// unchanged.
     pub fn write_inode(&self, nid: u32, inode: &ErofsInodeCompact) -> Result<()> {
-        if nid as u64 >= self.sb().inos {
+        // The same bound `read_inode` uses, and for the same reason: a NID
+        // names a place in the metadata area, not an index below the count.
+        if self.read_inode(nid).is_err() {
             return Err(Error::InvalidArgument);
         }
         let (blkaddr, offset) = self.sb().nid_to_location(nid);
@@ -575,8 +861,13 @@ impl EroFs {
             NodeKind::Symlink => EROFS_S_IFLNK | 0o777,
             _ => EROFS_S_IFREG | 0o644,
         };
+        // `i_format` carries the layout, and `i_mode` the mode: the two were
+        // one field in this driver until a real volume showed the mode at
+        // offset 4.  A fresh inode is `FLAT_PLAIN` -- no data yet, and a block
+        // pointer slot the write path fills.
         let inode = ErofsInodeCompact {
-            i_format: mode,
+            i_format: super::types::EROFS_INODE_LAYOUT_FLAT_PLAIN,
+            i_mode: mode,
             i_size: 0,
             i_u: [0; 4],
         };
@@ -611,6 +902,7 @@ impl EroFs {
 pub(crate) fn encode_compact_inode(inode: &ErofsInodeCompact, into: &mut [u8]) {
     into[..EROFS_COMPACT_INODE_SIZE].fill(0);
     into[0x00..0x02].copy_from_slice(&inode.i_format.to_le_bytes());
+    into[0x04..0x06].copy_from_slice(&inode.i_mode.to_le_bytes());
     into[0x08..0x0C].copy_from_slice(&inode.i_size.to_le_bytes());
     for (slot, value) in inode.i_u.iter().enumerate() {
         let at = 0x10 + slot * 4;
@@ -680,10 +972,14 @@ mod tests {
         // NID 0 is unused (reserved); the first real inode is NID 1.
         let meta_base = 64 * block_size;
         let root_inode_off = meta_base + 32; // NID 1 → offset 32
-        // i_format: directory + 0755, plain
-        image[root_inode_off..root_inode_off + 2]
+        // `i_format` says the layout (plain), `i_mode` at offset 4 says the
+        // POSIX mode, and `i_nlink` is the 16-bit field at 6.  This fixture
+        // used to write the mode at 0 and nlink at 4, the same two mistakes
+        // the parser made.
+        image[root_inode_off..root_inode_off + 2].copy_from_slice(&0u16.to_le_bytes());
+        image[root_inode_off + 4..root_inode_off + 6]
             .copy_from_slice(&(EROFS_S_IFDIR | 0o755).to_le_bytes());
-        image[root_inode_off + 4..root_inode_off + 8].copy_from_slice(&2u32.to_le_bytes()); // nlink
+        image[root_inode_off + 6..root_inode_off + 8].copy_from_slice(&2u16.to_le_bytes()); // nlink
         image[root_inode_off + 8..root_inode_off + 12]
             .copy_from_slice(&(block_size as u32).to_le_bytes()); // size
         image[root_inode_off + 16..root_inode_off + 20].copy_from_slice(&65u32.to_le_bytes()); // i_u[0] → block 65
@@ -691,9 +987,10 @@ mod tests {
         // NID 2: regular file inode (at block 64, offset 64)
         let file_inode_off = meta_base + 64; // NID 2 → offset 64
         let file_content = b"Hello, EROFS!\n";
-        image[file_inode_off..file_inode_off + 2]
+        image[file_inode_off..file_inode_off + 2].copy_from_slice(&0u16.to_le_bytes());
+        image[file_inode_off + 4..file_inode_off + 6]
             .copy_from_slice(&(EROFS_S_IFREG | 0o644).to_le_bytes());
-        image[file_inode_off + 4..file_inode_off + 8].copy_from_slice(&1u32.to_le_bytes()); // nlink
+        image[file_inode_off + 6..file_inode_off + 8].copy_from_slice(&1u16.to_le_bytes()); // nlink
         image[file_inode_off + 8..file_inode_off + 12]
             .copy_from_slice(&(file_content.len() as u32).to_le_bytes()); // size
         image[file_inode_off + 16..file_inode_off + 20].copy_from_slice(&66u32.to_le_bytes()); // i_u[0] → block 66

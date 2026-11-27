@@ -40,6 +40,7 @@ extern crate std;
 
 pub mod block_cache;
 pub mod btrfs;
+pub mod compress;
 pub mod erofs;
 pub mod exfat;
 pub mod ext4;

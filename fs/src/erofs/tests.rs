@@ -77,13 +77,35 @@ fn put_u64(buf: &mut [u8], off: usize, val: u64) {
 }
 
 /// Write a compact EROFS inode (32 bytes) at the given byte offset.
-fn write_inode(img: &mut [u8], off: usize, format: u16, size: u32, nlink: u32, i_u: &[u32]) {
+///
+/// The fields are the format's own: `i_format`(2) at 0, `i_xattr_icount`(2) at
+/// 2, `i_mode`(2) at 4, `i_nlink`(2) at 6, `i_size`(4) at 8, `i_reserved`(4) at
+/// 12, then the 16-byte union.  This builder used to write the mode at offset
+/// 0 -- as `i_format` -- and the nlink at 4, which put the mode where nlink
+/// belongs; the parser made the same two mistakes, so the fixture and the
+/// reader agreed and neither matched a volume `mkfs.erofs` writes.
+fn write_inode(img: &mut [u8], off: usize, format: u16, size: u32, nlink: u16, i_u: &[u32]) {
     put_u16(img, off, format);
-    put_u32(img, off + 4, nlink);
+    put_u16(img, off + 6, nlink);
     put_u32(img, off + 8, size);
     for (slot, &val) in i_u.iter().enumerate() {
         put_u32(img, off + 16 + slot * 4, val);
     }
+}
+
+/// Write a compact inode whose `i_mode` is the given POSIX mode, which is the
+/// field the parser used to find at offset 0.
+fn write_inode_with_mode(
+    img: &mut [u8],
+    off: usize,
+    layout: u16,
+    mode: u16,
+    size: u32,
+    nlink: u16,
+    i_u: &[u32],
+) {
+    write_inode(img, off, layout, size, nlink, i_u);
+    put_u16(img, off + 4, mode);
 }
 
 fn write_superblock(img: &mut [u8]) {
@@ -100,37 +122,46 @@ fn write_superblock(img: &mut [u8]) {
 
 fn write_inodes(img: &mut [u8]) {
     let meta = META_BLKADDR as usize * BLOCK_SIZE;
-    // NID 1: root directory → data block 65.
-    write_inode(
+    // Every inode here is `FLAT_PLAIN`: its data lives in a block `i_u` points
+    // at, which is the layout the fixture was written for.  The mode is the
+    // separate `i_mode` field at offset 4, and the fixture used to write it as
+    // `i_format` at 0 -- the same mistake the parser made.
+    let plain = 0u16;
+    // NID 1: root directory -> data block 65.
+    write_inode_with_mode(
         img,
         meta + OFF_ROOT,
+        plain,
         EROFS_S_IFDIR | 0o755,
         BLOCK_SIZE as u32,
         2,
         &[65],
     );
-    // NID 2: hello.txt → data block 66.
-    write_inode(
+    // NID 2: hello.txt -> data block 66.
+    write_inode_with_mode(
         img,
         meta + OFF_HELLO,
+        plain,
         EROFS_S_IFREG | 0o644,
         HELLO_CONTENT.len() as u32,
         1,
         &[66],
     );
-    // NID 3: subdir → data block 67.
-    write_inode(
+    // NID 3: subdir -> data block 67.
+    write_inode_with_mode(
         img,
         meta + OFF_SUBDIR,
+        plain,
         EROFS_S_IFDIR | 0o755,
         BLOCK_SIZE as u32,
         2,
         &[67],
     );
-    // NID 4: symlink, target stored inline in i_u.
-    write_inode(
+    // NID 4: symlink, target stored in the union.
+    write_inode_with_mode(
         img,
         meta + OFF_LINK,
+        plain,
         EROFS_S_IFLNK | 0o777,
         LINK_TARGET.len() as u32,
         1,
@@ -138,19 +169,21 @@ fn write_inodes(img: &mut [u8]) {
     );
     let link_off = meta + OFF_LINK + 16;
     img[link_off..link_off + LINK_TARGET.len()].copy_from_slice(LINK_TARGET);
-    // NID 5: large.bin → data blocks 68 and 69.
-    write_inode(
+    // NID 5: large.bin -> data blocks 68 and 69.
+    write_inode_with_mode(
         img,
         meta + OFF_LARGE,
+        plain,
         EROFS_S_IFREG | 0o644,
         LARGE_SIZE as u32,
         1,
         &[68, 69],
     );
-    // NID 6: deep.txt → data block 70.
-    write_inode(
+    // NID 6: deep.txt -> data block 70.
+    write_inode_with_mode(
         img,
         meta + OFF_DEEP,
+        plain,
         EROFS_S_IFREG | 0o644,
         DEEP_CONTENT.len() as u32,
         1,
@@ -500,4 +533,105 @@ mod write_tests {
         let link = volume.lookup("/link").expect("link");
         assert!(matches!(link.write(0, b"x"), Err(Error::InvalidArgument)));
     }
+}
+
+/// Read a volume `mkfs.erofs` made.
+///
+/// The fixtures above are this driver's reading of the format written as
+/// bytes: a compact inode table at block 64, the directory at 65, files at 66
+/// onward.  They are honest -- the builder does not call the reader -- but
+/// `scripts/check-btrfs-image.sh` exists because that shape once passed on a
+/// parser whose fixture omitted the same field, and `scripts/check-exfat-
+/// image.sh` found nine defects behind a suite of exactly this shape.
+///
+/// This one mounts a volume `mkfs.erofs` wrote and compares what the driver
+/// answers against what the host put there: a nested directory, a file larger
+/// than one block, a symlink, and names a case-folded identifier cannot spell.
+/// `scripts/check-erofs-image.sh` makes the volume and the tree; this only
+/// reads.
+#[ignore = "needs a volume mkfs.erofs wrote; scripts/check-erofs-image.sh drives it"]
+#[test]
+fn a_volume_mkfs_erofs_wrote_is_read() {
+    let path = std::env::var("PROTOFIRE_EROFS_IMAGE").expect("the volume path");
+    let image = std::fs::read(&path).expect("read the volume");
+    let device: Arc<dyn block::QueuedBlockDevice> =
+        MemoryBlockDevice::new("mkfs-erofs", image, true);
+    let volume = EroFsVolume::open(device).expect("open a volume mkfs.erofs wrote");
+
+    let mut names = Vec::new();
+    let mut index = 0;
+    loop {
+        match volume.read_dir("/", index) {
+            Ok(entry) => {
+                names.push(entry.name.clone());
+                index += 1;
+            }
+            Err(abi::Error::NotFound) => break,
+            Err(error) => panic!("reading the root answered {error:?}"),
+        }
+    }
+    for expected in ["hello.txt", "big.bin", "link.txt", "sub"] {
+        assert!(
+            names.iter().any(|name| name == expected),
+            "the root listing {names:?} does not carry {expected}"
+        );
+    }
+
+    let hello = volume.lookup("/hello.txt").expect("hello.txt");
+    assert_eq!(hello.kind(), NodeKind::File);
+    let mut buffer = vec![0u8; hello.size()];
+    assert_eq!(
+        hello.read(0, &mut buffer).expect("read hello.txt"),
+        buffer.len()
+    );
+    assert!(
+        std::str::from_utf8(&buffer)
+            .expect("hello.txt is UTF-8")
+            .contains("hello from mkfs.erofs"),
+        "hello.txt holds {:?}",
+        std::str::from_utf8(&buffer).unwrap_or("<not UTF-8>")
+    );
+
+    let deep = volume.lookup("/sub/deep.txt").expect("sub/deep.txt");
+    let mut deep_buffer = vec![0u8; deep.size()];
+    deep.read(0, &mut deep_buffer)
+        .expect("read the nested file");
+    assert!(
+        std::str::from_utf8(&deep_buffer)
+            .expect("deep.txt is UTF-8")
+            .contains("nested"),
+        "the nested file's bytes are not the host's"
+    );
+
+    let link = volume.lookup("/link.txt").expect("link.txt");
+    assert_eq!(link.kind(), NodeKind::Symlink);
+}
+
+/// The file past one block, folded so a wrong extent shows as wrong bytes.
+#[ignore = "needs a volume mkfs.erofs wrote; scripts/check-erofs-image.sh drives it"]
+#[test]
+fn a_multi_block_file_mkfs_erofs_wrote_reads_whole() {
+    let path = std::env::var("PROTOFIRE_EROFS_IMAGE").expect("the volume path");
+    let expected: u64 = std::env::var("PROTOFIRE_EROFS_BIG")
+        .expect("what the big file folds to")
+        .parse()
+        .expect("the host's fold is a number");
+    let image = std::fs::read(&path).expect("read the volume");
+    let device: Arc<dyn block::QueuedBlockDevice> =
+        MemoryBlockDevice::new("mkfs-erofs", image, true);
+    let volume = EroFsVolume::open(device).expect("open a volume mkfs.erofs wrote");
+
+    let big = volume.lookup("/big.bin").expect("big.bin");
+    let mut buffer = vec![0u8; big.size()];
+    let read = big.read(0, &mut buffer).expect("read big.bin");
+    assert_eq!(read, big.size(), "big.bin read short");
+    let folded: u64 = buffer
+        .iter()
+        .enumerate()
+        .map(|(at, &byte)| u64::from(byte) * (at as u64 % 251 + 1))
+        .sum();
+    assert_eq!(
+        folded, expected,
+        "big.bin's bytes are not the host's pattern"
+    );
 }

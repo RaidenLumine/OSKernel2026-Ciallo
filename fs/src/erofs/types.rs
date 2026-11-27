@@ -114,10 +114,25 @@ impl ErofsSuperblock {
         // Reject feature combinations we don't support yet.
         let feature_incompat = u32::from_le_bytes([data[0x50], data[0x51], data[0x52], data[0x53]]);
 
-        // We require the NID table for inode lookup and reject chunked files.
-        if feature_incompat & EROFS_FEATURE_INCOMPAT_NID_TABLE == 0 {
-            return None;
-        }
+        // The NID table is **optional**, and requiring it refused every volume
+        // `mkfs.erofs` makes.
+        //
+        // `EROFS_FEATURE_INCOMPAT_NID_TABLE` (bit 2) chooses where an inode's
+        // address comes from: with the bit set, a separate table translates a
+        // NID to a block; with it clear -- which is what `mkfs.erofs` writes by
+        // default -- the NID *is* the address, and `nid_to_location` already
+        // computes it as `meta_blkaddr + nid * inode_size / block_size`.
+        //
+        // This function used to return `None` unless the bit was set, so a
+        // volume whose `feature_incompat` was `0x0` -- measured on a volume
+        // `mkfs.erofs` made, root nid 36 at byte 1152 carrying a directory
+        // inode with mode `0o40775` -- failed to open with `Unsupported`.  The
+        // address arithmetic was right the whole time; only this guard was
+        // wrong.
+        //
+        // What is still refused is a layout the driver's reader cannot follow,
+        // and chunked files are that: their extents are addressed differently
+        // and `read_file` does not implement the mapping.
         if feature_incompat & EROFS_FEATURE_INCOMPAT_CHUNKED_FILE != 0 {
             return None;
         }
@@ -160,8 +175,27 @@ impl ErofsSuperblock {
     }
 
     /// Validate that root NID is within bounds.
+    /// Whether the root NID names an inode inside the volume.
+    ///
+    /// ## `inos` is a count, and this used to treat it as a NID bound
+    ///
+    /// `s_inos` is how many inodes the volume holds; a NID is not an index into
+    /// them.  Without the NID table, a NID *is* a byte offset into the metadata
+    /// area divided by `inode_size`, so it runs to `blocks * block_size /
+    /// inode_size` and has nothing to do with the count.  Measured on a volume
+    /// `mkfs.erofs` made with five inodes: `root_nid` was 36 and `s_inos` was
+    /// 5, so `36 < 5` was false and every such volume was refused with
+    /// `InvalidArgument` even after the NID-table guard was fixed.
+    ///
+    /// The question that means something is whether the inode the NID names
+    /// lies inside the volume, which is the block's address against `blocks`.
     pub fn validate_root_nid(&self) -> bool {
-        self.root_nid > 0 && (self.root_nid as u64) < self.inos
+        let (blkaddr, offset) = self.nid_to_location(self.root_nid as u32);
+        // A NID of zero is the "no inode" spelling, and an inode whose last
+        // byte is past the volume's end is a record nothing can read back.
+        self.root_nid > 0
+            && blkaddr < self.blocks
+            && offset + EROFS_COMPACT_INODE_SIZE <= self.block_size() as usize
     }
 }
 
@@ -169,21 +203,55 @@ impl ErofsSuperblock {
 
 /// Compact EROFS inode (32 bytes).
 ///
-/// The `i_format` field encodes both the file type (`i_mode & S_IFMT`)
-/// and the data-layout hints (plain, inline, extent, compressed).
+/// The `i_format` field encodes the inode version and the data-layout; the
+/// **mode** is a separate field the driver used to read as this one.
+///
+/// ## The layout, and the two fields the first version had swapped
+///
+/// A compact inode's first sixteen bytes are
+/// `i_format`(2) `i_xattr_icount`(2) `i_mode`(2) `i_nlink`(2)
+/// `i_size`(4) `i_reserved`(4).  `i_format`'s bit 0 is the inode version and
+/// bits 1..=3 are the data layout; `i_mode` is the POSIX mode at **offset 4**.
+///
+/// This struct used to read `i_mode` from offset 0, which is `i_format`, and
+/// the mistake survived because `i_format`'s low bits for an inline inode are
+/// `0b100` -- so `mode & S_IFMT` answered zero for every real inode and the
+/// directory check passed only on the fixture's own spelling.  Measured on a
+/// volume `mkfs.erofs` made: byte 0 was `0x04` and the mode was `0o40775` at
+/// offset 4.
+///
+/// The data layout matters for the same reason.  `mkfs.erofs` writes
+/// `FLAT_INLINE` (2) for every inode it can, which means the file's or the
+/// directory's bytes are stored **immediately after the 32-byte inode** in the
+/// same metadata block rather than behind a block pointer.  This driver only
+/// knew the block-pointer form, so a real volume's root directory read as no
+/// entries.
 #[derive(Debug, Clone)]
 pub(crate) struct ErofsInodeCompact {
+    /// `i_format`: bit 0 is the inode version, bits 1..=3 the data layout.
     pub i_format: u16,
+    /// `i_mode` at offset 4: the POSIX mode, `S_IFMT` in its top four bits.
+    pub i_mode: u16,
     pub i_size: u32,
     /// Format-specific union data (16 bytes).
     pub i_u: [u32; 4],
 }
+
+/// The data layouts `i_format`'s bits 1..=3 can name.
+pub(crate) const EROFS_INODE_LAYOUT_MASK: u16 = 0x000E;
+pub(crate) const EROFS_INODE_LAYOUT_FLAT_PLAIN: u16 = 0;
+pub(crate) const EROFS_INODE_LAYOUT_COMPRESSION_LEGACY: u16 = 1 << 1;
+pub(crate) const EROFS_INODE_LAYOUT_FLAT_INLINE: u16 = 2 << 1;
+pub(crate) const EROFS_INODE_LAYOUT_COMPRESSION: u16 = 3 << 1;
+pub(crate) const EROFS_INODE_LAYOUT_CHUNK_BASED: u16 = 4 << 1;
 
 impl ErofsInodeCompact {
     /// Parse a compact inode from 32 bytes at `offset` within `block`.
     pub fn parse(data: &[u8]) -> Self {
         ErofsInodeCompact {
             i_format: u16::from_le_bytes([data[0x00], data[0x01]]),
+            // `i_mode` at 4, not `i_format` at 0.
+            i_mode: u16::from_le_bytes([data[0x04], data[0x05]]),
             i_size: u32::from_le_bytes([data[0x08], data[0x09], data[0x0A], data[0x0B]]),
             i_u: [
                 u32::from_le_bytes([data[0x10], data[0x11], data[0x12], data[0x13]]),
@@ -194,16 +262,25 @@ impl ErofsInodeCompact {
         }
     }
 
-    /// Return the full `i_format` field which encodes both the file type
-    /// (bits 15:12, using the standard S_IFMT values) and the permission
-    /// bits (bits 11:0).
+    /// The POSIX mode, which is `i_mode`'s own field.
     pub fn mode(&self) -> u16 {
-        self.i_format
+        self.i_mode
     }
 
-    /// Return just the permission bits (lower 12 bits of `i_format`).
+    /// The data layout this inode names.
+    pub fn layout(&self) -> u16 {
+        self.i_format & EROFS_INODE_LAYOUT_MASK
+    }
+
+    /// Whether the data lives immediately after this inode with no block
+    /// pointer, which is the layout `mkfs.erofs` prefers.
+    pub fn is_inline(&self) -> bool {
+        self.layout() == EROFS_INODE_LAYOUT_FLAT_INLINE
+    }
+
+    /// Return just the permission bits (lower 12 bits of `i_mode`).
     pub fn perm(&self) -> u16 {
-        self.i_format & 0x0FFF
+        self.i_mode & 0x0FFF
     }
 
     /// Number of direct block pointers stored in `i_u`.
@@ -414,12 +491,44 @@ mod tests {
         assert!(ErofsSuperblock::parse(&buf).is_none());
     }
 
+    /// A superblock without the NID-table bit is **accepted**, because that
+    /// bit is optional and `mkfs.erofs` leaves it clear.
+    ///
+    /// This test used to assert the opposite -- `parse` answering `None` --
+    /// and that assertion was the defect: measured on a volume `mkfs.erofs`
+    /// made, `feature_incompat` was `0x0` and the driver refused it with
+    /// `Unsupported`, while the root inode sat exactly where `nid_to_location`
+    /// says it would, at byte 1152, carrying a directory inode with mode
+    /// `0o40775`.
+    ///
+    /// What a reader has to keep apart is "the bit is optional" from "an
+    /// unknown feature is ignored".  The bit chooses between two addressing
+    /// schemes and this driver implements the inline one; a bit it does not
+    /// know is a different question, and `chunked_file` below is the one that
+    /// stays refused.
     #[test]
-    fn parse_superblock_rejects_missing_nid_table() {
+    fn parse_superblock_accepts_a_missing_nid_table() {
         let mut buf = vec![0u8; 128];
         buf[0x00..0x04].copy_from_slice(&EROFS_MAGIC.to_le_bytes());
-        // No NID_TABLE feature flag
+        buf[0x0C] = 12; // 4K blocks, so `inode_size` derives
+        // No NID_TABLE feature flag, which is what `mkfs.erofs` writes.
         buf[0x50..0x54].copy_from_slice(&0u32.to_le_bytes());
+        let sb = ErofsSuperblock::parse(&buf).expect("the bit is optional");
+        // And the addressing still computes: a NID is its own offset when the
+        // table is absent, which is the scheme `nid_to_location` spells.
+        assert_eq!(sb.nid_to_location(0), (0, 0));
+    }
+
+    /// A superblock that says `chunked_file` is still refused.
+    ///
+    /// The other half of the pair above: dropping the NID-table requirement
+    /// must not drop every feature check, and chunked files are the one whose
+    /// extents `read_file` cannot map.
+    #[test]
+    fn parse_superblock_rejects_chunked_files() {
+        let mut buf = vec![0u8; 128];
+        buf[0x00..0x04].copy_from_slice(&EROFS_MAGIC.to_le_bytes());
+        buf[0x50..0x54].copy_from_slice(&EROFS_FEATURE_INCOMPAT_CHUNKED_FILE.to_le_bytes());
         assert!(ErofsSuperblock::parse(&buf).is_none());
     }
 
@@ -448,5 +557,251 @@ mod tests {
         let (blk, off) = sb.nid_to_location(128);
         assert_eq!(blk, 65);
         assert_eq!(off, 0);
+    }
+}
+
+// Compressed inodes: the map header, the compact index, and one lcluster.
+
+/// `Z_EROFS_ADVISE_*`: what a compressed inode's index and pcluster carry.
+pub(crate) const Z_EROFS_ADVISE_COMPACTED_2B: u16 = 0x0001;
+pub(crate) const Z_EROFS_ADVISE_BIG_PCLUSTER_1: u16 = 0x0002;
+pub(crate) const Z_EROFS_ADVISE_INLINE_PCLUSTER: u16 = 0x0008;
+pub(crate) const Z_EROFS_ADVISE_FRAGMENT_PCLUSTER: u16 = 0x0020;
+
+/// The `z_erofs_lcluster_index` types, which the compact index packs in two
+/// bits rather than spelling as a whole field.
+pub(crate) const Z_EROFS_LCLUSTER_TYPE_PLAIN: u8 = 0;
+pub(crate) const Z_EROFS_LCLUSTER_TYPE_HEAD1: u8 = 1;
+pub(crate) const Z_EROFS_LCLUSTER_TYPE_NONHEAD: u8 = 2;
+pub(crate) const Z_EROFS_LCLUSTER_TYPE_HEAD2: u8 = 3;
+
+/// `Z_EROFS_LI_D0_CBLKCNT`: this NONHEAD's `lo` is a compressed block count.
+pub(crate) const Z_EROFS_LI_D0_CBLKCNT: u32 = 1 << 11;
+
+/// A compressed inode's eight-byte map header.
+///
+/// It sits at `align8(inode + inode_size + xattr_size)`, and everything after
+/// it is the index.  The fields are the specification's:
+///
+/// ```text
+/// union { __le32 h_fragmentoff; struct { __le16 h_reserved1; __le16 h_idata_size; }; };
+/// __le16 h_advise;
+/// __u8   h_algorithmtype;   /* low nibble HEAD1's algorithm, high nibble HEAD2's */
+/// __u8   h_clusterbits;     /* low nibble: logical cluster bits - blkszbits */
+/// ```
+///
+/// Measured on a volume `mkfs.erofs -zlz4` made: the header read
+/// `h_advise = 0x0001` (`COMPACTED_2B` alone) and both algorithm and cluster
+/// bits zero, which is LZ4 in 4 KiB logical clusters.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ZErofsMapHeader {
+    pub h_idata_size: u16,
+    pub h_advise: u16,
+    pub algorithmtype: u8,
+    pub clusterbits: u8,
+}
+
+impl ZErofsMapHeader {
+    pub fn parse(data: &[u8]) -> Option<Self> {
+        if data.len() < 8 {
+            return None;
+        }
+        Some(Self {
+            // The union's first four bytes: for a tail-packing inode this half
+            // is `h_idata_size`, which is what a reader of a non-fragment
+            // volume needs.
+            h_idata_size: u16::from_le_bytes([data[2], data[3]]),
+            h_advise: u16::from_le_bytes([data[4], data[5]]),
+            algorithmtype: data[6],
+            clusterbits: data[7],
+        })
+    }
+
+    /// Whether the index is the compact, bit-packed form.
+    pub fn compacted_2b(&self) -> bool {
+        self.h_advise & Z_EROFS_ADVISE_COMPACTED_2B != 0
+    }
+
+    /// Whether a pcluster may cover more than one block.
+    pub fn big_pcluster(&self) -> bool {
+        self.h_advise & Z_EROFS_ADVISE_BIG_PCLUSTER_1 != 0
+    }
+
+    /// The compression algorithm byte for a HEAD1 cluster.
+    pub fn algorithm_head1(&self) -> u8 {
+        self.algorithmtype & 0x0F
+    }
+
+    /// The compression algorithm byte for a HEAD2 cluster.
+    pub fn algorithm_head2(&self) -> u8 {
+        (self.algorithmtype >> 4) & 0x0F
+    }
+
+    /// The logical cluster size's shift: the block shift plus this.
+    pub fn lclusterbits(&self, blkszbits: u8) -> u8 {
+        blkszbits + (self.clusterbits & 0x0F)
+    }
+}
+
+/// One logical cluster's decoded index entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Lcluster {
+    /// The first cluster of a compressed pack: `pblk` is where its compressed
+    /// bytes start and `clusterofs` where this cluster's bytes go.
+    Head {
+        clusterofs: u16,
+        pblk: u32,
+        second: bool,
+    },
+    /// A cluster that follows the previous head: `delta` is how many clusters
+    /// back its head is.
+    NonHead { delta: u32 },
+}
+
+/// Decode the compact index's packed 4-byte or 2-byte entries.
+///
+/// The compact form is not an array of structs: it is a stream of
+/// variable-width bit fields inside the index area, with the pack's base block
+/// stored as one `u32` at the **end** of each pack.  The layout is the
+/// specification's:
+///
+/// * a pack is 32 bytes holding `vcnt` entries of `encodebits` bits each, with
+///   the last 4 bytes the base pblk;
+/// * `encodebits = (pack_bits - 32) / vcnt`, so a 4-byte-per-entry pack holds
+///   two entries of 112 bits and a 2-byte one holds sixteen of 12;
+/// * each entry is `lo` in its low `lobits` bits and the type in the two above.
+///
+/// That bit-splitting is why this cannot be read as an array of records, and
+/// why the driver refused compressed inodes outright rather than guess at it.
+pub(crate) struct CompactIndex {
+    /// The index area, **including** the bytes before it in its first
+    /// metadata block.
+    ///
+    /// It starts at the metadata block's beginning rather than at the index's
+    /// first entry, because the compact form's pack boundaries are measured
+    /// from the block's own 32-byte alignment.  A buffer that began at the
+    /// index made every `pos % 32` a different answer than the writer's.
+    pub data: alloc::vec::Vec<u8>,
+    /// The index's first entry, as an offset into `data`.
+    pub start_pack_offset: usize,
+}
+
+impl CompactIndex {
+    /// Read entry `lcn`.
+    ///
+    /// The arithmetic is the specification's `compacted_4b_initial` split: the
+    /// first few entries before the next 32-byte boundary are 4 bytes each,
+    /// then as many whole 16-entry groups of 2 bytes as fit, then 4 again.
+    pub fn entry(&self, lcn: usize, totalidx: usize, lclusterbits: u8) -> Option<Lcluster> {
+        let mut compacted_4b_initial = ((32 - self.start_pack_offset % 32) / 4) & 7;
+        if compacted_4b_initial == 0 {
+            compacted_4b_initial = 8;
+        }
+        let mut lcn = lcn;
+        let mut pos = self.start_pack_offset;
+        let amortizedshift = if lcn >= compacted_4b_initial {
+            pos += compacted_4b_initial * 4;
+            lcn -= compacted_4b_initial;
+            let compacted_2b = if totalidx > compacted_4b_initial {
+                (totalidx - compacted_4b_initial) / 16 * 16
+            } else {
+                0
+            };
+            if lcn < compacted_2b {
+                1
+            } else {
+                pos += compacted_2b * 2;
+                lcn -= compacted_2b;
+                2
+            }
+        } else {
+            2
+        };
+        pos += lcn << amortizedshift;
+
+        let pack = 1usize << amortizedshift;
+        // `vcnt` is not `pack_bytes / pack`: the specification ties it to the
+        // cluster shift as well.  A 4-byte entry packs **two** entries in its
+        // 32-byte pack when the logical cluster is at most 14 bits, and a
+        // 2-byte entry packs **sixteen** when it is at most 12.  A reader that
+        // divided 32 by the entry width got eight and decoded garbage, which is
+        // what the first version of this did.
+        let vcnt = if amortizedshift == 2 && lclusterbits <= 14 {
+            2usize
+        } else if amortizedshift == 1 && lclusterbits <= 12 {
+            16usize
+        } else {
+            return None;
+        };
+        let pack_bytes = vcnt << amortizedshift;
+        let pack_base = pos - pos % pack_bytes;
+        let lobits = core::cmp::max(lclusterbits as u32, 12);
+        let encodebits = (pack_bytes - 4) * 8 / vcnt;
+        let index = (pos - pack_base) >> amortizedshift;
+
+        let bits = self.decode(pack_base, encodebits * index as usize, lobits)?;
+        let lo = bits.0;
+        let kind = bits.1;
+        if kind == Z_EROFS_LCLUSTER_TYPE_NONHEAD {
+            return Some(Lcluster::NonHead {
+                delta: if lo & Z_EROFS_LI_D0_CBLKCNT != 0 {
+                    1
+                } else {
+                    lo
+                },
+            });
+        }
+        // The pblk is the pack's base block plus the number of packs that
+        // precede this entry inside it.
+        //
+        // The base is one `u32` at the **end** of the pack, and it is the
+        // *first* pack's starting block -- so an entry in the third pack of a
+        // file has to add the two packs before it.  The specification's walk
+        // counts those by stepping back through the entries: `nblk` starts at
+        // one, each earlier NONHEAD's `lo` skips `lo` entries, and each entry
+        // the walk lands on is another pack.
+        //
+        // A reader that took the base as the pblk read block zero for the first
+        // pack of every file, which is the superblock; that is what this did
+        // before the walk below.
+        let base_at = pack_base + pack_bytes - 4;
+        let base = u32::from_le_bytes([
+            *self.data.get(base_at)?,
+            *self.data.get(base_at + 1)?,
+            *self.data.get(base_at + 2)?,
+            *self.data.get(base_at + 3)?,
+        ]);
+        let mut nblk = 1u32;
+        let mut back = index;
+        while back > 0 {
+            back -= 1;
+            let (earlier_lo, earlier_kind) = self.decode(pack_base, encodebits * back, lobits)?;
+            if earlier_kind == Z_EROFS_LCLUSTER_TYPE_NONHEAD {
+                if earlier_lo as usize > back {
+                    break;
+                }
+                back -= earlier_lo as usize;
+            }
+            nblk += 1;
+        }
+        Some(Lcluster::Head {
+            clusterofs: lo as u16,
+            pblk: base + nblk,
+            second: kind == Z_EROFS_LCLUSTER_TYPE_HEAD2,
+        })
+    }
+
+    /// Read `lobits + 2` bits at `bit` within the index: `(lo, type)`.
+    fn decode(&self, base: usize, bit: usize, lobits: u32) -> Option<(u32, u8)> {
+        let at = base + bit / 8;
+        let shift = bit % 8;
+        let mut word = 0u32;
+        for i in 0..4usize {
+            word |= u32::from(*self.data.get(at + i).unwrap_or(&0)) << (8 * i);
+        }
+        let value = word >> shift;
+        let lo = value & ((1u32 << lobits) - 1);
+        let kind = (value >> lobits) as u8 & 3;
+        Some((lo, kind))
     }
 }
