@@ -221,11 +221,14 @@ none of which any level names.  The levels being done is not the same as the
 tree being defect-free: four defects were found by reading the kernel, all
 four are fixed, and [Open defects](#open-defects) is where they are recorded.
 
-**One thing on this page is work, and no level names it.**  The device
+**The one item that was work and no level named is closed.**  The device
 lifecycle -- a stick plugged in after the boot, and what happens to it -- is
-[below](#the-device-lifecycle-which-no-level-names).  It is the one item here
-that is neither a level's remainder nor the old tree's absence, and it is work
-because half of it runs and the other half was never decided.
+[below](#the-device-lifecycle-which-no-level-names).  It was the one item here
+that was neither a level's remainder nor the old tree's absence, because the
+namespace half of it had never been decided.
+[RFC 0020](rfcs/0020-mount-a-volume-the-machine-found-after-it-booted.md) took
+the decision and the tree serves it, so what remains below is the record of
+what it decided rather than a schedule.
 
 - **Threads.**  [RFC 0018](rfcs/0018-let-a-process-have-a-second-thread.md) is
   **Implemented**: `ThreadSpawn` starts a second task in the caller's process,
@@ -245,24 +248,25 @@ and so is the last Open item `docs/status.md` carried, that nothing here ran a
 program the tree did not build: `init` now builds six hostile images at run
 time and each is refused for the reason it is malformed.
 
-**What that leaves is not work, except for one thing that is.**  A reader who
-wants the next thing to build is asking a question this page answers in two
-parts: the levels are not a backlog with items left in them, they are
-finished, and what remains of the old tree is the modules this tree has no
-counterpart for, which [Not in this tree](#not-in-this-tree) states with what
-each would take.  The exception is the device lifecycle below, which no level
-ever asked for and the old tree did not do either.
+**What that leaves is not work.**  A reader who wants the next thing to build
+is asking a question this page answers in two parts: the levels are not a
+backlog with items left in them, they are finished, and what remains of the old
+tree is the modules this tree has no counterpart for, which [Not in this
+tree](#not-in-this-tree) states with what each would take.  The device
+lifecycle below used to be the exception and is not one now: RFC 0020 decided
+it and the tree serves the decision.
 
 ### The device lifecycle, which no level names
 
-**This is work, and it is the first item on this page in that category.**  It is
-not a level, because no level was ever asking for it; it is not in [Not in this
-tree](#not-in-this-tree), because the old tree did not do it either.
+**This section is closed.  It is not a level, because no level was ever asking
+for it, and it is not in [Not in this tree](#not-in-this-tree), because the old
+tree did not do it either.**
 
-It splits in two, and the split is the point: **the device half works and the
-namespace half is undecided.**  A stick plugged in after the boot is seen,
-driven, probed and listed.  Nothing mounts it, and the question of who should
-mount it has not been answered.
+It split in two, and both halves work: **a stick plugged in after the boot is
+seen, driven, probed, listed and mounted, and a removal takes the mount before
+it takes the slot.**  The namespace half was undecided when this section was
+written, and [RFC 0020](rfcs/0020-mount-a-volume-the-machine-found-after-it-booted.md)
+answered it: the kernel probes and mounts on the connection.
 
 #### What works, with the line that says so
 
@@ -291,13 +295,14 @@ mount it has not been answered.
   one is the only thing that can say a pulled keyboard is not a keyboard the
   machine keeps forever without hearing.
 - **The volume on the stick is mounted, read and unmounted.**  The format is
-  read from the volume's own superblock, the filesystem is opened by
-  `fs::volume::open`, and the mount point is chosen from what the namespace
-  already holds.  The file the host put on the stick reads back through the
-  mount table, and the mount goes with the slot before the block-device row
-  does.  Evidence: `[usbmsd] fat32 volume mounted at /media/0`,
-  `[usbmsd] /media/0/STICK.TXT reads back from the stick`, and
-  `[usbmsd] the mount at /media/0 went with the slot`.
+  read from the volume's own bytes by `fs::identify::identify_device`, the
+  filesystem is opened by `fs::volume::open`, and the mount point is chosen
+  from what the namespace already holds.  The file the host put on the stick
+  reads back through the mount table, and the mount goes with the slot before
+  the block-device row does.  Evidence:
+  `[usbmsd] fat32 volume mounted at /dev/media/0`,
+  `[usbmsd] /dev/media/0/STICK.TXT reads back from the stick`, and
+  `[usbmsd] the mount at /dev/media/0 went with the slot`.
 
 All six are proved by `cargo xtask hotplug`, which boots a machine, takes the
 stick and the keyboard off the bus through QMP, puts both back, and asserts
@@ -342,21 +347,27 @@ reports nothing at all, because a halted machine has no tick left.
 So `xtask hotplug` is its own command with its own budget, and `check` carries
 none of it.
 
-#### What is not done
+#### What the namespace half now does
+
+**The namespace half works too, and this section used to say it was undecided.**
+The three items below were written as "what is not done" until
+[RFC 0020](rfcs/0020-mount-a-volume-the-machine-found-after-it-booted.md) was
+served; they are the record of what that decision bought, and each carries the
+line that shows it.
 
 - **A volume that appeared is identified and mounted, and a removal unmounts
-  it first.**  `fs::identify` answers the format from the volume's own
-  superblock, `fs::volume::open` opens a device as that format, and
-  `kernel/src/usb_msd.rs` mounts it under `/media/<n>` with the number taken
-  from `MountTable::free_mount_point`.  The removal unmounts **before** the
-  block-device row leaves, so a path never outlives the slot behind it.
-  Evidence: `[usbmsd] fat32 volume mounted at /media/0`,
-  `[usbmsd] /media/0/STICK.TXT reads back from the stick`, and
-  `[usbmsd] the mount at /media/0 went with the slot`, the first and last
-  asserted in the order they must happen.
-  [RFC 0020](rfcs/0020-mount-a-volume-the-machine-found-after-it-booted.md)
-  is the decision, and the stick the machine boots with is mounted too: the
-  device is new to the namespace even when it is not new to the machine.
+  it first.**  `fs::identify::identify_device` answers the format from the
+  volume's own bytes, `fs::volume::open` opens a device as that format, and
+  `kernel/src/usb_msd.rs`'s `mount_what_arrived` mounts it under
+  `/dev/media/<n>` with the number taken from `MountTable::free_mount_point`.
+  The removal unmounts **before** the block-device row leaves, so a path never
+  outlives the slot behind it.  Evidence:
+  `[usbmsd] fat32 volume mounted at /dev/media/0`,
+  `[usbmsd] /dev/media/0/STICK.TXT reads back from the stick`, and
+  `[usbmsd] the mount at /dev/media/0 went with the slot`, the first and last
+  asserted in the order they must happen.  The stick the machine boots with is
+  mounted too: the device is new to the namespace even when it is not new to
+  the machine.
 - **A user could not see the mounted namespace, and now can.**
   `MountTable::read_dir` merges the mounts under a path into that path's
   listing: the directory's own entries first, then one directory entry per
@@ -372,12 +383,17 @@ none of it.
   machine builds.  A directory read of a path this table does not own still
   answers `NotFound`, and a mount's own directory lists its children the same
   way, so the merge is what a listing always was at every level.
-- **`set_device_publisher` has no caller.**  It is `devices/block`'s slot for
-  "hand a found device to whoever owns the device map", and the old tree
-  installed it in its kernel layer with a sink that inserted into a map keyed
-  by device name.  This tree has no such map, so `usb_msd`'s `publish_device`
-  returns `false` on every boot.  That is the absence of a landing site and not
-  a lost device.
+- **`set_device_publisher` has no caller, and that is an answered question,
+  not a gap.**  It is `devices/block`'s slot for "hand a found device to
+  whoever owns the device map", and `usb_msd`'s `publish_device` does return
+  `false` on every boot because nothing installs a sink.  What this tree has
+  instead is the mount itself: `mount_what_arrived` takes the device it just
+  probed and mounts the volume on it, so the device never has to be handed to
+  a map to be used.  `kernel/src/block_devices.rs`'s header states the other
+  half -- `ListBlockDevices` answers in bus order from a list the boot fills,
+  which is a different question from "who owns this device".  The slot stays
+  because a second consumer of a found device would want it; the absence of a
+  caller is the absence of that consumer, not of the mount.
 
 #### What the old tree had, and why "migrating" is the wrong word
 
@@ -440,40 +456,50 @@ the kernel log **inside** `/system`, and this tree mounts the device facts at
 `/dev` is a subtree in the seven, so the view belongs at its root rather than
 under a subtree that `/dev` already describes.
 
-#### The decision, and the order the work falls in
+#### The decision that was taken, and the one thing left in it
 
-**Nothing in this section is owed by a level and nothing blocks one.**  What
-follows is the order the work falls in, with what each step would cost and what
-would prove it.
+**Nothing in this section is owed by a level and nothing blocks one.**
 
 **Done, and each with its evidence:** the list became a set; a removal takes
 its row; the probe runs from a context where it may; the keyboard re-arms.  All
 four are `cargo xtask hotplug`'s assertions.
 
-**Next, and it needs a decision before it needs code: what number answers
-"mount this device".**  `Mount` is served (`kernel/src/process/mount.rs`) and it
-**deliberately takes a filesystem type and not a device path**; its own header
-argues that a `Mount` naming a device would be a caller naming a disk the
-kernel has not probed.  Three shapes exist and none is chosen:
+**Decided and served: the kernel probes and mounts on the connection.**
+[RFC 0020](rfcs/0020-mount-a-volume-the-machine-found-after-it-booted.md) is
+Accepted, and it chose the first of the three shapes this section used to list
+without choosing between.  The reason is the one that section already had:
+`Mount` (`kernel/src/process/mount.rs`) deliberately takes a filesystem type
+and not a device path, because a caller naming a device would be naming a disk
+the kernel has not probed.  Keeping that shape and putting the policy where
+every other mount in this tree lives is what the RFC did.
 
-1. **The kernel probes and mounts on the connection.**  The new device's
-   superblock is read, the filesystem identified, a mount point chosen, and the
-   removal path unmounts.  This keeps `Mount` as it is and puts the policy in
-   the kernel, where every other mount in this tree lives.  It needs `fs` to
-   grow an identification function, which is a pure function over a byte slice
-   and testable on a host.
-2. **`Mount` grows a device-path form.**  That is the shape the module header
-   argues against, so it is a reversal and needs an RFC rather than a commit.
-3. **A program drives it.**  `ListBlockDevices` names the device, and a program
-   asks for a mount.  This needs a way to name a device as a volume, which is
-   the map the old tree had and this one does not.
+The other two shapes are recorded as refused rather than unconsidered.
+`Mount` growing a device-path form is the reversal the module header argues
+against, and a program driving it needs a way to name a device as a volume,
+which is the map this tree does not have and does not need while the kernel is
+the one that probes.
 
-**Before any of them, the visibility problem.**  A mount point nobody can list
-is a mount nobody can find.  Either the root volume carries a directory per
-mount point (so `ls /` lists them), or the tree states that mounts are reached
-by path and not by browsing -- and that is a statement about the product, not a
-line of code.  It comes first because it decides what "the user mounted a
-stick" is supposed to look like.
+What the RFC added to the tree, so a reader can find it: `fs::identify`'s
+`identify_device` (a pure function over a device, which is why the format
+detection is host-testable), `fs::volume::open`, `MountTable::free_mount_point`,
+and `mount_what_arrived` in `kernel/src/usb_msd.rs`.
+
+**The visibility problem is answered too, and it came first for a reason.**
+A mount point nobody can list is a mount nobody can find.
+`MountTable::read_dir` merges the mounts under a path into that path's
+listing, so `ls /` meets `/dev`, `/proc`, `/service` and `/tmp`, and a stick's
+volume appears under `/dev/media` the same way.  The evidence is
+`protofire: the root's listing carries its mounts`, required on all four
+machine builds.
+
+**What is left in this section is one question, and it is about scope rather
+than mechanism.**  `MOUNTED_AT` in `kernel/src/usb_msd.rs` holds **one** mount,
+because the driver carries one stick: one slot, one set of endpoints, one tag.
+A second storage device that appears while the first is mounted is enumerated
+and listed but not mounted, and the header says so.  Whether that is right is
+a product question -- a machine with two sticks, or a stick beside a fixed
+disk that arrives late, would want a set rather than a single entry -- and it
+is not answered here.
 
 ### Open defects
 
