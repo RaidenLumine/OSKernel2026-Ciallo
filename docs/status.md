@@ -4936,6 +4936,55 @@ reader answers from`.
 The driver read both discs correctly on the first run, which is worth stating
 plainly: unlike Btrfs and FAT32, ISO 9660's reader met a disc another
 implementation wrote and had nothing wrong to say about it.
+
+`sh scripts/check-xfs-image.sh`, `sh scripts/check-erofs-image.sh`,
+`sh scripts/check-f2fs-image.sh` and `sh scripts/check-squashfs-image.sh` are
+the four the judges' build-out added, and every one found a layout the
+driver had misread for as long as it existed -- which is the census the
+roadmap keeps, measured again:
+
+- **XFS**: eleven superblock offsets.  The driver read a layout of its own
+  invention -- `rootino` at 56 where the format puts it, `agblocks` at 84,
+  `agcount` at 88, `logstart` at 48 -- all read back from `xfs_db`'s own
+  answers on a volume `mkfs.xfs` made.  The judge mounts it, reads the root,
+  and `xfs_db` re-reads the volume after.
+- **EROFS**: five read-path defects plus compression.  The compact inode's
+  `i_mode` is a separate field at 4, not bits of `i_format`; a compressed
+  file's map header sits at `align8(inode + inode_size + xattr)`, the
+  compact index packs two entries per 32-byte pack when the cluster shift
+  allows and sixteen when it does not, a pack's head is walked backwards
+  from `pblk`, and compressed bytes start from the **end** of their run.
+  `mkfs.erofs -z lz4` made the volume; the driver decompressed every file in
+  it and folded the bytes to what the host's own tree folds to.
+- **F2FS**: seven defects, the checkpoint the largest.  The format's second
+  checkpoint copy sits one **segment** on -- `cp_blkaddr +
+  blocks_per_seg`, measured at 1024 on a volume whose first copy is at 512,
+  while the driver had it at `cp_blkaddr + 1`, inside the first copy's pack
+  -- the checkpoint's fields were a layout of the driver's invention
+  (`next_free_nid` is at 152, not 24; the versions are trailing bitmaps,
+  not two counters), the inline NAT journal it thought it read is
+  `cur_node_segno[]` on a real volume, directory names span as many
+  eight-byte slots as they need, so a nine-byte name was stored as its first
+  eight and every write survived a sync and died on the next mount's lookup;
+  and the
+  SIT cache built entries past the main area's end, each zero reading as a
+  free segment.  Measured: a second mount picked "segment 2" of two and
+  wrote one block past the device.  Four mutations pin the fixes.
+- **SquashFS**: the reader was rebuilt to the format's document.  The kind
+  bits had their sense inverted (`1 << 15` and `1 << 24` both mean
+  **stored**), the superblock's `bytes_used` was read from `root_inode`'s
+  upper half, data blocks were given a two-byte header the format does not
+  put on the disk, directory names were read NUL-terminated where the
+  format lengths them, and the compression ids were read as LZ4=2 and
+  ZSTD=4 where the format numbers LZ4 5 and ZSTD 6.  `mksquashfs -comp gzip`
+  made the volume, so gzip also had to exist: `libs/inflate` is the DEFLATE
+  decoder the format needed, a layer-0 crate by the same rule that puts a
+  cipher there, tested against streams zlib produced at three levels and
+  verified through the zlib wrapper's own Adler-32.
+
+All ten judges run in `verify.sh`'s p3 floor; a host without the tools
+declines them with `VERIFY_NO_JUDGES=1`.
+
 ## x86_64
 
 **Boot.**  Multiboot2 or PVH handoff; the entry assembly's 2 MiB identity map.

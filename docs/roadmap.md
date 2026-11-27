@@ -884,25 +884,24 @@ something about the ten that is true, not because it argues for a cut:
   at `/btrfs`; the other eight are reached from the host suite and from no
   boot.  The other two mounts a boot makes are `pyrofs` at `/` and `/data` and
   `tmpfs` at `/tmp`, and those are this tree's own, not among the ten.
-- **Six have a judge that did not write the volume**: `btrfs check
-  --check-data-csum`, `mkntfs` with `ntfscp`, `mke2fs` with `debugfs` and
-  `e2fsck`, `mkfs.vfat` with `mtools`, `mkfs.exfat` with `fsck.exfat`, and
-  `xorriso` for ISO 9660, behind twelve, two, one, one, one and one ignored
-  tests.  The other four -- `erofs`, `f2fs`, `squashfs` and `xfs` -- are
-  tested against fixtures their own drivers build, which is the shape
-  `scripts/check-ntfs-image.sh` names in its own header as the weakness it
-  was written to remove.  `scripts/check-partition-image.sh` is a seventh
-  judge, and it proves the partition table rather than a format, so it is not
-  counted here.
+- **Every one of the ten has a judge that did not write the volume**:
+  `btrfs check --check-data-csum`, `mkntfs` with `ntfscp`, `mke2fs` with
+  `debugfs` and `e2fsck`, `mkfs.vfat` with `mtools`, `mkfs.exfat` with
+  `fsck.exfat`, `xorriso` for ISO 9660, `mkfs.xfs` with `xfs_db`,
+  `mkfs.erofs` with `dump.erofs`, `mkfs.f2fs` with `fsck.f2fs`, and
+  `mksquashfs` with `unsquashfs`.  `scripts/check-partition-image.sh` proves
+  the partition table rather than a format, so it is not counted here.  All
+  ten run in `verify.sh`'s p3 floor behind eleven ignored tests; a host
+  without the tools declines them with `VERIFY_NO_JUDGES=1`, the way it can
+  decline a boot.
 
-What that measurement argues for is not a cut but a **judge**: a format is
-better proved by the tool that owns it than by a fixture its own driver built,
-and the four without one are where that work lies.  The ISO 9660 judge was the
-one a machine meets first, and it is written: the driver read a Rock Ridge disc
-and a Joliet one `xorriso` made on the first run, which is the good news and
-also the reason its two mutations matter more than a first run usually does --
-see `docs/status.md`.  It is not owed by a level, and no format's absence is a
-plan.
+The measurement is what closed the gap it measured: a format is better proved
+by the tool that owns it than by a fixture its own driver built, and each
+judge found defects its own suite had passed for exactly that reason -- the
+exFAT judge found nine, the XFS judge eleven superblock offsets, the F2FS
+judge a checkpoint layout the driver had invented, the SquashFS judge a
+stored-bit convention the driver had inverted.  What a judge finds is
+`docs/status.md`'s to record.
 
 **The absence one level down is closed.**  There was no partition table
 parser, so even a perfect `ext4` driver could not mount the second partition of

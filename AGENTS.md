@@ -65,11 +65,13 @@ The tiers accumulate: each one runs everything below it and adds its own.
   ignore rule).
 - **`p3`**, clippy in every configuration the tree builds, and the **foreign
   judges**: `scripts/check-<format>-image.sh` for each of btrfs, ext4, fat32,
-  ntfs, iso9660, partition and exfat.  Each mounts a volume that format's own
-  tool made and hands the result to that tool's checker, which is the only
-  reading of a format that cannot be wrong in the same way its fixtures are:
-  `scripts/check-exfat-image.sh` found five defects a suite that built its own
-  fixtures through all of them.  A caller can decline them with
+  ntfs, iso9660, partition, exfat, xfs, erofs, f2fs and squashfs.  Each mounts
+  a volume that format's own tool made and hands the result to that tool's
+  checker, which is the only reading of a format that cannot be wrong in the
+  same way its fixtures are: `scripts/check-exfat-image.sh` found five defects
+  a suite that built its own fixtures through all of them, and the four most
+  recent -- xfs, erofs, f2fs and squashfs -- each found a layout the driver had
+  misread since it was written.  A caller can decline them with
   `VERIFY_NO_JUDGES=1`, which `scripts/ci.sh` does because a runner installs no
   `exfatprogs`; the run then prints that it declined them.
 
