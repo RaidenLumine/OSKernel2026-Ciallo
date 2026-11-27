@@ -2143,3 +2143,87 @@ fn a_two_tree_volume_writes_only_what_both_trees_share() {
     let joliet = joliet_records(&device, JOLIET_ROOT_SECTOR as u32, JOLIET_ROOT_BYTES);
     assert_eq!(joliet[3].data_length, HELLO_CONTENT.len() as u32);
 }
+
+/// The driver reads a disc `xorriso` made, and its names are the ones on it.
+///
+/// Every other test here mounts an image this module builds by hand from the
+/// specification's field offsets, so the reader and the builder came from the
+/// same reading of the same document -- the weakness that let the Btrfs parser
+/// and the FAT32 writer pass suites while being wrong about the format.
+///
+/// This one takes a disc from `xorriso -as mkisofs`, a real tool, with a
+/// directory tree of its own shape: a nested directory, a file with an empty
+/// body, a symlink, and names that a case-folded 8.3 identifier cannot carry.
+/// The names it must find are the ones the host typed, so a reader that
+/// parsed the wrong offset, or that read the primary tree where the Rock Ridge
+/// names live, answers something else.
+///
+/// Driven by `scripts/check-iso9660-image.sh`, which sets the two paths and
+/// runs no test of its own.
+#[ignore = "needs discs xorriso made; scripts/check-iso9660-image.sh drives it"]
+#[test]
+fn a_disc_xorriso_made_is_read() {
+    let plain = std::env::var("PROTOFIRE_ISO9660_ROCKRIDGE").expect("the Rock Ridge disc");
+    let both = std::env::var("PROTOFIRE_ISO9660_JOLIET").expect("the Rock Ridge and Joliet disc");
+
+    // The disc with Rock Ridge only: the POSIX names are in the System Use
+    // area, so a reader that ignores it sees `HELLO.TXT;1` where the host
+    // wrote `hello.txt`.
+    let device: Arc<dyn block::QueuedBlockDevice> = Arc::new(ImageDevice {
+        bytes: std::fs::read(&plain).expect("read the Rock Ridge disc"),
+    });
+    let volume = Iso9660Volume::open(device).expect("a disc xorriso made mounts");
+    assert!(
+        !volume.is_joliet(),
+        "a disc with no supplementary descriptor answers from its primary tree"
+    );
+
+    let hello = volume.lookup("/hello.txt").expect("the host's file");
+    let mut bytes = vec![0u8; hello.size()];
+    let read = hello.read(0, &mut bytes).expect("read the host's file");
+    assert_eq!(
+        &bytes[..read],
+        b"hello from xorriso",
+        "the bytes are the host's"
+    );
+
+    // A nested directory, which is a path the hand-built fixture has too --
+    // but here the extent is the tool's, not this module's arithmetic.
+    let deep = volume.lookup("/sub/deep.txt").expect("the nested file");
+    let mut nested = vec![0u8; deep.size()];
+    let read = deep.read(0, &mut nested).expect("read the nested file");
+    assert_eq!(&nested[..read], b"nested");
+
+    // A file with an empty body.  A reader that answered `NotFound` here, or
+    // that read its length from the wrong field, is a reader a listing would
+    // disagree with.
+    let empty = volume.lookup("/empty.txt").expect("the empty file");
+    assert_eq!(empty.size(), 0, "the host wrote no bytes");
+
+    // The symlink Rock Ridge carries.  A reader that ignored `SL` sees a
+    // regular file whose extent is whatever the tool put in the record.
+    let link = volume.lookup("/link.txt").expect("the symlink");
+    assert_eq!(
+        link.readlink().ok().as_deref(),
+        Some(&b"hello.txt"[..]),
+        "Rock Ridge's target is the one the host made"
+    );
+
+    // And the same disc read through its Joliet tree, whose names are
+    // sixteen-bit and whose tree is a second descriptor.  The driver prefers
+    // the later tree, so this is the one it should have chosen.
+    let device: Arc<dyn block::QueuedBlockDevice> = Arc::new(ImageDevice {
+        bytes: std::fs::read(&both).expect("read the Rock Ridge and Joliet disc"),
+    });
+    let volume = Iso9660Volume::open(device).expect("a Joliet disc mounts");
+    assert!(
+        volume.is_joliet(),
+        "the later usable tree is the one a reader answers from"
+    );
+    let hello = volume
+        .lookup("/hello.txt")
+        .expect("the host's file, from the tree the driver chose");
+    let mut bytes = vec![0u8; hello.size()];
+    let read = hello.read(0, &mut bytes).expect("read it");
+    assert_eq!(&bytes[..read], b"hello from xorriso");
+}

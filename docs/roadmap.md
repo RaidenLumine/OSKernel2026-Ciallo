@@ -858,18 +858,22 @@ something about the ten that is true, not because it argues for a cut:
   at `/btrfs`; the other eight are reached from the host suite and from no
   boot.  The other two mounts a boot makes are `pyrofs` at `/` and `/data` and
   `tmpfs` at `/tmp`, and those are this tree's own, not among the ten.
-- **Four have a judge that did not write the volume**: `btrfs check
+- **Five have a judge that did not write the volume**: `btrfs check
   --check-data-csum`, `mkntfs` with `ntfscp`, `mke2fs` with `debugfs` and
-  `e2fsck`, and `mkfs.vfat` with `mtools`, behind twelve, two, one and one
-  ignored tests.  The other six are tested against fixtures their own drivers
-  build, which is the shape `scripts/check-ntfs-image.sh` names in its own
-  header as the weakness it was written to remove.
+  `e2fsck`, `mkfs.vfat` with `mtools`, and `xorriso` for ISO 9660, behind
+  twelve, two, one, one and one ignored tests.  The other five are tested
+  against fixtures their own drivers build, which is the shape
+  `scripts/check-ntfs-image.sh` names in its own header as the weakness it was
+  written to remove.
 
 What that measurement argues for is not a cut but a **judge**: a format is
 better proved by the tool that owns it than by a fixture its own driver built,
-and the six without one are where that work lies, `iso9660` first because it is
-the one a machine meets before it reaches a filesystem.  It is not owed by a
-level, and no format's absence is a plan.
+and the five without one are where that work lies.  The ISO 9660 judge was the
+one a machine meets first, and it is written: the driver read a Rock Ridge disc
+and a Joliet one `xorriso` made on the first run, which is the good news and
+also the reason its two mutations matter more than a first run usually does --
+see `docs/status.md`.  It is not owed by a level, and no format's absence is a
+plan.
 
 **The absence one level down is closed.**  There was no partition table
 parser, so even a perfect `ext4` driver could not mount the second partition of

@@ -4053,7 +4053,7 @@ the ISO 9660 disc at `/cdrom` and the Btrfs volume the boot builds at
 `/btrfs`.  The rest of the boot's namespace is this tree's own -- PyroFS at
 `/` and `/data`, tmpfs at `/tmp` -- so eight of the ten are reached from the
 host suite and from no boot.  The ten are proven by the host suites and by
-four harnesses that make the volume with the format's own tool, and the
+five harnesses that make the volume with the format's own tool, and the
 evidence is named here so a reader can re-run it rather than take the word
 "ported".
 
@@ -4701,7 +4701,7 @@ boot fail, because the mount then finds a protective MBR where a superblock
 should be.  The writer lives in `fs/src/partition.rs` beside the reader, so one
 opinion about the format writes the table the same crate's reader takes apart.
 
-**Four foreign judges, one per format a boot may meet.**  Each makes a volume
+**Five foreign judges, one per format a boot may meet.**  Each makes a volume
 with the format's own tool, puts bytes in it this tree never wrote, hands it to
 the driver, and lets a foreign implementation judge what comes back.  The shape
 has one argument in all four: every fixture in this tree's suites is written by
@@ -4810,6 +4810,37 @@ interface.  The property the format requires is that the eleven bytes differ,
 so the test now reads them off the disk.  Reverting the uniqueness half fails
 it with `two entries share the short name "ALPHA-~1TXT"`, and reverting the
 8.3 half fails the other new test; both were measured.
+
+`sh scripts/check-iso9660-image.sh` is the fifth, and it is the one whose first
+run **passed**.  Every other ISO 9660 test mounts an image
+`fs/src/iso9660/tests.rs` builds by hand from the specification's field
+offsets, so one reading of one document served as both sides of the question --
+the shape this section keeps finding defects in.  The check makes two discs with
+`xorriso -as mkisofs`, the tool the format's own project maintains, and a tree
+with the shapes a hand-built fixture does not have: a nested directory, a file
+with no bytes, a Rock Ridge symlink, and names a case-folded 8.3 identifier
+cannot spell.
+
+Run here:
+
+```
+iso9660 image check passed: read a Rock Ridge disc and a Joliet one xorriso made, its names, a nested file, an empty file and a symlink target all the host's
+```
+
+**A first run that passes is not a result, so two mutations were run against
+it.**  Emptying the System Use area -- which is what a reader that ignored
+Rock Ridge would do -- fails it with `the host's file: NotFound`, because the
+name the host wrote is only in SUSP.  And making the reader prefer the
+**first** usable tree instead of the last initially **passed**, which was the
+test's own defect rather than the driver's: with Rock Ridge on the same disc
+both trees carry the author's names, so every lookup succeeds whichever tree
+answered.  `Iso9660Volume::is_joliet` now exposes the choice, the test asserts
+it, and the same mutation fails with `the later usable tree is the one a
+reader answers from`.
+
+The driver read both discs correctly on the first run, which is worth stating
+plainly: unlike Btrfs and FAT32, ISO 9660's reader met a disc another
+implementation wrote and had nothing wrong to say about it.
 
 ## x86_64
 

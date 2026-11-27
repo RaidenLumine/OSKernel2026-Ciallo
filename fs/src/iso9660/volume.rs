@@ -146,6 +146,19 @@ impl Iso9660Volume {
     /// is what makes a Joliet disc readable under the names its author meant:
     /// the set puts the primary descriptor first and a supplementary one after
     /// it, and the later one is the tree a reader should see.
+    /// Whether the tree this volume answers from is Joliet's.
+    ///
+    /// A Joliet disc carries two trees over one set of file data, and this
+    /// reader takes the later descriptor, which is the supplementary one.  What
+    /// a caller cannot see otherwise is **which** tree answered: with Rock
+    /// Ridge on the same disc both trees carry the author's names, so every
+    /// lookup succeeds either way and a reader that preferred the primary
+    /// would pass every test a name alone can express.  The foreign-judge test
+    /// asserts this, which is what makes the preference observable.
+    pub fn is_joliet(&self) -> bool {
+        self.tree.joliet
+    }
+
     pub fn open(device: Arc<dyn BlockDevice>) -> Result<Arc<Self>> {
         let mut found: Vec<Tree> = Vec::new();
         let mut selected: Option<(VolumeDescriptor, Tree)> = None;
