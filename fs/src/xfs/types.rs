@@ -76,6 +76,25 @@ pub(super) struct Superblock {
 impl Superblock {
     /// Parse a superblock from its first 512 bytes, or `None` when the
     /// magic does not answer.
+    ///
+    /// ## The offsets, and why the first version had eleven of them wrong
+    ///
+    /// Every field below is read at the byte offset the on-disk layout puts it
+    /// at, and that layout is not the order the field names are usually listed
+    /// in.  The first version read `root_ino` at 8, where `dblocks` lives,
+    /// `ag_count` at 24, where `rextents` lives, and `inode_size` at 100,
+    /// where `versionnum` lives.  Measured against a volume `mkfs.xfs` made,
+    /// it answered `root_ino = 102400` -- the block count, not an inode number
+    /// -- and `ag_count = 0`, which anything dividing by it would have faulted
+    /// on.
+    ///
+    /// Nothing caught it because the suite's fixture wrote the same offsets
+    /// the parser read.  `scripts/check-xfs-image.sh` is what shows it, and
+    /// the values below are that tool's own: on a 400 MiB volume,
+    /// `xfs_db -r -c 'sb 0' -c p` answers `rootino = 128`, `agblocks = 25600`,
+    /// `agcount = 4`, `logstart = 65543`, `logblocks = 16384` and
+    /// `inodesize = 512`, and each of those is what this function reads from
+    /// the offsets written here.
     pub(super) fn parse(buf: &[u8]) -> Option<Self> {
         if buf.len() < 256 {
             return None;
@@ -84,13 +103,20 @@ impl Superblock {
         if magic != XFS_SUPER_MAGIC {
             return None;
         }
-        let versionnum = read_be16(buf, 0x68);
+        // `versionnum` is at 100, and its bit 3 says this is a v5 superblock.
+        // It is a 16-bit field, which is why it is not the 16 bits at 0x68 the
+        // first version read: that offset is inside `fname`.
+        let versionnum = read_be16(buf, 100);
         let is_v5 = versionnum & XFS_SB_VERSION_5 != 0;
-        let features_ro_compat = if buf.len() > 212 {
+        // `sb_features_ro_compat` is at 212 in both generations' byte layout;
+        // only its meaning differs, so this is not gated on `is_v5`.
+        let features_ro_compat = if buf.len() > 216 {
             read_be32(buf, 212)
         } else {
             0
         };
+        // `sb_meta_uuid` is a v5 field at 248, and it is only meaningful when
+        // v5's `features_incompat` says `META_UUID` is in use.
         let mut meta_uuid = [0u8; 16];
         if is_v5 && buf.len() >= 264 {
             meta_uuid.copy_from_slice(&buf[248..264]);
@@ -98,18 +124,30 @@ impl Superblock {
         Some(Self {
             magic,
             block_size: read_be32(buf, 4),
-            blocks_per_ag: read_be32(buf, 20),
-            ag_count: read_be32(buf, 24),
-            root_ino: read_be64(buf, 8),
-            inode_size: read_be16(buf, 100),
-            inodes_per_block: read_be16(buf, 102),
-            features2: read_be32(buf, 114),
-            sector_size: read_be32(buf, 120),
-            log_blocks: read_be32(buf, 148),
-            log_start: read_be64(buf, 140),
+            // `sb_agblocks` at 84, not the `sb_rextsize` at 80 beside it.
+            blocks_per_ag: read_be32(buf, 84),
+            // `sb_agcount` at 88.
+            ag_count: read_be32(buf, 88),
+            // `sb_rootino` at 56: a 64-bit inode number.
+            root_ino: read_be64(buf, 56),
+            // `sb_inodesize` at 104 and `sb_inopblock` at 106, both 16-bit.
+            inode_size: read_be16(buf, 104),
+            inodes_per_block: read_be16(buf, 106),
+            // `sb_features2` at 200.
+            features2: read_be32(buf, 200),
+            // `sb_sectsize` at 102, which is 16 bits and not the 32 at 120
+            // (`sb_blocklog`, `sb_sectlog` and the packing bytes around them).
+            sector_size: u32::from(read_be16(buf, 102)),
+            // `sb_logblocks` at 96 and `sb_logstart` at 48.
+            log_blocks: read_be32(buf, 96),
+            log_start: read_be64(buf, 48),
             versionnum,
-            features_incompat: read_be32(buf, 128),
-            features_log: read_be16(buf, 0xAC),
+            // `sb_features_incompat` at 216, not the `sb_features_compat` at
+            // 208 before it.
+            features_incompat: read_be32(buf, 216),
+            // `sb_features_log_incompat` at 220 is 32 bits; `check_journal`
+            // reads only its low bits, so this keeps the half it asks about.
+            features_log: (read_be32(buf, 220) & 0xFFFF) as u16,
             features_ro_compat,
             sb_meta_uuid: meta_uuid,
         })

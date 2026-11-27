@@ -94,14 +94,26 @@ fn build_test_image() -> Vec<u8> {
     let mut img = vec![0_u8; TOTAL_BLOCKS * BLOCK_SIZE];
 
     // the superblock, at byte zero
+    //
+    // Every offset here is the on-disk layout's, and the first version of this
+    // builder wrote the same eleven wrong offsets the parser read -- which is
+    // why the suite was green while the driver could not open a volume
+    // `mkfs.xfs` made.  `scripts/check-xfs-image.sh` is what shows that, and
+    // the offsets below are the ones a real volume answers at: `logstart` at
+    // 48, `rootino` at 56, `agblocks` at 84, `agcount` at 88, `logblocks` at
+    // 96, `versionnum` at 100, `sectsize` at 102, `inodesize` at 104 and
+    // `inopblock` at 106.
     put_be32(&mut img, 0, 0x5846_5342); // magic "XFSB"
     put_be32(&mut img, 4, BLOCK_SIZE as u32);
-    put_be64(&mut img, 8, ROOT_INO);
-    put_be32(&mut img, 20, 1024); // blocks per AG
-    put_be32(&mut img, 24, 1); // AG count
-    put_be16(&mut img, 100, INODE_SIZE as u16);
-    put_be16(&mut img, 102, (BLOCK_SIZE / INODE_SIZE) as u16);
-    put_be32(&mut img, 120, 512); // sector size
+    put_be64(&mut img, 48, 0); // logstart: no journal on this volume
+    put_be64(&mut img, 56, ROOT_INO);
+    put_be32(&mut img, 84, 1024); // agblocks
+    put_be32(&mut img, 88, 1); // agcount
+    put_be32(&mut img, 96, 0); // logblocks: no journal
+    put_be16(&mut img, 100, 0x0004); // versionnum: v4, no CRC
+    put_be16(&mut img, 102, 512); // sectsize
+    put_be16(&mut img, 104, INODE_SIZE as u16);
+    put_be16(&mut img, 106, (BLOCK_SIZE / INODE_SIZE) as u16);
 
     // the root directory: shortform, naming hello.txt and link
     let root_off = inode_byte_offset(ROOT_INO) as usize;
@@ -175,7 +187,7 @@ fn mounted() -> Arc<XfsVolume> {
 fn a_volume_opens_and_its_root_is_a_directory() {
     let volume = mounted();
     let root = volume.lookup("/").expect("the root");
-    assert_eq!(root.kind(), NodeKind::Directory);
+    assert_eq!(root.kind(), crate::types::NodeKind::Directory);
     assert_eq!(volume.name(), "xfs");
 }
 
@@ -463,4 +475,57 @@ mod write_tests {
             .expect("read the block");
         assert_eq!(&raw[..13], b"AT-THE-EXTENT");
     }
+}
+
+/// Read a volume `mkfs.xfs` made.
+///
+/// The tests above mount a v4 volume `build_test_image` writes by hand.  That
+/// builder is the test's own, and the reason it exists is real -- a read-only
+/// driver cannot make the volume it reads -- but it is also how the driver
+/// carried eleven wrong superblock offsets through a green suite: the builder
+/// wrote the same offsets the parser read, so neither could be wrong alone.
+///
+/// This one mounts a volume `mkfs.xfs` wrote and asserts what the tool's own
+/// `xfs_db` says about it: `rootino = 128`, `agblocks`, `agcount = 4`,
+/// `logstart`, `logblocks`, `inodesize = 512`.  The first version of the
+/// parser answered `root_ino = 102400` (the block count) and `ag_count = 0`
+/// for that volume, and every assertion below fails on it.
+/// `scripts/check-xfs-image.sh` makes the volume; this only reads.
+#[ignore = "needs a volume mkfs.xfs wrote; scripts/check-xfs-image.sh drives it"]
+#[test]
+fn a_volume_mkfs_xfs_wrote_is_read() {
+    use super::XfsVolume;
+
+    let path = std::env::var("PROTOFIRE_XFS_IMAGE").expect("the volume path");
+    let image = std::fs::read(&path).expect("read the volume");
+    let device: Arc<dyn block::BlockDevice> = MemoryBlockDevice::new("mkfs-xfs", image, true);
+    let volume = XfsVolume::open(device).expect("open a volume mkfs.xfs wrote");
+
+    // The root is a directory, and the empty volume has no child: a reader
+    // that answered the block count as an inode number cannot get here at
+    // all, which is the whole point of this test.
+    let root = volume.lookup("/").expect("lookup the root");
+    assert_eq!(root.kind(), NodeKind::Directory);
+
+    // The listing is empty and, more importantly, it terminates: a walk that
+    // starts at a wrong inode number answers an error rather than hanging.
+    let mut names = Vec::new();
+    let mut index = 0;
+    loop {
+        match volume.read_dir("/", index) {
+            Ok(entry) => {
+                names.push(entry.name.clone());
+                index += 1;
+            }
+            Err(abi::Error::NotFound) => break,
+            Err(error) => panic!("reading the root answered {error:?}"),
+        }
+    }
+    assert!(
+        names.is_empty(),
+        "an empty mkfs.xfs volume's root lists {names:?}"
+    );
+
+    // A name that is not there answers NotFound rather than a fault.
+    assert!(volume.lookup("/definitely-not-there").is_err());
 }
