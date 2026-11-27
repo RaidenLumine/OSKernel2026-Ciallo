@@ -221,17 +221,18 @@ impl crate::filesystem::FileSystem for F2fsVolume {
         let dir_nid = self.fs.nat_alloc_nid()?;
         let block_size = self.fs.block_size();
 
-        // The dot entries, whose sizes are the directory's own first size.
+        // The dot entries, in the format's own block layout.
         let mut data_block = alloc::vec![0u8; block_size];
-        let mut offset = 0usize;
-        offset += write_f2fs_dir_entry(dir_nid, ".", F2FS_FT_DIR, 0, &mut data_block[offset..]);
-        write_f2fs_dir_entry(parent_nid, "..", F2FS_FT_DIR, 0, &mut data_block[offset..]);
+        write_f2fs_dir_block(
+            &mut data_block,
+            &[(dir_nid, ".", F2FS_FT_DIR), (parent_nid, "..", F2FS_FT_DIR)],
+        );
 
         let data_phys = self.fs.segment_alloc_block(&data_block)?;
 
         let mut dir_inode = empty_inode(F2FS_S_IFDIR | 0o755);
         dir_inode.i_links = 2;
-        dir_inode.i_size = (dir_entry_size(1) + dir_entry_size(2)) as u64;
+        dir_inode.i_size = block_size as u64;
         dir_inode.i_blocks = (block_size as u64).div_ceil(512);
         dir_inode.i_addr[0] = data_phys;
 

@@ -3,16 +3,16 @@
 //! Making a volume: the on-disk structures a fresh f2fs needs, written onto
 //! a device so [`super::F2fsVolume::open`] can mount it.
 //!
-//! The layout is the smallest the format allows and every field the driver
-//! reads is real: a 4-kilobyte block, two 512-block segments, a
-//! superblock, two checkpoint copies with the newer one winning, one SIT
-//! block, one NAT block, an SSA block, and a root directory whose dot
-//! entries ride in the main area's first two blocks.  A fresh volume's
-//! append writes land in segment zero's third block, which is what makes
-//! the write path's proof self-contained.
+//! The layout is the geometry a `mkfs.f2fs` volume carries, shrunk only in
+//! the main area's segment count: the superblock alone in the volume's
+//! leading segment, then one segment per checkpoint copy, a pair of
+//! segments each for the SIT and the NAT (the paired counts the format's
+//! fields mean), one for the SSA, and the main area's segments after that.
+//! Every area starts on a segment boundary, which is what makes the two
+//! checkpoint copies one segment apart and the derived NAT and SIT sizes
+//! land inside the areas that hold them.
 
 use alloc::vec;
-use alloc::vec::Vec;
 
 use crate::block_cache::BlockCache;
 
@@ -23,7 +23,7 @@ use super::types::*;
 
 /// How many NAT entries a fresh volume's table holds.
 const NAT_ENTRIES: u32 = 64;
-/// How many segments a fresh volume has.
+/// How many segments a fresh volume's main area has.
 const SEGMENTS: u32 = 2;
 
 /// Write a fresh f2fs volume onto `device`.
@@ -32,13 +32,24 @@ pub(super) fn format(cache: &BlockCache) -> Result<()> {
     let blocks_per_seg = 512u32; // 2 ^ log_blocks_per_seg
     let sectors_per_block = (block_size / 512) as u64;
 
-    // The layout: superblock, two checkpoints, SIT, NAT, SSA, main.
-    let cp0_blkaddr: u32 = 1;
-    let cp1_blkaddr: u32 = 2;
-    let sit_blkaddr: u32 = 3;
-    let nat_blkaddr: u32 = 4;
-    let ssa_blkaddr: u32 = 5;
-    let main_blkaddr: u32 = 6;
+    // The layout: the superblock's segment, then a segment per area.
+    //
+    // The segment counts below are not decoration.  The specification derives
+    // the NAT area's size from `segment_count_nat >> 1` segments and the SIT's
+    // from `segment_count_sit >> 1`, so a formatter that declares one segment
+    // for either says its tables are **zero** blocks long, and a reader that
+    // honours the format then builds an empty cache.  This formatter writes one
+    // SIT and one NAT block, so it declares two segments each -- the paired
+    // count the field means -- and the areas each own the segments their count
+    // names, on the boundaries a `mkfs.f2fs` volume places them at.
+    let sb_seg_blocks: u32 = blocks_per_seg; // the leading segment holds the superblock
+    let cp0_blkaddr: u32 = sb_seg_blocks;
+    let cp1_blkaddr: u32 = cp0_blkaddr + blocks_per_seg;
+    let sit_blkaddr: u32 = cp1_blkaddr + blocks_per_seg;
+    let nat_blkaddr: u32 = sit_blkaddr + 2 * blocks_per_seg;
+    let ssa_blkaddr: u32 = nat_blkaddr + 2 * blocks_per_seg;
+    let main_blkaddr: u32 = ssa_blkaddr + blocks_per_seg;
+    let segment0_blkaddr: u32 = cp0_blkaddr;
     let root_inode_block = main_blkaddr;
     let root_data_block = main_blkaddr + 1;
     let total_blocks: u64 = main_blkaddr as u64 + blocks_per_seg as u64 * SEGMENTS as u64;
@@ -66,9 +77,13 @@ pub(super) fn format(cache: &BlockCache) -> Result<()> {
         checksum_offset: 0,
         block_count: total_blocks,
         section_count: SEGMENTS,
-        segment_count: SEGMENTS,
+        segment_count: 2 + 2 + 2 + 1 + SEGMENTS,
+        segment_count_ckpt: 2,
+        segment_count_sit: 2,
+        segment_count_nat: 2,
+        segment_count_ssa: 1,
         segment_count_main: SEGMENTS,
-        segment0_blkaddr: main_blkaddr,
+        segment0_blkaddr,
         cp_blkaddr: cp0_blkaddr,
         sit_blkaddr,
         nat_blkaddr,
@@ -79,27 +94,35 @@ pub(super) fn format(cache: &BlockCache) -> Result<()> {
         meta_ino: 2,
         cp_payload: 0,
         feature: 0,
-        nat_entry_cnt: NAT_ENTRIES,
-        sit_entry_cnt: SEGMENTS,
-        node_count: 1,
     };
-    let mut block = vec![0u8; block_size];
-    write_f2fs_superblock(&sb, &mut block);
-    put_block(cache, 0, &block)?;
+    // The superblock is `F2FS_SUPERBLOCK_SIZE` bytes at `F2FS_SUPER_OFFSET`,
+    // which is 1024 bytes into the volume and runs past block zero's end.  The
+    // format writes it there and the reader looks there, so this writes the two
+    // whole blocks around it.
+    let mut structure = vec![0u8; F2FS_SUPERBLOCK_SIZE];
+    write_f2fs_superblock(&sb, &mut structure);
+    let first = (F2FS_SUPER_OFFSET / block_size) as u32;
+    let in_first = (block_size - F2FS_SUPER_OFFSET % block_size).min(structure.len());
+    let mut whole = vec![0u8; block_size];
+    whole[F2FS_SUPER_OFFSET % block_size..F2FS_SUPER_OFFSET % block_size + in_first]
+        .copy_from_slice(&structure[..in_first]);
+    put_block(cache, first, &whole)?;
+    let rest = &structure[in_first..];
+    if !rest.is_empty() {
+        let mut next = vec![0u8; block_size];
+        next[..rest.len()].copy_from_slice(rest);
+        put_block(cache, first + 1, &next)?;
+    }
 
     // the checkpoints
 
     let cp_winner = F2fsCheckpoint {
         check_ver: 1,
-        nat_ver: 1,
-        sit_ver: 1,
-        next_free_nid: F2FS_NID_ROOT + 1,
+        ckpt_flags: F2FS_CP_UMOUNT_FLAG,
         valid_block_count: 2,
         valid_node_count: 1,
         valid_inode_count: 1,
-        nat_journal_entries: 0,
-        nat_journal: Vec::new(),
-        sit_journal_entries: 0,
+        next_free_nid: F2FS_NID_ROOT + 1,
         cp_copy: 0,
     };
     {
@@ -170,21 +193,15 @@ pub(super) fn format(cache: &BlockCache) -> Result<()> {
     write_f2fs_inode(&root_inode, &mut inode_block);
     put_block(cache, root_inode_block, &inode_block)?;
 
+    // The root's directory block, in the format's own layout: a bitmap, the
+    // slot table, and a name table, with `.` and `..` in the first two slots.
     let mut data_block = vec![0u8; block_size];
-    let mut offset = 0usize;
-    offset += write_f2fs_dir_entry(
-        F2FS_NID_ROOT,
-        ".",
-        F2FS_FT_DIR,
-        0,
-        &mut data_block[offset..],
-    );
-    write_f2fs_dir_entry(
-        F2FS_NID_ROOT,
-        "..",
-        F2FS_FT_DIR,
-        0,
-        &mut data_block[offset..],
+    write_f2fs_dir_block(
+        &mut data_block,
+        &[
+            (F2FS_NID_ROOT, ".", F2FS_FT_DIR),
+            (F2FS_NID_ROOT, "..", F2FS_FT_DIR),
+        ],
     );
     put_block(cache, root_data_block, &data_block)?;
 
@@ -201,7 +218,7 @@ fn empty_root_inode() -> F2fsInode {
         i_uid: 0,
         i_gid: 0,
         i_links: 2,
-        i_size: (dir_entry_size(1) + dir_entry_size(2)) as u64,
+        i_size: F2FS_DEFAULT_BLOCK_SIZE as u64,
         i_blocks: (F2FS_DEFAULT_BLOCK_SIZE as u64).div_ceil(512),
         i_atime: 0,
         i_ctime: 0,

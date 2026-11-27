@@ -10,13 +10,17 @@ use alloc::vec::Vec;
 
 use block::MemoryBlockDevice;
 
+use super::F2fsVolume;
 use crate::filesystem::FileSystem as _;
 use crate::types::NodeKind;
 
-use super::F2fsVolume;
-
-/// How many blocks a test volume has: the main area's two segments.
-const TEST_BLOCKS: usize = (6 + 512 * 2) as usize;
+/// How many blocks a test volume has: the formatter's geometry, mirrored.
+///
+/// The superblock's leading segment, a segment per checkpoint copy, two for
+/// the SIT, two for the NAT, one for the SSA, and the main area's two
+/// segments: the same areas `format.rs` lays down, ten segments of 512
+/// blocks.
+const TEST_BLOCKS: usize = 512 * (1 + 1 + 1 + 2 + 2 + 1) + 512 * 2;
 
 /// A freshly formatted volume, as its raw bytes on an in-memory device.
 fn formatted() -> Arc<MemoryBlockDevice> {
@@ -81,11 +85,13 @@ fn a_written_file_is_the_disks_own_bytes_after_a_remount() {
         volume.sync().expect("a flush");
     }
     // The checkpoint versions on the device, both copies: the sync's
-    // checkpoint is the third (format, create, sync).
+    // checkpoint is the third (format, create, sync).  Copy 0 sits one
+    // segment in, copy 1 the segment after it, at the addresses a
+    // `mkfs.f2fs` volume uses.
     let mut cp0 = [0_u8; 512];
     let mut cp1 = [0_u8; 512];
-    block::BlockDevice::read_blocks(device.as_ref(), 8, &mut cp0).expect("a raw read");
-    block::BlockDevice::read_blocks(device.as_ref(), 16, &mut cp1).expect("a raw read");
+    block::BlockDevice::read_blocks(device.as_ref(), 512 * 8, &mut cp0).expect("a raw read");
+    block::BlockDevice::read_blocks(device.as_ref(), 1024 * 8, &mut cp1).expect("a raw read");
     let ver0 = u64::from_le_bytes([
         cp0[0], cp0[1], cp0[2], cp0[3], cp0[4], cp0[5], cp0[6], cp0[7],
     ]);
@@ -98,30 +104,42 @@ fn a_written_file_is_the_disks_own_bytes_after_a_remount() {
         "checkpoint versions after format(1/0), create(→copy1 ver2), sync(→copy0 ver3)"
     );
 
-    // The NAT area on the device, straight off the interface: nid 4's
-    // entry is eight bytes at offset 32 of NAT block 4 (LBA 32).
+    // The NAT area, by the superblock's own addresses, and one entry read the
+    // way the format lays it out: `version`(1) `ino`(4) `block_addr`(4).
+    let mut superblock = [0_u8; 3024];
+    for i in 0..(3024usize).div_ceil(512) {
+        let mut chunk = [0_u8; 512];
+        block::BlockDevice::read_blocks(device.as_ref(), (2 + i) as u64, &mut chunk)
+            .expect("a raw read");
+        let end = (i * 512 + 512).min(3024);
+        superblock[i * 512..end].copy_from_slice(&chunk[..end - i * 512]);
+    }
+    let nat_blkaddr = u32::from_le_bytes([
+        superblock[84],
+        superblock[85],
+        superblock[86],
+        superblock[87],
+    ]);
     let mut nat = [0_u8; 4096];
     for i in 0..8usize {
         block::BlockDevice::read_blocks(
             device.as_ref(),
-            (4 * 8 + i) as u64,
+            nat_blkaddr as u64 * 8 + i as u64,
             &mut nat[i * 512..(i + 1) * 512],
         )
         .expect("a raw read");
     }
-    // Every NAT entry, on the device.
-    let entries: Vec<u32> = (0..8usize)
-        .map(|nid| {
-            u32::from_le_bytes([
-                nat[nid * 8],
-                nat[nid * 8 + 1],
-                nat[nid * 8 + 2],
-                nat[nid * 8 + 3],
-            ])
-        })
-        .collect();
-    let entry_addr = entries[4];
-    assert_ne!(entry_addr, 0, "nid 4 names a block: entries {entries:?}");
+    // NID 4 is the file the create made: nid 1 is the node inode, 2 the meta
+    // inode and 3 the root, so the first identifier the allocator hands out is
+    // four.
+    let entry_at = 4 * 9;
+    let entry_addr = u32::from_le_bytes([
+        nat[entry_at + 5],
+        nat[entry_at + 6],
+        nat[entry_at + 7],
+        nat[entry_at + 8],
+    ]);
+    assert_ne!(entry_addr, 0, "nid 4 names a block");
 
     // Where the payload landed, by scan.
     let mut data_sector = None;
@@ -172,6 +190,44 @@ fn a_written_file_is_the_disks_own_bytes_after_a_remount() {
         &buffer[..read],
         b"hello from the f2fs write path",
         "the bytes are the ones written, read back through a fresh open"
+    );
+}
+
+/// The checkpoint copy the mount wins decides where the next one lands.
+///
+/// The copies sit one segment apart, and a mount that reads the wrong
+/// address for copy 1 reads a zero version and takes copy 0 even when copy 1
+/// is the newer fact -- this is the mistake the first reader made, reading
+/// copy 1 at `cp_blkaddr + cp_payload + 1`, which on this geometry is inside
+/// copy 0's own pack.  Three flushes put version four on copy 1; the next
+/// mount has to take it and land its own on copy 0, which the device's two
+/// versions then show.
+#[test]
+fn a_checkpoint_that_lands_second_wins_the_next_mount() {
+    let device = formatted();
+    {
+        let volume = mounted(&device);
+        volume.create_file("/first.txt").expect("a create"); // copy 1, ver 2
+        volume.sync().expect("a flush"); // copy 0, ver 3
+        volume.sync().expect("a flush"); // copy 1, ver 4
+    }
+
+    let volume = mounted(&device);
+    volume.create_file("/second.txt").expect("a create"); // copy 0, ver 5
+
+    let mut cp0 = [0_u8; 512];
+    let mut cp1 = [0_u8; 512];
+    block::BlockDevice::read_blocks(device.as_ref(), 512 * 8, &mut cp0).expect("a raw read");
+    block::BlockDevice::read_blocks(device.as_ref(), 1024 * 8, &mut cp1).expect("a raw read");
+    let ver = |raw: &[u8; 512]| {
+        u64::from_le_bytes([
+            raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7],
+        ])
+    };
+    assert_eq!(
+        (ver(&cp0), ver(&cp1)),
+        (5, 4),
+        "copy 1 won the mount, so the next checkpoint landed on copy 0"
     );
 }
 
@@ -356,5 +412,84 @@ fn many_files_read_back_their_own_bytes() {
         let read = node.read(0, &mut buffer).expect("a read");
         let expected = alloc::format!("contents of file {index}");
         assert_eq!(&buffer[..read], expected.as_bytes(), "file {index} moved");
+    }
+}
+
+/// Open a volume `mkfs.f2fs` made and read it.
+///
+/// The tests above format a volume with this module's own formatter and read
+/// it back, which is a real round trip and the one a boot runs -- but both
+/// sides are this tree's reading of the format.  `scripts/check-btrfs-image.sh`
+/// exists because that shape once passed on a parser whose fixture omitted the
+/// same field, and `scripts/check-exfat-image.sh` found nine defects behind a
+/// green suite of exactly this shape.
+///
+/// This one mounts a volume `mkfs.f2fs` wrote and asks the driver what is in
+/// it.  The volume has no file on it -- `mkfs.f2fs` cannot seed one, and
+/// nothing in this tree writes f2fs from userspace -- so what is judged is the
+/// layout: the superblock, the checkpoint pair one segment apart, the NAT, and
+/// the root directory.  The dot entries themselves are checked against the
+/// image's raw bytes, at offsets taken from the format's own definitions, not
+/// through the driver: a listing answers the names a caller made and the
+/// volume's convention filters the dots out, so an empty listing is the
+/// *correct* answer for a childless root, and the judge's job is to prove it
+/// is empty because the tool wrote only dots, not because the walk broke.
+#[ignore = "needs a volume mkfs.f2fs wrote; scripts/check-f2fs-image.sh drives it"]
+#[test]
+fn a_volume_mkfs_f2fs_wrote_is_read() {
+    let path = std::env::var("PROTOFIRE_F2FS_IMAGE").expect("the volume path");
+    let image = std::fs::read(&path).expect("read the volume");
+    let device = MemoryBlockDevice::new("mkfs-f2fs", image.clone(), false);
+    let volume = F2fsVolume::open(device).expect("open a volume mkfs.f2fs wrote");
+
+    // The root is a directory, and the NAT walks to it: mount, superblock,
+    // checkpoint pair and NAT area all had to parse for the walk to land.
+    let root = volume.lookup("/").expect("lookup the root");
+    assert_eq!(root.kind(), NodeKind::Directory);
+
+    // A childless root lists nothing: the dot entries are the format's own
+    // bookkeeping and the listing does not answer them.
+    assert!(
+        volume.read_dir("/", 0).is_err(),
+        "the root lists an entry the volume has no name for"
+    );
+
+    // A name the tool cannot have written is `NotFound`, which proves the
+    // lookup walked the directory rather than answering the first entry.
+    assert!(volume.lookup("/definitely-not-there").is_err());
+
+    // The tool's own bytes, at offsets the kernel's f2fs_fs.h fixes and this
+    // module's constants do not carry: the NAT area's address is superblock
+    // word 84, the root's NAT entry is nine bytes at `nat_blkaddr + 3*9`
+    // with the block address last, the node block's first data pointer is at
+    // inode offset 360, and a dentry block's names sit in their own table
+    // eight bytes per slot after the slot table's 2354 bytes.  The two dot
+    // entries have to be there, in slots 0 and 1, or the empty listing above
+    // would be a broken walk answering a broken volume.
+    let word = |off: usize| {
+        u32::from_le_bytes([image[off], image[off + 1], image[off + 2], image[off + 3]])
+    };
+    let block = 4096usize;
+    let nat_blkaddr = word(1024 + 84) as usize;
+    let nat_entry = nat_blkaddr * block + 3 * 9;
+    let node_block = word(nat_entry + 5) as usize;
+    let root_data_block = word(node_block * block + 360) as usize;
+    let data = &image[root_data_block * block..(root_data_block + 1) * block];
+
+    let bits = |index: usize| data[index / 8] >> (index % 8) & 1 == 1;
+    assert!(
+        bits(0) && bits(1),
+        "the tool's dot entries are in slots 0 and 1"
+    );
+    for (slot, expected) in [(0usize, &b"."[..]), (1usize, &b".."[..])] {
+        let name_at = 2384 + slot * 8;
+        assert_eq!(
+            &data[name_at..name_at + expected.len()],
+            expected,
+            "slot {slot}'s name is the tool's"
+        );
+        let at = 30 + slot * 11;
+        let namelen = u16::from_le_bytes([data[at + 8], data[at + 9]]) as usize;
+        assert_eq!(namelen, expected.len(), "slot {slot}'s name length");
     }
 }

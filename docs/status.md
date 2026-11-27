@@ -4726,8 +4726,10 @@ and mount it, so no test depends on an image nobody rebuilt:
   and the group descriptors so a test needs no host tool, and the JBD2 journal
   replayed and then written; one more is `#[ignore]`d and driven by
   `scripts/check-ext4-image.sh`.
-- `cargo test -p fs f2fs`, 11 tests, the segment, node and data paths plus
-  the two checkpoint copies.
+- `cargo test -p fs f2fs`, 13 tests, the segment, node and data paths plus
+  the two checkpoint copies and the copy the mount hands the next
+  checkpoint to; one more is `#[ignore]`d and driven by
+  `scripts/check-f2fs-image.sh`.
 - `cargo test -p fs fat32` and `exfat`, 9 and 6, including FAT12's 12-bit
   packing written into both FAT copies and exFAT's NoFatChain runs.
 - `cargo test -p fs iso9660`, 92, the write path's stages in the order it

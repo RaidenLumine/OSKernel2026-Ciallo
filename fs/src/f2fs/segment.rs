@@ -34,7 +34,21 @@ impl F2fsFs {
             }
         }
 
-        let phys = self.sb.segment0_blkaddr + *cur_seg * blocks_per_seg + *cur_off as u32;
+        // The main area's first segment, not the volume's first segment.
+        //
+        // `segment0_blkaddr` is where the **checkpoint** area begins, and the
+        // main area begins at `main_blkaddr`; the segments a SIT entry numbers
+        // are the main area's, so the physical address is
+        // `main_blkaddr + segno * blocks_per_seg`.  The kernel spells the same
+        // arithmetic as `SEG0_BLKADDR + SEGS_TO_BLKS(segno + start_segno)` with
+        // `start_segno = (main_blkaddr - segment0_blkaddr) / blocks_per_seg`,
+        // which is the same number.
+        //
+        // Measured on a `mkfs.f2fs` volume: `segment0_blkaddr` is 512 and
+        // `main_blkaddr` 4096, so a writer using `segment0_blkaddr` put data in
+        // the checkpoint area and the two disagreed about where block zero of
+        // the main area was.
+        let phys = self.sb.main_blkaddr + *cur_seg * blocks_per_seg + *cur_off as u32;
 
         self.write_fs_block(phys, data)?;
 
@@ -83,7 +97,9 @@ impl F2fsFs {
     pub(super) fn free_inode_blocks(&self, nid: u32) -> Result<()> {
         let inode = self.read_inode(nid)?;
         let blocks_per_seg = self.sb.blocks_per_seg();
-        let segment0 = self.sb.segment0_blkaddr;
+        // The main area's base, for the reason `segment_alloc_block` gives: a
+        // SIT entry numbers a main-area segment.
+        let segment0 = self.sb.main_blkaddr;
 
         for addr in &inode.i_addr {
             if *addr == F2FS_NULL_ADDR || *addr == F2FS_NEW_ADDR {

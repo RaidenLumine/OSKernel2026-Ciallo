@@ -31,12 +31,27 @@ pub(super) const F2FS_INODE_ATIME_NSEC_OFF: usize = 56;
 pub(super) const F2FS_INODE_CTIME_NSEC_OFF: usize = 60;
 /// Offset of `i_mtime_nsec` (u32).
 pub(super) const F2FS_INODE_MTIME_NSEC_OFF: usize = 64;
-/// Offset of `i_xattr_nid`.
-pub(super) const F2FS_INODE_XATTR_NID_OFF: usize = 72;
+/// Offset of `i_xattr_nid` (u32), which is in the union `i_current_depth`
+/// shares with `i_gc_failures`.
+pub(super) const F2FS_INODE_XATTR_NID_OFF: usize = 76;
 /// Offset of `i_flags`.
-pub(super) const F2FS_INODE_FLAGS_OFF: usize = 76;
+pub(super) const F2FS_INODE_FLAGS_OFF: usize = 80;
 /// Start of the `i_addr` block-pointer array.
-pub(super) const F2FS_INODE_ADDR_OFF: usize = 80;
+///
+/// ## It is 360, and the first version read 80
+///
+/// Everything before `i_addr` is
+/// `i_mode`(2) `i_advise`(1) `i_inline`(1) `i_uid`(4) `i_gid`(4)
+/// `i_links`(4) `i_size`(8) `i_blocks`(8) the three 8-byte times, four
+/// four-byte nano fields, `i_current_depth`(4) `i_xattr_nid`(4) `i_flags`(4)
+/// `i_pino`(4) `i_namelen`(4) **`i_name`(255)** `i_dir_level`(1) and
+/// `i_ext`(12), which is 360 bytes exactly.
+///
+/// The first version read 80, where `i_flags` is, and a directory's data block
+/// therefore came from the file's own name bytes: measured on a `mkfs.f2fs`
+/// volume, the root inode's pointer is 5632 at offset 360 and whatever sat at
+/// 80 was this driver's answer.
+pub(super) const F2FS_INODE_ADDR_OFF: usize = 360;
 
 // The mode word's file-type mask and the types this driver reads.
 
@@ -75,40 +90,67 @@ pub(super) const F2FS_SB_CHECKSUM_OFFSET_OFF: usize = 32;
 pub(super) const F2FS_SB_BLOCK_COUNT_OFF: usize = 36;
 pub(super) const F2FS_SB_SECTION_COUNT_OFF: usize = 44;
 pub(super) const F2FS_SB_SEGMENT_COUNT_OFF: usize = 48;
-pub(super) const F2FS_SB_SEGMENT_COUNT_MAIN_OFF: usize = 52;
-pub(super) const F2FS_SB_SEGMENT0_BLKADDR_OFF: usize = 56;
-pub(super) const F2FS_SB_CP_BLKADDR_OFF: usize = 60;
-pub(super) const F2FS_SB_SIT_BLKADDR_OFF: usize = 64;
-pub(super) const F2FS_SB_NAT_BLKADDR_OFF: usize = 68;
-pub(super) const F2FS_SB_SSA_BLKADDR_OFF: usize = 72;
-pub(super) const F2FS_SB_MAIN_BLKADDR_OFF: usize = 76;
-pub(super) const F2FS_SB_ROOT_INO_OFF: usize = 80;
-pub(super) const F2FS_SB_NODE_INO_OFF: usize = 84;
-pub(super) const F2FS_SB_META_INO_OFF: usize = 88;
-/// `cp_payload`: the fsync-inode blocks between the two checkpoint copies.
-pub(super) const F2FS_SB_CP_PAYLOAD_OFF: usize = 209;
-/// The enabled-features bitmask.
-pub(super) const F2FS_SB_FEATURE_OFF: usize = 277;
-/// NAT entry count (this layout's own field).
-pub(super) const F2FS_SB_NAT_ENTRY_CNT_OFF: usize = 281;
-/// SIT entry count (this layout's own field).
-pub(super) const F2FS_SB_SIT_ENTRY_CNT_OFF: usize = 285;
-/// Total node count (this layout's own field).
-pub(super) const F2FS_SB_NODE_COUNT_OFF: usize = 289;
+pub(super) const F2FS_SB_SEGMENT_COUNT_CKPT_OFF: usize = 52;
+pub(super) const F2FS_SB_SEGMENT_COUNT_SIT_OFF: usize = 56;
+pub(super) const F2FS_SB_SEGMENT_COUNT_NAT_OFF: usize = 60;
+pub(super) const F2FS_SB_SEGMENT_COUNT_SSA_OFF: usize = 64;
+pub(super) const F2FS_SB_SEGMENT_COUNT_MAIN_OFF: usize = 68;
+pub(super) const F2FS_SB_SEGMENT0_BLKADDR_OFF: usize = 72;
+pub(super) const F2FS_SB_CP_BLKADDR_OFF: usize = 76;
+pub(super) const F2FS_SB_SIT_BLKADDR_OFF: usize = 80;
+pub(super) const F2FS_SB_NAT_BLKADDR_OFF: usize = 84;
+pub(super) const F2FS_SB_SSA_BLKADDR_OFF: usize = 88;
+pub(super) const F2FS_SB_MAIN_BLKADDR_OFF: usize = 92;
+pub(super) const F2FS_SB_ROOT_INO_OFF: usize = 96;
+pub(super) const F2FS_SB_NODE_INO_OFF: usize = 100;
+pub(super) const F2FS_SB_META_INO_OFF: usize = 104;
+/// `uuid[16]` at 108, `volume_name` is `__le16[512]` so 1024 bytes at 124,
+/// `extension_count` at 1148, `extension_list[64][8]` at 1152.
+pub(super) const F2FS_SB_CP_PAYLOAD_OFF: usize = 1664;
+/// `version[256]` at 1668 and `init_version[256]` at 1924, so the feature
+/// word is at 2180.
+pub(super) const F2FS_SB_FEATURE_OFF: usize = 2180;
 
-// The checkpoint's field offsets, contiguous.
+/// The superblock's whole on-disk size, from `magic` to `crc`.
+///
+/// It is 3024 bytes, which is past a 1024-byte sector and past the 2048 at
+/// the halfway mark of a 4096-byte block: a reader that took one sector read
+/// `magic` alone and a reader that took the first 1024 read nothing after
+/// `root_ino`.  This is the bound both the parser and the writer use.
+pub(super) const F2FS_SUPERBLOCK_SIZE: usize = 3024;
+
+/// The superblock's byte offset in the volume.
+///
+/// `F2FS_SUPER_OFFSET` in the kernel's own `f2fs_fs.h`, and the driver's first
+/// version read it at zero: measured, the bytes at zero are the start of a
+/// zero-filled block and the superblock's `magic` is the first word of the
+/// block at 1024.
+pub(super) const F2FS_SUPER_OFFSET: usize = 1024;
+
+// The checkpoint's field offsets the driver reads and writes, as `struct
+// f2fs_checkpoint` in the kernel's `include/linux/f2fs_fs.h` packs them.
+// The whole fixed part, for the record: `checkpoint_ver` (u64) at 0,
+// `user_block_count` (u64) at 8, `valid_block_count` (u64) at 16, the three
+// segment policy words at 24..36, the active node segments' numbers at 36
+// and offsets at 68, the data segments' at 84 and 116, `ckpt_flags` at 132,
+// `cp_pack_total_block_count` at 136, `cp_pack_start_sum` at 140, the valid
+// node and inode counts at 144 and 148, `next_free_nid` at 152, the two
+// version bitmap byte sizes at 156 and 160, `checksum_offset` at 164,
+// `elapsed_time` (u64) at 168, `alloc_type[MAX_ACTIVE_LOGS]` at 176, and
+// `sit_nat_version_bitmap` at 192.  The NAT and SIT journals are not in this
+// block at all: they live in the pack's summary blocks.
 
 pub(super) const F2FS_CP_CHECK_VER_OFF: usize = 0;
-pub(super) const F2FS_CP_NAT_VER_OFF: usize = 8;
-pub(super) const F2FS_CP_SIT_VER_OFF: usize = 16;
-pub(super) const F2FS_CP_NEXT_FREE_NID_OFF: usize = 24;
-pub(super) const F2FS_CP_VALID_BLOCK_COUNT_OFF: usize = 28;
-pub(super) const F2FS_CP_VALID_NODE_COUNT_OFF: usize = 32;
-pub(super) const F2FS_CP_VALID_INODE_COUNT_OFF: usize = 36;
-pub(super) const F2FS_CP_NAT_JOURNAL_COUNT_OFF: usize = 40;
-pub(super) const F2FS_CP_SIT_JOURNAL_COUNT_OFF: usize = 44;
-/// Start of the inline NAT journal area, twelve bytes per entry.
-pub(super) const F2FS_CP_NAT_JOURNAL_OFF: usize = 48;
+pub(super) const F2FS_CP_VALID_BLOCK_COUNT_OFF: usize = 16;
+pub(super) const F2FS_CP_CKPT_FLAGS_OFF: usize = 132;
+pub(super) const F2FS_CP_VALID_NODE_COUNT_OFF: usize = 144;
+pub(super) const F2FS_CP_VALID_INODE_COUNT_OFF: usize = 148;
+pub(super) const F2FS_CP_NEXT_FREE_NID_OFF: usize = 152;
+
+/// The checkpoint flags the format defines, as `CP_*_FLAG` in the header.
+pub(super) const F2FS_CP_UMOUNT_FLAG: u32 = 0x0000_0001;
+pub(super) const F2FS_CP_NAT_BITS_FLAG: u32 = 0x0000_0080;
+pub(super) const F2FS_CP_LARGE_NAT_BITMAP_FLAG: u32 = 0x0000_0400;
 
 // The structural numbers the format fixes.
 
@@ -117,11 +159,24 @@ pub(super) const F2FS_DEFAULT_BLOCK_SIZE: usize = 4096;
 /// Direct block addresses stored inline in an inode.
 pub(super) const F2FS_ADDRS_PER_INODE: usize = 923;
 /// A NAT entry's size: block address plus owner inode.
-pub(super) const F2FS_NAT_ENTRY_SIZE: usize = 8;
+/// A NAT entry, as the kernel's `struct f2fs_nat_entry` packs it:
+/// `version`(1) `ino`(4) `block_addr`(4), nine bytes.
+///
+/// The driver's first version used eight and read `block_addr` from offset 0,
+/// so on a real volume every lookup answered its block address as this
+/// driver's reading of the inode number.  Measured on a `mkfs.f2fs` volume:
+/// nid 1's entry is `00 01000000 01000000` and nid 3's is
+/// `00 03000000 00100000`, which is version, inode and block in that order.
+pub(super) const F2FS_NAT_ENTRY_SIZE: usize = 9;
+/// A SIT entry: `vblocks`(2) `valid_map[64]`, which is the format's 66 bytes.
+pub(super) const F2FS_SIT_ENTRY_SIZE: usize = 66;
 /// NAT entries one block holds.
 pub(super) const F2FS_NAT_ENTRIES_PER_BLOCK: usize = F2FS_DEFAULT_BLOCK_SIZE / F2FS_NAT_ENTRY_SIZE;
-/// The most inline NAT journal entries a checkpoint block keeps.
-pub(super) const F2FS_MAX_NAT_JOURNAL_ENTRIES: usize = 512;
+/// The bytes one directory name slot covers, `F2FS_SLOT_LEN`.
+pub(super) const F2FS_SLOT_LEN: usize = 8;
+/// The bytes `i_name` holds, `F2FS_NAME_LEN`: the longest name the format
+/// stores, across as many directory slots as it takes.
+pub(super) const F2FS_NAME_LEN: usize = 255;
 /// The root's NID.
 pub(super) const F2FS_NID_ROOT: u32 = 3;
 /// The block address a hole reads as.

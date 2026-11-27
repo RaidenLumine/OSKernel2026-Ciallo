@@ -41,6 +41,9 @@ pub(super) struct F2fsFs {
     pub(super) cache: BlockCache,
     pub(super) sb: F2fsSuperblock,
     pub(super) checkpoint: Mutex<F2fsCheckpoint>,
+    /// The winning checkpoint pack's raw bytes, `1 + cp_payload` blocks of
+    /// them, which every committed checkpoint patches and re-places.
+    pub(super) cp_raw: Mutex<Vec<u8>>,
     pub(super) nat_cache: Mutex<F2fsNatCache>,
     pub(super) sit_cache: Mutex<F2fsSitCache>,
     pub(super) cur_seg: Mutex<u32>,
@@ -64,8 +67,8 @@ impl F2fsFs {
         let cache = BlockCache::new(device.clone());
 
         let sb = Self::read_superblock(&cache)?;
-        let checkpoint = Self::read_checkpoint(&cache, &sb)?;
-        let nat_cache = Self::init_nat_cache(&cache, &sb, &checkpoint)?;
+        let (checkpoint, cp_raw) = Self::read_checkpoint(&cache, &sb)?;
+        let nat_cache = Self::init_nat_cache(&cache, &sb)?;
         let sit_cache = Self::init_sit_cache(&cache, &sb)?;
         let (cur_seg, cur_off) = Self::find_first_free_segment(&sit_cache);
         let cur_seg_off = cur_off as usize;
@@ -79,6 +82,7 @@ impl F2fsFs {
             cache,
             sb,
             checkpoint: Mutex::new(checkpoint),
+            cp_raw: Mutex::new(cp_raw),
             nat_cache: Mutex::new(nat_cache),
             sit_cache: Mutex::new(sit_cache),
             cur_seg: Mutex::new(cur_seg),
@@ -91,11 +95,21 @@ impl F2fsFs {
         })
     }
 
-    /// Read and validate the superblock from block zero.
+    /// Read and validate the superblock.
+    ///
+    /// It is at `F2FS_SUPER_OFFSET` (1024) and is 3024 bytes long, so it spans
+    /// the first block's second half **and** into the second block: a reader
+    /// that took block zero read `magic` and stopped at `root_ino`, and the
+    /// driver's first version read block zero from byte 0 and found nothing at
+    /// all.  Measured on a `mkfs.f2fs` volume: the bytes at zero are zeroes and
+    /// the magic is the first word of the block at 1024.
     fn read_superblock(cache: &BlockCache) -> Result<F2fsSuperblock> {
         let block_size = F2FS_DEFAULT_BLOCK_SIZE;
-        let sector_count = block_size / DEV_BLOCK_SIZE;
-        let mut buf = vec![0u8; block_size];
+        // Enough blocks to hold the offset plus the whole structure.
+        let needed = F2FS_SUPER_OFFSET + F2FS_SUPERBLOCK_SIZE;
+        let blocks = needed.div_ceil(block_size);
+        let mut buf = vec![0u8; blocks * block_size];
+        let sector_count = buf.len() / DEV_BLOCK_SIZE;
         for i in 0..sector_count {
             cache.read_cached(
                 i as u64,
@@ -103,7 +117,7 @@ impl F2fsFs {
             )?;
         }
 
-        let sb = parse_f2fs_superblock(&buf);
+        let sb = parse_f2fs_superblock(&buf[F2FS_SUPER_OFFSET..]);
         if sb.magic != F2FS_MAGIC {
             return Err(Error::InvalidArgument);
         }
@@ -235,6 +249,9 @@ impl F2fsFs {
         name: &str,
         file_type: u8,
     ) -> Result<()> {
+        if name.len() > F2FS_NAME_LEN {
+            return Err(Error::InvalidArgument);
+        }
         let block_size = self.block_size();
         let mut dir_inode = self.read_inode(dir_nid)?;
         let file_size = dir_inode.file_size();
@@ -244,25 +261,40 @@ impl F2fsFs {
             file_size.div_ceil(block_size as u64) as usize
         };
 
-        let new_entry_size = dir_entry_size(name.len());
-        let hash_code = 0u32;
         let mut buf = vec![0u8; block_size];
+        let geometry = F2fsDentryBlock::for_block(block_size);
+        // A name covers as many slots as its bytes need eight of, so the
+        // block's room is a slot count: the slots every name already in the
+        // block takes, plus the new one's, against the block's slot table.
+        let needed_slots = name.len().div_ceil(F2FS_SLOT_LEN);
 
-        // The last existing block's slack takes the entry when it fits.
+        // A block whose slot table has room takes the entry.
         if num_blocks > 0 && num_blocks <= F2FS_ADDRS_PER_INODE {
             let last_blk_idx = num_blocks - 1;
             let old_phys = dir_inode.i_addr[last_blk_idx];
             if old_phys != F2FS_NULL_ADDR && old_phys != F2FS_NEW_ADDR {
                 self.read_fs_block(old_phys, &mut buf)?;
-
-                let used = Self::dir_block_used_bytes(&buf, block_size);
-                if used + new_entry_size <= block_size {
-                    write_f2fs_dir_entry(child_nid, name, file_type, hash_code, &mut buf[used..]);
-                    // The log-structured append: a new block carries the
-                    // block's own content plus the entry.
-                    let new_phys = self.segment_alloc_block(&buf)?;
+                let mut entries = parse_f2fs_dir_entries(&buf);
+                let used_slots: usize = entries
+                    .iter()
+                    .map(|e| e.name.len().div_ceil(F2FS_SLOT_LEN).max(1))
+                    .sum();
+                if used_slots + needed_slots <= geometry.entries {
+                    entries.push(F2fsDirEntry {
+                        ino: child_nid,
+                        file_type,
+                        name: alloc::string::String::from(name),
+                    });
+                    let refs: alloc::vec::Vec<(u32, &str, u8)> = entries
+                        .iter()
+                        .map(|e| (e.ino, e.name.as_str(), e.file_type))
+                        .collect();
+                    let mut rebuilt = vec![0u8; block_size];
+                    write_f2fs_dir_block(&mut rebuilt, &refs);
+                    // The log-structured append: the block's new content goes
+                    // to a fresh block, and the inode points at it.
+                    let new_phys = self.segment_alloc_block(&rebuilt)?;
                     dir_inode.i_addr[last_blk_idx] = new_phys;
-                    dir_inode.i_size += new_entry_size as u64;
                     self.write_inode(dir_nid, &dir_inode)?;
                     return Ok(());
                 }
@@ -273,23 +305,22 @@ impl F2fsFs {
             return Err(Error::DeviceError);
         }
 
-        // A fresh block, whose one entry is the whole of it.
+        // A fresh block holding the one entry.
         let mut new_block = vec![0u8; block_size];
-        let written = write_f2fs_dir_entry(child_nid, name, file_type, hash_code, &mut new_block);
+        write_f2fs_dir_block(&mut new_block, &[(child_nid, name, file_type)]);
         let new_phys = self.segment_alloc_block(&new_block)?;
 
         dir_inode.i_addr[num_blocks] = new_phys;
-        dir_inode.i_size += written as u64;
+        dir_inode.i_size += block_size as u64;
         self.write_inode(dir_nid, &dir_inode)?;
 
         Ok(())
     }
 
-    /// Remove one entry by name, by zeroing its `ino`, the deletion a
-    /// parse skips, and appending the rewritten block.
+    /// Remove one entry by name, rewriting the block without it.
     pub(super) fn remove_dir_entry(&self, dir_nid: u32, name: &str) -> Result<()> {
         let block_size = self.block_size();
-        let dir_inode = self.read_inode(dir_nid)?;
+        let mut dir_inode = self.read_inode(dir_nid)?;
         let file_size = dir_inode.file_size();
         let num_blocks = if file_size == 0 {
             0
@@ -306,61 +337,28 @@ impl F2fsFs {
             }
             self.read_fs_block(old_phys, &mut buf)?;
 
-            let mut offset = 0usize;
-            let mut found = false;
-            while offset + 13 <= block_size {
-                let rec_len = u16::from_le_bytes([buf[offset], buf[offset + 1]]) as usize;
-                if rec_len < 13 || rec_len == 0 {
-                    break;
-                }
-                let name_len = u16::from_le_bytes([buf[offset + 2], buf[offset + 3]]) as usize;
-                let ino = u32::from_le_bytes([
-                    buf[offset + 9],
-                    buf[offset + 10],
-                    buf[offset + 11],
-                    buf[offset + 12],
-                ]);
-
-                if ino != 0 && name_len == name.len() {
-                    let entry_name = &buf[offset + 13..offset + 13 + name_len];
-                    if entry_name == name.as_bytes() {
-                        // The deletion: the entry's inode number goes to
-                        // zero, which is what a parse skips.
-                        buf[offset + 9] = 0;
-                        buf[offset + 10] = 0;
-                        buf[offset + 11] = 0;
-                        buf[offset + 12] = 0;
-                        found = true;
-                        break;
-                    }
-                }
-                offset += rec_len;
+            // The entry the name names, found by the format's own listing and
+            // rewritten without it.  This used to walk an ext2-shaped record
+            // chain, which no f2fs block has.
+            let entries = parse_f2fs_dir_entries(&buf);
+            if !entries.iter().any(|entry| entry.name == name) {
+                continue;
             }
+            let kept: alloc::vec::Vec<(u32, &str, u8)> = entries
+                .iter()
+                .filter(|entry| entry.name != name)
+                .map(|entry| (entry.ino, entry.name.as_str(), entry.file_type))
+                .collect();
 
-            if found {
-                let new_phys = self.segment_alloc_block(&buf)?;
-                let mut updated_inode = self.read_inode(dir_nid)?;
-                updated_inode.i_addr[blk_idx] = new_phys;
-                self.write_inode(dir_nid, &updated_inode)?;
-                return Ok(());
-            }
+            let mut rebuilt = vec![0u8; block_size];
+            write_f2fs_dir_block(&mut rebuilt, &kept);
+            let new_phys = self.segment_alloc_block(&rebuilt)?;
+            dir_inode.i_addr[blk_idx] = new_phys;
+            self.write_inode(dir_nid, &dir_inode)?;
+            return Ok(());
         }
 
         Err(Error::NotFound)
-    }
-
-    /// The byte offset just past the last valid entry in a raw directory
-    /// block, which is where the next entry appends.
-    fn dir_block_used_bytes(data: &[u8], block_size: usize) -> usize {
-        let mut offset = 0usize;
-        while offset + 13 <= block_size {
-            let rec_len = u16::from_le_bytes([data[offset], data[offset + 1]]) as usize;
-            if rec_len < 13 || rec_len == 0 {
-                break;
-            }
-            offset += rec_len;
-        }
-        offset
     }
 
     // path resolution

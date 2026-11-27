@@ -20,7 +20,23 @@ use super::constants::*;
 
 // the superblock
 
-/// A parsed f2fs superblock, from block zero.
+/// A parsed f2fs superblock, from the volume's `F2FS_SUPER_OFFSET`.
+///
+/// ## The layout is the kernel's, and the first version was a different one
+///
+/// Every offset and every field here is `struct f2fs_super_block` from the
+/// kernel's `include/linux/f2fs_fs.h`, which is the format's own definition.
+/// The first version of this driver read a layout of its own invention: the
+/// superblock at byte 0 instead of 1024, `segment_count_main` where
+/// `segment_count_ckpt` belongs, and three trailing fields -- `nat_entry_cnt`,
+/// `sit_entry_cnt`, `node_count` -- that **do not exist in the format at all**.
+///
+/// Those three are the interesting ones, because they are derivable and the
+/// specification never stores them: the number of NAT entries is a function of
+/// the main area's segments, and the SIT's of the NAT segments.  A reader that
+/// looked for them at invented offsets read zeros, built a zero-entry cache,
+/// and every write failed with an out-of-memory from a table that was empty by
+/// construction.  `scripts/check-f2fs-image.sh` is what showed it.
 #[derive(Debug, Clone)]
 pub(super) struct F2fsSuperblock {
     pub(super) magic: u32,
@@ -36,6 +52,14 @@ pub(super) struct F2fsSuperblock {
     pub(super) block_count: u64,
     pub(super) section_count: u32,
     pub(super) segment_count: u32,
+    /// Segments the checkpoint area owns.
+    pub(super) segment_count_ckpt: u32,
+    /// Segments the SIT area owns.
+    pub(super) segment_count_sit: u32,
+    /// Segments the NAT area owns.
+    pub(super) segment_count_nat: u32,
+    /// Segments the SSA area owns.
+    pub(super) segment_count_ssa: u32,
     pub(super) segment_count_main: u32,
     pub(super) segment0_blkaddr: u32,
     pub(super) cp_blkaddr: u32,
@@ -48,9 +72,6 @@ pub(super) struct F2fsSuperblock {
     pub(super) meta_ino: u32,
     pub(super) cp_payload: u32,
     pub(super) feature: u32,
-    pub(super) nat_entry_cnt: u32,
-    pub(super) sit_entry_cnt: u32,
-    pub(super) node_count: u32,
 }
 
 impl F2fsSuperblock {
@@ -62,6 +83,30 @@ impl F2fsSuperblock {
     /// Blocks per segment: two to the `log_blocks_per_seg`.
     pub(super) fn blocks_per_seg(&self) -> u32 {
         1u32 << self.log_blocks_per_seg
+    }
+
+    /// How many blocks the NAT area covers.
+    ///
+    /// The format does not store this, and the driver's first version invented
+    /// a field for it.  The kernel's `init_node_manager` derives it:
+    /// `segment_count_nat` counts the area's segments **in pairs**, so the
+    /// usable count is half of it, and each segment is `1 <<
+    /// log_blocks_per_seg` blocks.
+    pub(super) fn nat_blocks(&self) -> u32 {
+        (self.segment_count_nat >> 1) * self.blocks_per_seg()
+    }
+
+    /// How many NAT entries fit: eight per block in a 4 KiB block's own
+    /// arithmetic, which the caller's entry size decides.
+    pub(super) fn nat_entry_count(&self) -> usize {
+        (self.nat_blocks() as usize) * (self.block_size() / F2FS_NAT_ENTRY_SIZE)
+    }
+
+    /// How many blocks the SIT area covers, derived the same way: the
+    /// specification's `segment.c` halves `segment_count_sit` for the same
+    /// paired-segment reason.
+    pub(super) fn sit_blocks(&self) -> u32 {
+        (self.segment_count_sit >> 1) * self.blocks_per_seg()
     }
 }
 
@@ -105,6 +150,10 @@ pub(super) fn parse_f2fs_superblock(raw: &[u8]) -> F2fsSuperblock {
         block_count: read_dword(raw, F2FS_SB_BLOCK_COUNT_OFF),
         section_count: read_word(raw, F2FS_SB_SECTION_COUNT_OFF),
         segment_count: read_word(raw, F2FS_SB_SEGMENT_COUNT_OFF),
+        segment_count_ckpt: read_word(raw, F2FS_SB_SEGMENT_COUNT_CKPT_OFF),
+        segment_count_sit: read_word(raw, F2FS_SB_SEGMENT_COUNT_SIT_OFF),
+        segment_count_nat: read_word(raw, F2FS_SB_SEGMENT_COUNT_NAT_OFF),
+        segment_count_ssa: read_word(raw, F2FS_SB_SEGMENT_COUNT_SSA_OFF),
         segment_count_main: read_word(raw, F2FS_SB_SEGMENT_COUNT_MAIN_OFF),
         segment0_blkaddr: read_word(raw, F2FS_SB_SEGMENT0_BLKADDR_OFF),
         cp_blkaddr: read_word(raw, F2FS_SB_CP_BLKADDR_OFF),
@@ -117,9 +166,6 @@ pub(super) fn parse_f2fs_superblock(raw: &[u8]) -> F2fsSuperblock {
         meta_ino: read_word(raw, F2FS_SB_META_INO_OFF),
         cp_payload: read_word(raw, F2FS_SB_CP_PAYLOAD_OFF),
         feature: read_word(raw, F2FS_SB_FEATURE_OFF),
-        nat_entry_cnt: read_word(raw, F2FS_SB_NAT_ENTRY_CNT_OFF),
-        sit_entry_cnt: read_word(raw, F2FS_SB_SIT_ENTRY_CNT_OFF),
-        node_count: read_word(raw, F2FS_SB_NODE_COUNT_OFF),
     }
 }
 
@@ -154,6 +200,10 @@ pub(super) fn write_f2fs_superblock(sb: &F2fsSuperblock, raw: &mut [u8]) {
     write_dword(raw, F2FS_SB_BLOCK_COUNT_OFF, sb.block_count);
     write_word(raw, F2FS_SB_SECTION_COUNT_OFF, sb.section_count);
     write_word(raw, F2FS_SB_SEGMENT_COUNT_OFF, sb.segment_count);
+    write_word(raw, F2FS_SB_SEGMENT_COUNT_CKPT_OFF, sb.segment_count_ckpt);
+    write_word(raw, F2FS_SB_SEGMENT_COUNT_SIT_OFF, sb.segment_count_sit);
+    write_word(raw, F2FS_SB_SEGMENT_COUNT_NAT_OFF, sb.segment_count_nat);
+    write_word(raw, F2FS_SB_SEGMENT_COUNT_SSA_OFF, sb.segment_count_ssa);
     write_word(raw, F2FS_SB_SEGMENT_COUNT_MAIN_OFF, sb.segment_count_main);
     write_word(raw, F2FS_SB_SEGMENT0_BLKADDR_OFF, sb.segment0_blkaddr);
     write_word(raw, F2FS_SB_CP_BLKADDR_OFF, sb.cp_blkaddr);
@@ -166,9 +216,6 @@ pub(super) fn write_f2fs_superblock(sb: &F2fsSuperblock, raw: &mut [u8]) {
     write_word(raw, F2FS_SB_META_INO_OFF, sb.meta_ino);
     write_word(raw, F2FS_SB_CP_PAYLOAD_OFF, sb.cp_payload);
     write_word(raw, F2FS_SB_FEATURE_OFF, sb.feature);
-    write_word(raw, F2FS_SB_NAT_ENTRY_CNT_OFF, sb.nat_entry_cnt);
-    write_word(raw, F2FS_SB_SIT_ENTRY_CNT_OFF, sb.sit_entry_cnt);
-    write_word(raw, F2FS_SB_NODE_COUNT_OFF, sb.node_count);
 }
 
 // NAT entries
@@ -185,15 +232,16 @@ pub(super) struct F2fsNatEntry {
 /// Parse a NAT entry from eight raw bytes.
 pub(super) fn parse_nat_entry(raw: &[u8]) -> F2fsNatEntry {
     F2fsNatEntry {
-        block_addr: u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]),
-        ino: u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]),
+        block_addr: u32::from_le_bytes([raw[5], raw[6], raw[7], raw[8]]),
+        ino: u32::from_le_bytes([raw[1], raw[2], raw[3], raw[4]]),
     }
 }
 
 /// Serialise a NAT entry into eight bytes.
 pub(super) fn write_nat_entry(entry: &F2fsNatEntry, raw: &mut [u8]) {
-    raw[0..4].copy_from_slice(&entry.block_addr.to_le_bytes());
-    raw[4..8].copy_from_slice(&entry.ino.to_le_bytes());
+    raw[0] = 0; // version
+    raw[1..5].copy_from_slice(&entry.ino.to_le_bytes());
+    raw[5..9].copy_from_slice(&entry.block_addr.to_le_bytes());
 }
 
 // SIT entries
@@ -252,92 +300,67 @@ pub(super) fn write_sit_entry(entry: &F2fsSitEntry, raw: &mut [u8]) {
 
 // the checkpoint
 
-/// A parsed checkpoint: the versions, the allocator hints, the valid
-/// counts, and the inline NAT journal.
+/// A parsed checkpoint: the fields the driver reads and writes, each at the
+/// offset `struct f2fs_checkpoint` in the kernel's `include/linux/f2fs_fs.h`
+/// packs it.
+///
+/// ## The first version invented a layout the format does not have
+///
+/// It read `nat_ver` and `sit_ver` at 8 and 16 -- fields that **do not
+/// exist**: the checkpoint has one `checkpoint_ver` and keeps its NAT and
+/// SIT version *bitmaps* in the trailing bytes, not two counters in the
+/// header.  It read `next_free_nid` at 24, which is `rsvd_segment_count`,
+/// and an inline NAT journal at 48, where `cur_node_segno[]` lives.  On a
+/// `mkfs.f2fs` volume that read a journal count of one out of the active
+/// node segment's number and an entry whose NID was `0xFFFFFFFF` out of
+/// padding, and every mount then ran one bogus journal step over the NAT.
+/// The format's journal is not here at all: it lives in the pack's summary
+/// blocks (`cp_pack_start_sum` on), which this driver does not read.
 #[derive(Debug, Clone)]
 pub(super) struct F2fsCheckpoint {
     /// The checkpoint's version, monotonic, larger is newer.
     pub(super) check_ver: u64,
-    pub(super) nat_ver: u64,
-    pub(super) sit_ver: u64,
-    /// The allocator's hint for the next free NID.
-    pub(super) next_free_nid: u32,
-    pub(super) valid_block_count: u32,
+    /// The flags word: `CP_UMOUNT_FLAG` and friends.
+    pub(super) ckpt_flags: u32,
+    pub(super) valid_block_count: u64,
     pub(super) valid_node_count: u32,
     pub(super) valid_inode_count: u32,
-    /// How many NAT journal entries this checkpoint carries.
-    pub(super) nat_journal_entries: u32,
-    /// The inline NAT journal: recent NAT updates batched into the CP block.
-    pub(super) nat_journal: Vec<NatJournalEntry>,
-    /// How many SIT journal entries this checkpoint names.
-    pub(super) sit_journal_entries: u32,
+    /// The allocator's hint for the next free NID.
+    pub(super) next_free_nid: u32,
     /// Which checkpoint copy (0 or 1) won.
     pub(super) cp_copy: u8,
 }
 
-/// One inline NAT journal entry, twelve bytes on the disk.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct NatJournalEntry {
-    pub(super) nid: u32,
-    pub(super) ne: F2fsNatEntry,
-}
-
-/// Parse a checkpoint from a raw CP block.
+/// Parse a checkpoint from a raw CP pack.
 ///
 /// `cp_copy` names which copy this is, for the toggle the writer uses.
 pub(super) fn parse_f2fs_checkpoint(raw: &[u8], cp_copy: u8) -> F2fsCheckpoint {
-    let nat_journal_entries =
-        read_word(raw, F2FS_CP_NAT_JOURNAL_COUNT_OFF).min(F2FS_MAX_NAT_JOURNAL_ENTRIES as u32);
-    let mut nat_journal = Vec::with_capacity(nat_journal_entries as usize);
-    let mut offset = F2FS_CP_NAT_JOURNAL_OFF;
-    for _ in 0..nat_journal_entries {
-        if offset + 12 > raw.len() {
-            break;
-        }
-        let nid = read_word(raw, offset);
-        let ne = parse_nat_entry(&raw[offset + 4..offset + 12]);
-        nat_journal.push(NatJournalEntry { nid, ne });
-        offset += 12;
-    }
-
     F2fsCheckpoint {
         check_ver: read_dword(raw, F2FS_CP_CHECK_VER_OFF),
-        nat_ver: read_dword(raw, F2FS_CP_NAT_VER_OFF),
-        sit_ver: read_dword(raw, F2FS_CP_SIT_VER_OFF),
-        next_free_nid: read_word(raw, F2FS_CP_NEXT_FREE_NID_OFF),
-        valid_block_count: read_word(raw, F2FS_CP_VALID_BLOCK_COUNT_OFF),
+        ckpt_flags: read_word(raw, F2FS_CP_CKPT_FLAGS_OFF),
+        valid_block_count: read_dword(raw, F2FS_CP_VALID_BLOCK_COUNT_OFF),
         valid_node_count: read_word(raw, F2FS_CP_VALID_NODE_COUNT_OFF),
         valid_inode_count: read_word(raw, F2FS_CP_VALID_INODE_COUNT_OFF),
-        nat_journal_entries: read_word(raw, F2FS_CP_NAT_JOURNAL_COUNT_OFF),
-        nat_journal,
-        sit_journal_entries: read_word(raw, F2FS_CP_SIT_JOURNAL_COUNT_OFF),
+        next_free_nid: read_word(raw, F2FS_CP_NEXT_FREE_NID_OFF),
         cp_copy,
     }
 }
 
-/// Serialise a checkpoint into a raw CP block.
+/// Write the driver's own checkpoint fields into a zeroed CP block.
+///
+/// This is for a volume with no previous checkpoint to preserve -- the
+/// formatter's two fresh copies.  A checkpoint this driver *commits* goes
+/// through [`super::checkpoint::patch_checkpoint`], which keeps every field
+/// the driver does not own -- `user_block_count`, the segment policy, the
+/// active segment tables, the version bitmaps -- exactly as the winning
+/// pack held them, the way a read-modify-write keeps the volume's own facts.
 pub(super) fn write_f2fs_checkpoint(cp: &F2fsCheckpoint, raw: &mut [u8]) {
     write_dword(raw, F2FS_CP_CHECK_VER_OFF, cp.check_ver);
-    write_dword(raw, F2FS_CP_NAT_VER_OFF, cp.nat_ver);
-    write_dword(raw, F2FS_CP_SIT_VER_OFF, cp.sit_ver);
-    write_word(raw, F2FS_CP_NEXT_FREE_NID_OFF, cp.next_free_nid);
-    write_word(raw, F2FS_CP_VALID_BLOCK_COUNT_OFF, cp.valid_block_count);
+    write_word(raw, F2FS_CP_CKPT_FLAGS_OFF, cp.ckpt_flags);
+    write_dword(raw, F2FS_CP_VALID_BLOCK_COUNT_OFF, cp.valid_block_count);
     write_word(raw, F2FS_CP_VALID_NODE_COUNT_OFF, cp.valid_node_count);
     write_word(raw, F2FS_CP_VALID_INODE_COUNT_OFF, cp.valid_inode_count);
-
-    let nat_count = cp.nat_journal.len() as u32;
-    write_word(raw, F2FS_CP_NAT_JOURNAL_COUNT_OFF, nat_count);
-    let mut offset = F2FS_CP_NAT_JOURNAL_OFF;
-    for entry in &cp.nat_journal {
-        if offset + 12 > raw.len() {
-            break;
-        }
-        write_word(raw, offset, entry.nid);
-        write_nat_entry(&entry.ne, &mut raw[offset + 4..offset + 12]);
-        offset += 12;
-    }
-
-    write_word(raw, F2FS_CP_SIT_JOURNAL_COUNT_OFF, cp.sit_journal_entries);
+    write_word(raw, F2FS_CP_NEXT_FREE_NID_OFF, cp.next_free_nid);
 }
 
 // the inode
@@ -468,74 +491,156 @@ pub(super) struct F2fsDirEntry {
 /// The record is thirteen bytes of header plus the name, aligned to four:
 /// `rec_len`, `name_len`, `file_type`, `hash`, `ino`, then the name.  An
 /// entry whose `ino` is zero is deleted, and skipped.
-pub(super) fn parse_f2fs_dir_entries(data: &[u8]) -> Vec<F2fsDirEntry> {
-    let mut entries = Vec::new();
-    let mut offset = 0usize;
+/// The layout of one directory block, as the specification defines it.
+///
+/// ```text
+/// +--------+----------+-------------------+-----------------------+
+/// | bitmap | reserved | dir_entry[entries]| filename[entries][8] |
+/// +--------+----------+-------------------+-----------------------+
+/// ```
+///
+/// where `entries = (8 * blocksize) / ((11 + 8) * 8 + 1)`,
+/// `bitmap_size = ceil(entries / 8)` and `reserved = blocksize - bitmap_size -
+/// 19 * entries`.
+///
+/// ## The driver's first reader was a different format entirely
+///
+/// It walked the block as a chain of `rec_len`-tagged records -- the ext2
+/// layout -- and read `ino` from offset 9 of each.  No f2fs volume has that
+/// shape: measured on one `mkfs.f2fs` made, the block's first 27 bytes are a
+/// bitmap, the entries start at 30, and the names are in a table of their own
+/// at 2384.  A reader of the ext2 shape found a first "record" whose length was
+/// the bitmap's low half and a name that was part of another entry's inode
+/// number, and the root directory listed nothing.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct F2fsDentryBlock {
+    pub entries: usize,
+    pub bitmap_size: usize,
+    pub entries_offset: usize,
+    pub names_offset: usize,
+}
 
-    while offset + 13 <= data.len() {
-        let rec_len = u16::from_le_bytes([data[offset], data[offset + 1]]) as usize;
-        if rec_len < 13 || rec_len == 0 {
+impl F2fsDentryBlock {
+    /// The geometry of a directory block of `block_size` bytes.
+    pub fn for_block(block_size: usize) -> Self {
+        const SIZE_OF_DIR_ENTRY: usize = 11;
+        const F2FS_SLOT_LEN: usize = 8;
+        let entries = (8 * block_size) / ((SIZE_OF_DIR_ENTRY + F2FS_SLOT_LEN) * 8 + 1);
+        let bitmap_size = entries.div_ceil(8);
+        let reserved = block_size - bitmap_size - (SIZE_OF_DIR_ENTRY + F2FS_SLOT_LEN) * entries;
+        let entries_offset = bitmap_size + reserved;
+        let names_offset = entries_offset + SIZE_OF_DIR_ENTRY * entries;
+        Self {
+            entries,
+            bitmap_size,
+            entries_offset,
+            names_offset,
+        }
+    }
+
+    /// Whether slot `index` holds an entry, per the block's bitmap.
+    fn occupied(&self, data: &[u8], index: usize) -> bool {
+        let byte = index / 8;
+        if byte >= self.bitmap_size {
+            return false;
+        }
+        data[byte] >> (index % 8) & 1 != 0
+    }
+}
+
+/// How many slots a name of `name_len` bytes covers, the format's
+/// `GET_DENTRY_SLOTS`: the name's bytes spread over consecutive eight-byte
+/// slots, each with its own bitmap bit.
+fn dentry_slots(name_len: usize) -> usize {
+    name_len.div_ceil(F2FS_SLOT_LEN)
+}
+
+/// Parse a directory block into its entries, in slot order.
+///
+/// The walk is the kernel's `find_in_block`: an occupied slot whose record
+/// has a name length is an entry, and the cursor jumps the name's whole slot
+/// span; an occupied slot with a zero name length is a continuation slot or
+/// a deleted entry, and costs one slot.  A name's bytes run from its first
+/// slot's name-table row across as many rows as the length needs, which is
+/// why `hello.txt` reads whole and not as the eight bytes one slot covers.
+pub(super) fn parse_f2fs_dir_entries(data: &[u8]) -> Vec<F2fsDirEntry> {
+    let geometry = F2fsDentryBlock::for_block(data.len());
+    let mut entries = Vec::new();
+    let mut slot = 0;
+
+    while slot < geometry.entries {
+        if !geometry.occupied(data, slot) {
+            slot += 1;
+            continue;
+        }
+        let at = geometry.entries_offset + slot * 11;
+        if at + 11 > data.len() {
             break;
         }
-        let name_len = u16::from_le_bytes([data[offset + 2], data[offset + 3]]) as usize;
-        let file_type = data[offset + 4];
-        let ino = u32::from_le_bytes([
-            data[offset + 9],
-            data[offset + 10],
-            data[offset + 11],
-            data[offset + 12],
-        ]);
-
-        if ino != 0 && name_len <= rec_len.saturating_sub(13) {
-            let name_end = offset + 13 + name_len;
-            if name_end <= data.len() {
-                let name_bytes = &data[offset + 13..name_end];
-                let name = String::from_utf8_lossy(name_bytes).to_string();
-                entries.push(F2fsDirEntry {
-                    ino,
-                    file_type,
-                    name,
-                });
-            }
+        let ino = u32::from_le_bytes([data[at + 4], data[at + 5], data[at + 6], data[at + 7]]);
+        let name_len = u16::from_le_bytes([data[at + 8], data[at + 9]]) as usize;
+        let file_type = data[at + 10];
+        // A name length of zero marks the continuation slots of the name
+        // before this one, and a deleted entry; either way one slot moves
+        // the cursor, exactly as the kernel's walk does.
+        if name_len == 0 {
+            slot += 1;
+            continue;
         }
-
-        offset += rec_len;
+        if ino == 0 || name_len > F2FS_NAME_LEN {
+            slot += dentry_slots(name_len.max(1));
+            continue;
+        }
+        let name_at = geometry.names_offset + slot * F2FS_SLOT_LEN;
+        if name_at + name_len > data.len() {
+            break;
+        }
+        entries.push(F2fsDirEntry {
+            ino,
+            file_type,
+            name: String::from_utf8_lossy(&data[name_at..name_at + name_len]).to_string(),
+        });
+        slot += dentry_slots(name_len);
     }
 
     entries
 }
 
-/// The on-disk size of a directory entry: thirteen bytes plus the name,
-/// aligned to four.
-pub(super) fn dir_entry_size(name_len: usize) -> usize {
-    let raw = 13usize + name_len;
-    (raw + 3) & !3
-}
+/// Serialise a whole directory block holding `entries`, answering the bytes.
+///
+/// The block is written from scratch rather than appended to: the format's slot
+/// table and its name table have to stay the same length, so a caller with a
+/// new listing writes the block it wants.  Every entry takes the slots its
+/// name covers: the record sits in the first one, the name's bytes run across
+/// all of them, and each gets its bitmap bit, so the slot cursor the parser
+/// walks is the one this write laid down.
+pub(super) fn write_f2fs_dir_block(data: &mut [u8], entries: &[(u32, &str, u8)]) -> usize {
+    let geometry = F2fsDentryBlock::for_block(data.len());
+    data.fill(0);
 
-/// Serialise one directory entry, answering the bytes it wrote.
-pub(super) fn write_f2fs_dir_entry(
-    ino: u32,
-    name: &str,
-    file_type: u8,
-    hash_code: u32,
-    buf: &mut [u8],
-) -> usize {
-    let name_bytes = name.as_bytes();
-    let name_len = name_bytes.len();
-    let rec_len = dir_entry_size(name_len);
-
-    buf[0..2].copy_from_slice(&(rec_len as u16).to_le_bytes());
-    buf[2..4].copy_from_slice(&(name_len as u16).to_le_bytes());
-    buf[4] = file_type;
-    buf[5..9].copy_from_slice(&hash_code.to_le_bytes());
-    buf[9..13].copy_from_slice(&ino.to_le_bytes());
-    let copy_len = core::cmp::min(name_len, rec_len.saturating_sub(13));
-    buf[13..13 + copy_len].copy_from_slice(&name_bytes[..copy_len]);
-    for b in buf[13 + copy_len..rec_len].iter_mut() {
-        *b = 0;
+    let mut slot = 0usize;
+    for (ino, name, file_type) in entries {
+        let name_bytes = name.as_bytes();
+        let name_len = name_bytes.len().min(F2FS_NAME_LEN);
+        let slots = dentry_slots(name_len.max(1));
+        if slot + slots > geometry.entries {
+            break;
+        }
+        data[slot / 8] |= 1 << (slot % 8);
+        let at = geometry.entries_offset + slot * 11;
+        data[at + 4..at + 8].copy_from_slice(&ino.to_le_bytes());
+        data[at + 8..at + 10].copy_from_slice(&(name_len as u16).to_le_bytes());
+        data[at + 10] = *file_type;
+        let name_at = geometry.names_offset + slot * F2FS_SLOT_LEN;
+        data[name_at..name_at + name_len].copy_from_slice(name_bytes);
+        for extra in 1..slots {
+            let next = slot + extra;
+            data[next / 8] |= 1 << (next % 8);
+        }
+        slot += slots;
     }
 
-    rec_len
+    entries.len()
 }
 
 // the memory caches
