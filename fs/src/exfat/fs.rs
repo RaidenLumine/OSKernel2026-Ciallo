@@ -31,6 +31,7 @@ use super::types::EXFAT_ENTRY_EOD;
 use super::types::EXFAT_ENTRY_FILE;
 use super::types::EXFAT_ENTRY_FILENAME;
 use super::types::EXFAT_ENTRY_STREAM;
+use super::types::EXFAT_ENTRY_UPCASE;
 use super::types::ExfatBootRegion;
 use super::types::ExfatDirEntry;
 use super::types::ExfatEntryType;
@@ -38,6 +39,7 @@ use super::types::F_ACCESS_TIME;
 use super::types::F_ATTR;
 use super::types::F_CREATE_TIME;
 use super::types::F_MODIFY_TIME;
+use super::types::F_SET_CHECKSUM;
 use super::types::FAT32_EOC;
 use super::types::FIRST_DATA_CLUSTER;
 use super::types::FN_CHARS_PER_ENTRY;
@@ -47,12 +49,17 @@ use super::types::S_DATA_LEN;
 use super::types::S_FIRST_CLUSTER;
 use super::types::S_FLAG_NO_FAT_CHAIN;
 use super::types::S_FLAGS;
+use super::types::S_NAME_HASH;
 use super::types::S_NAME_LENGTH;
 use super::types::S_VALID_DATA_LEN;
+use super::types::entry_set_checksum;
+use super::types::name_hash;
 use super::types::read_u16_le;
 use super::types::read_u32_le;
+use super::types::read_u64_le;
 use super::types::write_u16_le;
 use super::types::write_u32_le;
+use super::types::write_u64_le;
 
 /// The volume's internal state, shared between the
 /// [`super::ExfatVolume`] and every node it hands out.
@@ -63,12 +70,15 @@ pub(super) struct ExfatFs {
     /// Where the allocation bitmap's cluster chain starts.
     bitmap_first_cluster: u32,
     bitmap_byte_count: u64,
+    /// Decoded up-case table for computing `NameHash` on created entries.
+    upcase_table: Vec<u16>,
     pub(super) profiler: FsProfiler,
 }
 
 impl ExfatFs {
     /// Open a volume: read the twelve boot sectors, validate the checksum,
-    /// and locate the allocation bitmap in the root directory.
+    /// and locate the allocation bitmap and up-case table in the root
+    /// directory.
     pub(super) fn open(device: Arc<dyn block::QueuedBlockDevice>) -> Result<Self> {
         let cache = BlockCache::new(device.clone());
 
@@ -85,7 +95,7 @@ impl ExfatFs {
 
         let boot = ExfatBootRegion::parse(&boot_raw)?;
 
-        let (bitmap_first_cluster, bitmap_byte_count) = {
+        let ((bitmap_first_cluster, bitmap_byte_count), (upcase_cluster, upcase_bytes)) = {
             let mut raw_block_buf = [0u8; BLOCK_SIZE];
             cache
                 .read_cached(
@@ -93,17 +103,26 @@ impl ExfatFs {
                     &mut raw_block_buf,
                 )
                 .map_err(|_| Error::DeviceError)?;
-            parse_exfat_bitmap_entry(&raw_block_buf[..])
+            parse_exfat_root_metadata(&raw_block_buf[..])
         };
 
-        Ok(Self {
+        let mut fs = Self {
             cache,
             boot,
             block_buf: [0u8; BLOCK_SIZE],
             bitmap_first_cluster,
             bitmap_byte_count,
+            upcase_table: Vec::new(),
             profiler: FsProfiler::default(),
-        })
+        };
+
+        if upcase_cluster >= FIRST_DATA_CLUSTER && upcase_bytes > 0 {
+            let mut raw_upcase = fs.read_cluster_chain_data(upcase_cluster)?;
+            raw_upcase.truncate(upcase_bytes as usize);
+            fs.upcase_table = decode_upcase_table(&raw_upcase);
+        }
+
+        Ok(fs)
     }
 
     /// Read a single-sector block through the cache.
@@ -519,8 +538,9 @@ impl ExfatFs {
     // entry sets
 
     /// Build the raw entry set for a file or directory: File (0x85), Stream
-    /// (0xC0), and Filename (0xC1) entries.
+    /// (0xC0), and Filename (0xC1) entries, with `NameHash` and `SetChecksum`.
     pub(crate) fn build_entry_set(
+        &self,
         name: &str,
         kind: NodeKind,
         first_cluster: u32,
@@ -554,13 +574,11 @@ impl ExfatFs {
         let flags: u8 = if no_fat_chain { S_FLAG_NO_FAT_CHAIN } else { 0 };
         stream_entry[S_FLAGS] = flags;
         stream_entry[S_NAME_LENGTH] = name_len as u8;
-        write_u32_le(
-            &mut stream_entry,
-            S_VALID_DATA_LEN,
-            valid_data_length as u32,
-        );
+        let hash = name_hash(&name_utf16, &self.upcase_table);
+        write_u16_le(&mut stream_entry, S_NAME_HASH, hash);
+        write_u64_le(&mut stream_entry, S_VALID_DATA_LEN, valid_data_length);
         write_u32_le(&mut stream_entry, S_FIRST_CLUSTER, first_cluster);
-        write_u32_le(&mut stream_entry, S_DATA_LEN, data_length as u32);
+        write_u64_le(&mut stream_entry, S_DATA_LEN, data_length);
         entries.push(stream_entry);
 
         // The Filename entries.
@@ -578,6 +596,9 @@ impl ExfatFs {
             }
             entries.push(fn_entry);
         }
+
+        let checksum = entry_set_checksum(&entries);
+        write_u16_le(&mut entries[0], F_SET_CHECKSUM, checksum);
 
         entries
     }
@@ -654,7 +675,8 @@ impl ExfatFs {
         Ok(eod_pos)
     }
 
-    /// Update a stream entry's lengths and flags, in the parent directory.
+    /// Update a stream entry's lengths and flags, and recompute the entry
+    /// set's `SetChecksum`, in the parent directory.
     pub(super) fn update_stream_entry(
         &mut self,
         parent_dir_cluster: u32,
@@ -667,34 +689,60 @@ impl ExfatFs {
             return Ok(());
         }
 
-        let stream_offset = entry_set_offset + DIR_ENTRY_SIZE;
-        let cluster_size = self.boot.cluster_size_bytes as u64;
-        let cluster_off = stream_offset as u64 / cluster_size;
-        let intra_off = (stream_offset as u64 % cluster_size) as usize;
-
+        let cluster_size = self.boot.cluster_size_bytes as usize;
         let chain = self.walk_cluster_chain(parent_dir_cluster)?;
-        let target_cluster = *chain.get(cluster_off as usize).ok_or(Error::OutOfMemory)?;
-        let lba = self.boot.cluster_to_lba(target_cluster);
-        let sector = intra_off / BLOCK_SIZE;
-        let sec_off = intra_off % BLOCK_SIZE;
 
-        self.read_block(lba + sector as u64)?;
+        let read_entry = |fs: &mut Self, byte_offset: usize| -> Result<[u8; DIR_ENTRY_SIZE]> {
+            let c_off = byte_offset / cluster_size;
+            let intra = byte_offset % cluster_size;
+            let target_cluster = *chain.get(c_off).ok_or(Error::OutOfMemory)?;
+            let lba = fs.boot.cluster_to_lba(target_cluster);
+            let sector = intra / BLOCK_SIZE;
+            let sec_off = intra % BLOCK_SIZE;
+            fs.read_block(lba + sector as u64)?;
+            let mut entry = [0u8; DIR_ENTRY_SIZE];
+            entry.copy_from_slice(&fs.block_buf[sec_off..sec_off + DIR_ENTRY_SIZE]);
+            Ok(entry)
+        };
+
+        let write_entry =
+            |fs: &mut Self, byte_offset: usize, entry: &[u8; DIR_ENTRY_SIZE]| -> Result<()> {
+                let c_off = byte_offset / cluster_size;
+                let intra = byte_offset % cluster_size;
+                let target_cluster = *chain.get(c_off).ok_or(Error::OutOfMemory)?;
+                let lba = fs.boot.cluster_to_lba(target_cluster);
+                let sector = intra / BLOCK_SIZE;
+                let sec_off = intra % BLOCK_SIZE;
+                fs.read_block(lba + sector as u64)?;
+                fs.block_buf[sec_off..sec_off + DIR_ENTRY_SIZE].copy_from_slice(entry);
+                let block = fs.block_buf;
+                fs.write_block_cached(lba + sector as u64, &block)?;
+                Ok(())
+            };
+
+        let file_entry = read_entry(self, entry_set_offset)?;
+        let secondary_count = file_entry[1] as usize;
+        let total_entries = 1 + secondary_count;
+        let mut entries = Vec::with_capacity(total_entries);
+        entries.push(file_entry);
+        for idx in 1..total_entries {
+            entries.push(read_entry(self, entry_set_offset + idx * DIR_ENTRY_SIZE)?);
+        }
+
+        if entries.len() < 2 {
+            return Err(Error::InvalidArgument);
+        }
 
         let flags: u8 = if no_fat_chain { S_FLAG_NO_FAT_CHAIN } else { 0 };
-        self.block_buf[sec_off + S_FLAGS] = flags;
-        write_u32_le(
-            &mut self.block_buf,
-            sec_off + S_VALID_DATA_LEN,
-            valid_data_length as u32,
-        );
-        write_u32_le(
-            &mut self.block_buf,
-            sec_off + S_DATA_LEN,
-            data_length as u32,
-        );
+        entries[1][S_FLAGS] = flags;
+        write_u64_le(&mut entries[1], S_VALID_DATA_LEN, valid_data_length);
+        write_u64_le(&mut entries[1], S_DATA_LEN, data_length);
 
-        let block = self.block_buf;
-        self.write_block_cached(lba + sector as u64, &block)?;
+        let checksum = entry_set_checksum(&entries);
+        write_u16_le(&mut entries[0], F_SET_CHECKSUM, checksum);
+
+        write_entry(self, entry_set_offset, &entries[0])?;
+        write_entry(self, entry_set_offset + DIR_ENTRY_SIZE, &entries[1])?;
         Ok(())
     }
 }
@@ -776,8 +824,8 @@ pub(super) fn parse_exfat_directory(raw: &[u8]) -> Vec<ExfatDirEntry> {
                     let flags = s[S_FLAGS];
                     let no_fat = flags & S_FLAG_NO_FAT_CHAIN != 0;
                     let first = read_u32_le(s, S_FIRST_CLUSTER);
-                    let valid_len = read_u32_le(s, S_VALID_DATA_LEN) as u64;
-                    let data_len = read_u32_le(s, S_DATA_LEN) as u64;
+                    let valid_len = read_u64_le(s, S_VALID_DATA_LEN);
+                    let data_len = read_u64_le(s, S_DATA_LEN);
                     (first, valid_len, data_len, no_fat)
                 }
                 None => (0, 0, 0, false),
@@ -906,10 +954,13 @@ pub(super) fn find_entry_set_position(raw: &[u8], name: &str) -> Option<usize> {
     None
 }
 
-/// Scan the root directory for the allocation bitmap entry, answering
-/// `(first cluster, byte count)`, `(0, 0)` when there is none.
-pub(super) fn parse_exfat_bitmap_entry(raw: &[u8]) -> (u32, u64) {
+/// Scan the root directory for the allocation bitmap (`0x81`) and up-case
+/// table (`0x82`) entries, answering `((bitmap_cluster, bitmap_bytes),
+/// (upcase_cluster, upcase_bytes))`.
+pub(super) fn parse_exfat_root_metadata(raw: &[u8]) -> ((u32, u64), (u32, u64)) {
     let num_entries = (raw.len() / DIR_ENTRY_SIZE).min(MAX_DIR_ENTRIES);
+    let mut bitmap = (0u32, 0u64);
+    let mut upcase = (0u32, 0u64);
     let mut i = 0;
 
     while i < num_entries {
@@ -925,43 +976,44 @@ pub(super) fn parse_exfat_bitmap_entry(raw: &[u8]) -> (u32, u64) {
         if entry_type == EXFAT_ENTRY_BITMAP {
             // The bitmap's cluster and length are **in this entry**, at the
             // same offsets a stream extension uses for them.
-            //
-            // The driver looked for a stream extension after this entry and
-            // found none on any volume `mkfs.exfat` makes, so it answered
-            // `(0, 0)` and every write into such a volume failed with
-            // `Unsupported` from `set_bitmap_bitmap`.  Measured on a 64 MiB
-            // exfatprogs volume, whose root directory is a volume label, its
-            // stream extension, then `0x81` with cluster 2 and length 1984 in
-            // its own bytes.
-            //
-            // The `EntryType` byte's low bit is set on the **primary** entry
-            // and its `SecondaryCount` (byte 1) is how many entries follow,
-            // which for a bitmap is zero: the allocation bitmap entry is the
-            // whole record.
             let first_cluster = read_u32_le(raw, offset + S_FIRST_CLUSTER);
-            let data_length = read_u32_le(raw, offset + S_DATA_LEN) as u64;
-            return (first_cluster, data_length);
+            let data_length = read_u64_le(raw, offset + S_DATA_LEN);
+            bitmap = (first_cluster, data_length);
+        } else if entry_type == EXFAT_ENTRY_UPCASE {
+            let first_cluster = read_u32_le(raw, offset + S_FIRST_CLUSTER);
+            let data_length = read_u64_le(raw, offset + S_DATA_LEN);
+            upcase = (first_cluster, data_length);
         }
 
-        // A **primary** entry's `SecondaryCount` says how many entries its
-        // record has, and a scan that trusts it skips the ones in between.
-        //
-        // Measured on a 64 MiB `mkfs.exfat` volume whose root is a volume
-        // label (`0x83`, SecondaryCount 9), its stream extension, then the
-        // allocation bitmap at index 2: trusting the count jumped ten entries
-        // and never saw the bitmap, so this answered `(0, 0)` and every write
-        // into a real volume failed with `Unsupported`.  The label's count is
-        // 9 while its record is two entries, which is the tool's choice and
-        // not this reader's to correct.
-        //
-        // So the walk advances by **one** entry at a time.  A scan that is
-        // only looking for the bitmap does not need to skip anything: every
-        // entry is one 32-byte record of the same array, and reading them all
-        // is bounded by the block and by `MAX_DIR_ENTRIES`.
+        // Advance by one entry at a time because a real volume's label may
+        // report a `SecondaryCount` larger than its record.
         i += 1;
     }
 
-    (0, 0)
+    (bitmap, upcase)
+}
+
+/// Decode an exFAT up-case table, expanding `0xFFFF` compressed identity runs
+/// into a flat code-unit lookup table.
+fn decode_upcase_table(raw: &[u8]) -> Vec<u16> {
+    let mut table = Vec::new();
+    let mut i = 0;
+    while i + 1 < raw.len() && table.len() < 65_536 {
+        let val = u16::from_le_bytes([raw[i], raw[i + 1]]);
+        i += 2;
+        if val == 0xFFFF && i + 1 < raw.len() {
+            let skip = u16::from_le_bytes([raw[i], raw[i + 1]]) as usize;
+            i += 2;
+            let start = table.len();
+            let end = (start + skip).min(65_536);
+            for cp in start..end {
+                table.push(cp as u16);
+            }
+        } else {
+            table.push(val);
+        }
+    }
+    table
 }
 
 /// Split a path into `(parent, leaf)`.

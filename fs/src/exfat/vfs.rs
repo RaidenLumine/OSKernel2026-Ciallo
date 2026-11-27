@@ -162,8 +162,7 @@ impl crate::filesystem::FileSystem for ExfatVolume {
             fs.set_bitmap_bit(new_cluster, true)?;
             fs.write_fat_entry(new_cluster, FAT32_EOC)?;
 
-            let entry_set =
-                ExfatFs::build_entry_set(&name, NodeKind::File, new_cluster, 0, 0, true);
+            let entry_set = fs.build_entry_set(&name, NodeKind::File, new_cluster, 0, 0, true);
             let entry_bytes = entry_set.len() * DIR_ENTRY_SIZE;
 
             let slot_offset = fs.find_free_dir_slot(parent_dir_cluster, entry_bytes)?;
@@ -218,16 +217,9 @@ impl crate::filesystem::FileSystem for ExfatVolume {
 
             // The new directory's dot entries, chained to itself and its
             // parent.
-            let dot_entry =
-                ExfatFs::build_entry_set(".", NodeKind::Directory, dir_cluster, 0, 0, false);
-            let dotdot_entry = ExfatFs::build_entry_set(
-                "..",
-                NodeKind::Directory,
-                parent_dir_cluster,
-                0,
-                0,
-                false,
-            );
+            let dot_entry = fs.build_entry_set(".", NodeKind::Directory, dir_cluster, 0, 0, false);
+            let dotdot_entry =
+                fs.build_entry_set("..", NodeKind::Directory, parent_dir_cluster, 0, 0, false);
 
             let lba = fs.boot.cluster_to_lba(dir_cluster);
 
@@ -254,7 +246,7 @@ impl crate::filesystem::FileSystem for ExfatVolume {
             fs.write_block_cached(lba, &block)?;
 
             let entry_set =
-                ExfatFs::build_entry_set(&name, NodeKind::Directory, dir_cluster, 0, 0, false);
+                fs.build_entry_set(&name, NodeKind::Directory, dir_cluster, 0, 0, false);
             let entry_bytes = entry_set.len() * DIR_ENTRY_SIZE;
 
             let slot_offset = fs.find_free_dir_slot(parent_dir_cluster, entry_bytes)?;
@@ -306,7 +298,7 @@ impl crate::filesystem::FileSystem for ExfatVolume {
         let target_entry = self.with_fs(|fs| fs.walk_path(old_path))?;
 
         self.with_fs(|fs| {
-            let new_entry_set = ExfatFs::build_entry_set(
+            let new_entry_set = fs.build_entry_set(
                 &new_name,
                 target_entry.kind,
                 target_entry.first_cluster,

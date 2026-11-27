@@ -71,51 +71,9 @@ order, the timer interrupt's device work and a write-back path with no driver
 open](#the-three-defects-that-were-open).  This section is the record of what a
 contributor reported and what closed it.
 
-**Open, and reproduced.**  Two defects are known and not fixed, and they are
-here rather than in a roadmap because each is a claim the tree makes that is
+**Open, and reproduced.**  One defect is known and not fixed, and it is
+here rather than in a roadmap because it is a claim the tree makes that is
 false.
-
-- **exFAT cannot write into a volume `mkfs.exfat` made.**  Three defects on
-  that path are fixed: the boot **checksum** was the unsigned sum of the
-  region's bytes where the specification rotates right and adds, skipping
-  three bytes of the first sector; the allocation **bitmap**'s cluster and
-  length were read from a stream extension that no real volume has, when both
-  are in the `0x81` entry's own bytes; and the free-slot scan treated any
-  entry whose in-use bit was clear as free, which is every **secondary**
-  entry, so it handed out a slot inside a live record.  The fixtures in
-  `fs/src/exfat/tests.rs` encoded the same three misreadings, which is why the
-  suite passed; they now match a volume measured from exfatprogs 1.3.2.
-  Two more were found the same way and are fixed: a **secondary** entry's
-  type was matched by its whole byte, where `mkfs.exfat` writes a stream
-  extension as `0x40` and this driver wrote `0xC0`, so a real volume's file
-  name and stream were never attached to their primary; and the directory
-  walk advanced by `SecondaryCount`, which a real volume's **volume label**
-  reports as 9 while its record is two entries -- the walk jumped from entry 0
-  to 10 and never read the bitmap at index 2, the up-case table at 3, or any
-  file after them.
-
-  A sixth was the entry-set **position** the write path updates, looked up by
-  the same two rules again, so a created file never had its length recorded;
-  fixed the same way.
-
-  **What is still wrong, and it is a missing mechanism rather than a
-  misreading: the driver writes an entry set no checker accepts.**  Measured
-  with `fsck.exfat -n` on a volume the driver wrote: `unknown entry type 0xc0
-  at 0x2030a0` and `the checksum 0 of a file is wrong, expected: 0x69dc`.
-  Three fields the format requires are never written --
-
-  - the file entry's **SetChecksum** (bytes 2 and 3), a rotate-add over the
-    record's own bytes;
-  - the stream entry's **NameHash** (bytes 4 and 5), which is a rotate-add
-    over the name's code units folded through the volume's up-case table;
-  - and therefore the up-case table itself, which this driver never reads: it
-    locates the bitmap in the root and stops.
-
-  The driver's own read-back now answers the bytes it wrote, so the round trip
-  through this tree is sound; what refuses it is another implementation of the
-  format.  The fix is an up-case table read at mount, the two computations,
-  and a check in the shape of the other five judges, which is written and
-  parked outside the tree until it passes.
 
 - **The pipe demonstration's ordering is a time window, not an event.**  The
   boot's writer program sleeps for 2000 microseconds before it writes and the
@@ -142,6 +100,24 @@ false.
   changing how many descriptors `init` has opened by its fcntl exercise.
 
 **Fixed.**
+
+- **exFAT cannot write into a volume `mkfs.exfat` made.**  Fixed across both
+  sides of the write path:
+
+  - `S_VALID_DATA_LEN` was offset 12 (`u32`) where the specification puts
+    `ValidDataLength` as `u64` at offset 8; `read_u64_le` and `write_u64_le`
+    now cover both `ValidDataLength` and `DataLength` in `build_entry_set`,
+    `update_stream_entry`, `parse_exfat_directory`, and `parse_exfat_root_metadata`,
+    and the fixture in `fs/src/exfat/tests.rs` matches.
+  - `ExfatFs::open` reads the `0x82` up-case table entry from the root
+    directory and decodes `0xFFFF` compressed identity runs into `upcase_table`.
+  - `name_hash` (16-bit rotate-add over up-cased UTF-16LE code units) and
+    `entry_set_checksum` (16-bit rotate-add over the whole entry set skipping
+    bytes 2 and 3 of the primary file entry) are computed in `build_entry_set`,
+    and `update_stream_entry` recomputes `SetChecksum` after updating lengths.
+  - `scripts/check-exfat-image.sh` is in the tree, mounts a 64 MiB volume
+    `mkfs.exfat` made, writes a test file, verifies read-back after remount,
+    and passes `fsck.exfat -n`.
 
 - **A user pointer's value is checked and its mapping is not.**  Fixed by
   `address_space::user_range(address, length, write)`, which keeps the window

@@ -37,13 +37,6 @@ pub(super) const EXFAT_ENTRY_EOD: u8 = 0x00;
 /// Allocation bitmap entry (primary).
 pub(super) const EXFAT_ENTRY_BITMAP: u8 = 0x81;
 /// Up-case table entry (primary).
-///
-/// Written by the fixtures and read by no code path: the up-case table's
-/// cluster is found through `ExfatBootRegion`, not by scanning a directory,
-/// so nothing outside `tests.rs` names this.  It is kept because a fixture
-/// that wrote a bare `0x82` would be writing a number rather than the entry
-/// type it means, and a reader comparing the two files could not tell.
-#[cfg(test)]
 pub(super) const EXFAT_ENTRY_UPCASE: u8 = 0x82;
 /// File entry (primary), always followed by a stream extension and
 /// filename entries.
@@ -91,6 +84,7 @@ pub(super) const B_CHECKSUM_OFFSET: usize = 0x1FC;
 
 // File entry field offsets (type 0x85).
 
+pub(super) const F_SET_CHECKSUM: usize = 2;
 pub(super) const F_ATTR: usize = 4;
 pub(super) const F_CREATE_TIME: usize = 8;
 pub(super) const F_MODIFY_TIME: usize = 12;
@@ -102,7 +96,8 @@ pub(super) const S_FLAGS: usize = 1;
 /// The flag bit whose file is one contiguous run, no FAT chain.
 pub(super) const S_FLAG_NO_FAT_CHAIN: u8 = 0x02;
 pub(super) const S_NAME_LENGTH: usize = 3;
-pub(super) const S_VALID_DATA_LEN: usize = 12;
+pub(super) const S_NAME_HASH: usize = 4;
+pub(super) const S_VALID_DATA_LEN: usize = 8;
 pub(super) const S_FIRST_CLUSTER: usize = 20;
 pub(super) const S_DATA_LEN: usize = 24;
 
@@ -307,10 +302,61 @@ pub(super) fn read_u32_le(data: &[u8], offset: usize) -> u32 {
     ])
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+pub(super) fn read_u64_le(data: &[u8], offset: usize) -> u64 {
+    if offset + 8 > data.len() {
+        return 0;
+    }
+    u64::from_le_bytes([
+        data[offset],
+        data[offset + 1],
+        data[offset + 2],
+        data[offset + 3],
+        data[offset + 4],
+        data[offset + 5],
+        data[offset + 6],
+        data[offset + 7],
+    ])
+}
+
 pub(super) fn write_u64_le(data: &mut [u8], offset: usize, val: u64) {
     write_u32_le(data, offset, val as u32);
     write_u32_le(data, offset + 4, (val >> 32) as u32);
+}
+
+/// 16-bit rotate-add hash of a UTF-16LE filename, folded through the up-case
+/// table over `NameLength` code units.
+pub(super) fn name_hash(name_units: &[u16], upcase_table: &[u16]) -> u16 {
+    let mut hash: u16 = 0;
+    for &cu in name_units {
+        let up = if (cu as usize) < upcase_table.len() {
+            upcase_table[cu as usize]
+        } else {
+            cu
+        };
+        for b in up.to_le_bytes() {
+            hash = ((hash & 1) << 15)
+                .wrapping_add(hash >> 1)
+                .wrapping_add(u16::from(b));
+        }
+    }
+    hash
+}
+
+/// 16-bit rotate-add checksum over an entire directory entry set, skipping
+/// the two `SetChecksum` bytes (2 and 3) of the primary File entry.
+pub(super) fn entry_set_checksum(entries: &[[u8; DIR_ENTRY_SIZE]]) -> u16 {
+    let mut checksum: u16 = 0;
+    for (entry_idx, entry) in entries.iter().enumerate() {
+        for (byte_idx, &byte) in entry.iter().enumerate() {
+            if entry_idx == 0 && (byte_idx == F_SET_CHECKSUM || byte_idx == F_SET_CHECKSUM + 1) {
+                continue;
+            }
+            checksum = ((checksum & 1) << 15)
+                .wrapping_add(checksum >> 1)
+                .wrapping_add(u16::from(byte));
+        }
+    }
+    checksum
 }
 
 pub(super) fn write_u16_le(data: &mut [u8], offset: usize, val: u16) {

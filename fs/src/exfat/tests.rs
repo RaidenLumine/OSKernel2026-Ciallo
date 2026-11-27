@@ -106,27 +106,27 @@ fn build_exfat_rw_image() -> Vec<u8> {
     let bitmap_off = cluster_lba(BITMAP_CLUSTER) as usize * BYTES_PER_SECTOR;
     img[bitmap_off] = 0x07;
 
-    // The up-case table's placeholder.
+    // The up-case table: identity for 0..128 except 'a'..='z' folded to
+    // 'A'..='Z'.
     let upcase_off = cluster_lba(UPCASE_CLUSTER) as usize * BYTES_PER_SECTOR;
-    img[upcase_off..upcase_off + 4].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    for cp in 0u16..128 {
+        let up = if (cp as u8).is_ascii_lowercase() {
+            cp - 32
+        } else {
+            cp
+        };
+        write_u16_le(&mut img, upcase_off + (cp as usize) * 2, up);
+    }
 
     // The root directory: the allocation bitmap's entry and the up-case
     // table's, each a **single** record.
-    //
-    // The fixture used to write `0x81` followed by a `0x20` stream extension
-    // and keep the bitmap's cluster and length in that extension.  No volume
-    // `mkfs.exfat` makes has that shape: measured on a 64 MiB one, its root is
-    // a volume label, that label's stream extension, then `0x81` carrying
-    // cluster 2 and length 1984 **in its own bytes** and `0x82` carrying its
-    // own.  The driver read the extension the fixture wrote, so the two agreed
-    // and neither could open a real volume.
     let root = cluster_lba(ROOT_DIR_CLUSTER) as usize * BYTES_PER_SECTOR;
     img[root] = EXFAT_ENTRY_BITMAP;
     write_u32_le(&mut img[root..], S_FIRST_CLUSTER, BITMAP_CLUSTER);
-    write_u32_le(&mut img[root..], S_DATA_LEN, 12);
+    write_u64_le(&mut img[root..], S_DATA_LEN, 12);
     img[root + 32] = EXFAT_ENTRY_UPCASE;
     write_u32_le(&mut img[root..], 32 + S_FIRST_CLUSTER, UPCASE_CLUSTER);
-    write_u32_le(&mut img[root..], 32 + S_DATA_LEN, 256);
+    write_u64_le(&mut img[root..], 32 + S_DATA_LEN, 256);
 
     img
 }
@@ -212,4 +212,47 @@ fn the_check_reports_a_fresh_volume_clean() {
     let volume = mounted();
     let report = volume.check_and_repair().expect("a check");
     assert_eq!(report.issues_detected, 0, "a fresh volume has no issues");
+}
+
+/// Mount a volume `mkfs.exfat` wrote, create a file, write into it, flush,
+/// verify the read-back after a remount, and leave the whole device for
+/// `scripts/check-exfat-image.sh` to hand to `fsck.exfat -n`.
+#[ignore = "needs a volume mkfs.exfat wrote; scripts/check-exfat-image.sh drives it"]
+#[test]
+fn the_driver_writes_into_a_volume_mkfs_exfat_made() {
+    use block::BlockDevice as _;
+
+    let path = std::env::var("PROTOFIRE_EXFAT_IMAGE").expect("the volume path");
+    let writing = std::env::var("PROTOFIRE_EXFAT_WRITE").expect("what the driver writes");
+    let out = std::env::var("PROTOFIRE_EXFAT_OUT").expect("where to leave the volume");
+
+    let image = std::fs::read(&path).expect("read the volume");
+    let device = MemoryBlockDevice::new("mkfs-exfat", image, false);
+    let volume = ExfatVolume::open(device.clone()).expect("open a volume mkfs.exfat wrote");
+
+    let created = volume
+        .create_file("/created.txt")
+        .expect("create the file to write");
+    assert_eq!(
+        created.write(0, writing.as_bytes()).expect("write"),
+        writing.len()
+    );
+    volume.sync().expect("flush what was written to the device");
+
+    let remounted = ExfatVolume::open(device.clone()).expect("remount");
+    let node = remounted
+        .lookup("/created.txt")
+        .expect("lookup created.txt");
+    let mut buf = vec![0u8; writing.len()];
+    assert_eq!(node.read(0, &mut buf).expect("read back"), writing.len());
+    assert_eq!(buf, writing.as_bytes());
+
+    let mut whole = vec![0u8; device.block_count() as usize * device.block_size() as usize];
+    for lba in 0..device.block_count() {
+        let at = lba as usize * device.block_size() as usize;
+        device
+            .read_blocks(lba, &mut whole[at..at + device.block_size() as usize])
+            .expect("read back");
+    }
+    std::fs::write(&out, &whole).expect("leave the volume for fsck.exfat");
 }
