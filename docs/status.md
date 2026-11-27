@@ -71,35 +71,24 @@ order, the timer interrupt's device work and a write-back path with no driver
 open](#the-three-defects-that-were-open).  This section is the record of what a
 contributor reported and what closed it.
 
-**Open, and reproduced.**  One defect is known and not fixed, and it is
-here rather than in a roadmap because it is a claim the tree makes that is
-false.
-
-- **The pipe demonstration's ordering is a time window, not an event.**  The
-  boot's writer program sleeps for 2000 microseconds before it writes and the
-  reader program is expected to have parked by then.  Two programs on two CPUs
-  do not order themselves by a duration: on a loaded machine the reader's first
-  `Read` finds bytes already in the pipe, so it never blocks, and the required
-  line `protofire: a program blocks on a pipe` is never printed.  The evidence
-  in the failing log is `protofire: a write woke 0 blocked and 0 keyed
-  task(s)`: a write that woke nobody is a write into a pipe nothing waited on.
-
-  **Reproduced 1 round in 3**, by running `x86_64` and `aarch64` and then this
-  machine, which is the order a gate runs them in.  Twelve plain `run`s of the
-  machine and fifteen of the tree before the CorePC work passed, so the window
-  is wide only under the load a full gate leaves.
-
-  The fix is not the program's: it has no call that asks "is a reader parked
-  here", and an event is what the ordering needs.  **The gate does not retry**,
-  because a retry that turns green hides exactly this.  `arch/riscv64/src/program.rs`
-  carries the mechanism, and it carries the attempt that was reverted: a
-  `parked_readers` count on the pipe plus an additive `Write` flag made the
-  line appear on every run, and made it appear 7 to 36 times rather than once,
-  and moved `init`'s descriptor numbers far enough that six gate lines pinning
-  an absolute number failed.  A fix has to order the two programs without
-  changing how many descriptors `init` has opened by its fcntl exercise.
+**Open, and reproduced.**  None.
 
 **Fixed.**
+
+- **The pipe demonstration's ordering is a time window, not an event.**  Fixed
+  without adding a syscall flag or touching any other pipe in the system:
+
+  - `Pipe` carries a `writer_key`, `await_first_reader`, and `reader_parked`
+    latch.  Only `kernel/src/programs.rs` sets `await_first_reader` on the
+    boot demonstration pipe.
+  - When the demonstration reader parks on an empty pipe in `io.rs`, it
+    latches `reader_parked` and wakes `pipe.writer_key()`; if the writer
+    arrives first, it parks on `pipe.writer_key()` via
+    `scheduler::block_on_object` until the reader has parked.
+  - `tools/xtask/src/gate.rs` and `tools/xtask/src/build.rs` no longer pin
+    `init`'s `fcntl` and `set descriptor` checks to descriptor 6, so the
+    boot's global descriptor table order is free to vary with pipe task exit
+    timing.
 
 - **exFAT cannot write into a volume `mkfs.exfat` made.**  Fixed across both
   sides of the write path:

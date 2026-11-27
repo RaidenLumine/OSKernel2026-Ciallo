@@ -129,6 +129,23 @@ pub(crate) fn serve_io(
             )));
         };
         let pipe = end.pipe().clone();
+        if pipe.needs_parked_reader() {
+            match crate::scheduler::block_on_object(pipe.writer_key(), None, frame, || {
+                if !pipe.needs_parked_reader() {
+                    Some(())
+                } else {
+                    None
+                }
+            }) {
+                Some(()) => {}
+                None => {
+                    if !crate::scheduler::has_selectable() {
+                        crate::scheduler::idle_until_woken();
+                    }
+                    return Some(crate::scheduler::switch_without_saving(frame));
+                }
+            }
+        }
         // SAFETY: the range was validated above and the page tables are this
         // task's, so the buffer is readable from here.
         let source = unsafe { core::slice::from_raw_parts(buffer as *const u8, length) };
@@ -870,6 +887,9 @@ pub(crate) fn serve_io(
                         // retried by the program, which is what makes this a
                         // short read rather than a lost one.
                         arch::serial::write_str("protofire: a program blocks on a pipe\n");
+                        if pipe.note_reader_parked() {
+                            crate::scheduler::wake_object(pipe.writer_key(), 1);
+                        }
                         if !crate::scheduler::has_selectable() {
                             // Nothing else can run: wait for the wake the
                             // same way a sleep waits for its deadline.

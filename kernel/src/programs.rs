@@ -145,6 +145,7 @@ pub fn run() {}
 #[cfg(target_os = "none")]
 fn make_pipe() -> Option<(usize, usize)> {
     let pipe = alloc::sync::Arc::new(crate::pipe::Pipe::new(ipc::DEFAULT_PIPE_CAPACITY));
+    pipe.require_parked_reader();
     // The owner is the process that will **hold** the end, not the one that
     // made the pipe: the boot makes it and hands it to a program through the
     // program's stack, and from then on the program's exit is what must close

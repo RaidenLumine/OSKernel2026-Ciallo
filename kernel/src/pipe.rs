@@ -73,6 +73,14 @@ pub struct Pipe {
     /// an address would be reused by the next object allocated there, and a
     /// waiter parked on it would wake for a stranger.
     key: WaitKey,
+    /// Key a writer waits on when `await_first_reader` is set, distinct from
+    /// `key` so waking the writer never wakes an epoll waiter on the pipe.
+    writer_key: WaitKey,
+    /// Set only for the boot demonstration pipe so its first write waits
+    /// until the reader has actually parked.
+    await_first_reader: core::sync::atomic::AtomicBool,
+    /// Latched once a reader has parked on this pipe.
+    reader_parked: core::sync::atomic::AtomicBool,
 }
 
 impl Pipe {
@@ -86,12 +94,45 @@ impl Pipe {
             writers: core::sync::atomic::AtomicUsize::new(0),
             readers: core::sync::atomic::AtomicUsize::new(0),
             key: WaitKey::issue(),
+            writer_key: WaitKey::issue(),
+            await_first_reader: core::sync::atomic::AtomicBool::new(false),
+            reader_parked: core::sync::atomic::AtomicBool::new(false),
         }
     }
 
     /// What a wait on this pipe is filed under.
     pub fn key(&self) -> WaitKey {
         self.key
+    }
+
+    /// Key a writer parks on while waiting for the first reader to park.
+    pub fn writer_key(&self) -> WaitKey {
+        self.writer_key
+    }
+
+    /// Require the first write on this pipe to wait until a reader has parked.
+    pub fn require_parked_reader(&self) {
+        self.await_first_reader
+            .store(true, core::sync::atomic::Ordering::Release);
+    }
+
+    /// Whether a writer must still wait for a reader to park.
+    pub fn needs_parked_reader(&self) -> bool {
+        self.await_first_reader
+            .load(core::sync::atomic::Ordering::Acquire)
+            && !self
+                .reader_parked
+                .load(core::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Record that a reader has parked; answers `true` on the transition that
+    /// satisfies `await_first_reader`.
+    pub fn note_reader_parked(&self) -> bool {
+        self.await_first_reader
+            .load(core::sync::atomic::Ordering::Acquire)
+            && !self
+                .reader_parked
+                .swap(true, core::sync::atomic::Ordering::AcqRel)
     }
 
     /// How many bytes are waiting.
@@ -563,5 +604,19 @@ mod tests {
             Err(abi::Error::InvalidArgument)
         );
         assert_eq!(reader.kind(), Kind::Read);
+    }
+
+    #[test]
+    fn parked_reader_latch_clears_after_first_park() {
+        let pipe = Pipe::new(16);
+        assert!(!pipe.needs_parked_reader());
+        assert!(!pipe.note_reader_parked());
+
+        pipe.require_parked_reader();
+        assert!(pipe.needs_parked_reader());
+
+        assert!(pipe.note_reader_parked());
+        assert!(!pipe.needs_parked_reader());
+        assert!(!pipe.note_reader_parked());
     }
 }

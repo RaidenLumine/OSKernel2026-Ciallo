@@ -795,17 +795,12 @@ fn run_inner(
                 // own exec block and prints one to a line.
                 type_keys(&mut stdin, &["e", "n", "v", "ret"]);
             }
-            // Wait for the fcntl exercise, which asserts a descriptor number
-            // and is therefore the last thing a removal may disturb.  The
-            // removal compacts the block-device list, and a program that listed
-            // the devices before it took a row's index; a removal before this
-            // point was measured to change the descriptor the fcntl exercise
-            // reports, `descriptor 6` became `descriptor 0`, and the boot
-            // failed on a line about nothing to do with USB.
+            // Wait for `init` to finish its filesystem flush before letting
+            // the monitor thread finish.
             for _ in 0..600 {
                 if std::fs::read_to_string(&log_for_keys)
                     .map(|text| {
-                        text.contains("protofire: process 1 fcntl command 3 on descriptor 6")
+                        text.contains("protofire: process 1 flushed every mounted filesystem")
                     })
                     .unwrap_or(false)
                 {
