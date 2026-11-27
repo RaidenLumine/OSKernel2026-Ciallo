@@ -1118,12 +1118,27 @@ impl Machine {
                 ("protofire: process 1 placed descriptor ", false),
                 // The descriptor control call.  `F_GETFL` (command 3) answers
                 // the access mode this open named, and `F_DUPFD` (command 0)
-                // answers the floor itself when it is free.  Prefix match
-                // because the descriptor number depends on which earlier
-                // boot tasks have already closed their handles; `init` itself
-                // exits 251 if `F_GETFL` or `F_DUPFD` answers the wrong value.
-                ("protofire: process 1 fcntl command 3 on descriptor ", false),
-                ("protofire: process 1 fcntl command 0 on descriptor ", false),
+                // answers the floor itself when it is free.  Exact, because
+                // both numbers are facts about this boot: `answered 3` would be
+                // an `F_GETFL` answering the wrong descriptor's mode, and
+                // `answered 1` an `F_DUPFD` that ignored its floor.
+                //
+                // The number `6` was measured to be stable once the boot's
+                // pipe demonstration became an event: four plain `run`s and
+                // six `check`s of x86_64 all read `descriptor 6`, because the
+                // reader now parks before the writer writes rather than the
+                // two racing, and the boot's two pipe ends are given back
+                // before `init` reaches this call.  A prefix here would have
+                // dropped `answered 1` and `answered 7` with it, which is the
+                // whole of what the pair asserts.
+                (
+                    "protofire: process 1 fcntl command 3 on descriptor 6 answered 1",
+                    true,
+                ),
+                (
+                    "protofire: process 1 fcntl command 0 on descriptor 6 answered 7",
+                    true,
+                ),
                 // The four extended-attribute calls, each reporting a number
                 // only a correct path produces.  `9` is `user.motd` without its
                 // terminator, `5` is `hello`, and `46` is the packed list:
@@ -1151,11 +1166,17 @@ impl Machine {
                     true,
                 ),
                 // The per-descriptor flag, set and cleared, and the readiness
-                // question.  Prefix match on `set descriptor ` because the
-                // slot number shifts if earlier boot descriptors are still
-                // live; `1 ready` is the file, which has no state in which a
-                // read would block.
-                ("protofire: process 1 set descriptor ", false),
+                // question.  `flags to 1` is `FD_CLOEXEC` and `to 0` is the
+                // caller taking it back; `1 ready` is the file, which has no
+                // state in which a read would block.
+                //
+                // Two lines, not one prefix.  `set descriptor ` also matches
+                // this boot's truncate line (`set descriptor 6 to 2 byte(s)`,
+                // asserted on its own further up), so a prefix here would be a
+                // required line that the truncate alone satisfied -- a
+                // requirement that cannot fail.
+                ("protofire: process 1 set descriptor 6 flags to 1", true),
+                ("protofire: process 1 set descriptor 6 flags to 0", true),
                 ("protofire: process 1 polled 1 descriptor(s), 1 ready", true),
                 ("protofire: process 1 listed block device 0", true),
                 // The second and third devices, through the dispatcher from

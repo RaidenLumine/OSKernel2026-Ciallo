@@ -85,10 +85,19 @@ contributor reported and what closed it.
     latches `reader_parked` and wakes `pipe.writer_key()`; if the writer
     arrives first, it parks on `pipe.writer_key()` via
     `scheduler::block_on_object` until the reader has parked.
-  - `tools/xtask/src/gate.rs` and `tools/xtask/src/build.rs` no longer pin
-    `init`'s `fcntl` and `set descriptor` checks to descriptor 6, so the
-    boot's global descriptor table order is free to vary with pipe task exit
-    timing.
+
+  The gate was **not** loosened for this, and that is worth recording because
+  the change first arrived with it loosened.  `init`'s `fcntl` and `set
+  descriptor` lines were briefly relaxed from an exact match to a prefix, on
+  the theory that the boot's global descriptor table could hand out a different
+  number now that the pipe tasks exit at a different moment.  Measured, it does
+  not: nine x86_64 boots -- four `run`s and five `check`s, three of them under
+  a full gate's load -- all read `descriptor 6`, and restoring the exact
+  assertions left every one of them green at 243 required lines.  The prefixes
+  cost three assertions and bought nothing, and the `set descriptor ` one was a
+  requirement that could not fail: it also matched the truncate line
+  (`set descriptor 6 to 2 byte(s)`) that is asserted separately, so a boot that
+  never ran the flag exercise would still have satisfied it.
 
 - **exFAT cannot write into a volume `mkfs.exfat` made.**  Fixed across both
   sides of the write path:
