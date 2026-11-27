@@ -129,6 +129,36 @@ pub(crate) fn serve_io(
             )));
         };
         let pipe = end.pipe().clone();
+        // The boot demonstration's ordering, and only its ordering.
+        //
+        // `needs_parked_reader` is false for every pipe in the system but the
+        // one `kernel/src/programs.rs` marks, so this branch is dead on a
+        // shell's `echo | cat` and on every other pipe a program makes.  That
+        // confinement is what the two attempts before this one got wrong: a
+        // wait on every write ordered the boot's pair and also changed when
+        // every other writer ran.
+        //
+        // ## Why `None` for the deadline, and what that costs
+        //
+        // The wait ends on the reader's park and on nothing else, so there is
+        // no duration to give it.  What a deadline would buy is a writer that
+        // recovers when the reader never parks -- and the reader can fail to
+        // park two ways, both of which this boot cannot reach:
+        //
+        // * It exits before its `Read`.  A `Drop` on the read end decrements
+        //   `readers` and does **not** wake `writer_key`, so this park would
+        //   never end.  The boot's reader is a fixed image whose first call is
+        //   the `Read`, and the writer is started after it.
+        // * It never exists.  Same shape: the count goes nowhere.
+        //
+        // Both are real boundaries of this mechanism rather than of this call,
+        // and neither is reachable from the boot that uses it.  A change that
+        // marks a second pipe this way, or that makes a marked pipe's reader
+        // something other than a fixed image, has to give `close_reader` the
+        // wake this park needs -- the fix belongs there, in the drop, because
+        // that is the moment the reader's promise stops being true.  Writing
+        // a deadline here instead would hide the same defect behind a timeout
+        // that reports a park as a write.
         if pipe.needs_parked_reader() {
             match crate::scheduler::block_on_object(pipe.writer_key(), None, frame, || {
                 if !pipe.needs_parked_reader() {
@@ -139,6 +169,15 @@ pub(crate) fn serve_io(
             }) {
                 Some(()) => {}
                 None => {
+                    // Parked.  The frame was rewound to this call, so the wake
+                    // re-enters it and the re-check above answers then; the
+                    // switch is the `without_saving` kind for the reason the
+                    // keyboard's is, a saving switch would resume the program
+                    // after the call.
+                    //
+                    // `idle_until_woken` runs only when nothing else can: with
+                    // the reader still runnable this switch finds it, and the
+                    // reader's park is what wakes this task.
                     if !crate::scheduler::has_selectable() {
                         crate::scheduler::idle_until_woken();
                     }

@@ -182,6 +182,28 @@ impl Pipe {
     }
 
     /// Take one read handle back.
+    ///
+    /// ## It does not wake `writer_key`, and a marked pipe's writer depends on
+    /// that being unreachable
+    ///
+    /// A writer on a pipe marked by [`require_parked_reader`] parks until some
+    /// reader has parked, with no deadline.  If the read end is dropped before
+    /// any reader parks, this decrement moves the count and the writer's park
+    /// has nothing left to end it: `readers` reaching zero is the fact that
+    /// should release it, and this function does not tell the scheduler.
+    ///
+    /// That is a boundary rather than an oversight, and it is recorded here
+    /// because here is where the fix belongs.  The boot's one marked pipe has
+    /// a fixed reader image -- `arch::PIPE_READER`, whose first call is the
+    /// `Read` that parks -- so the drop never runs first.  A change that marks
+    /// a second pipe, or that lets a marked pipe's reader be anything but that
+    /// image, has to add the wake below and a test that closes a read end
+    /// under a waiting writer.
+    ///
+    /// The wake cannot simply be unconditional: `wake_object` takes the
+    /// scheduler's lock, a `Drop` can run inside a call that already holds it,
+    /// and this is the shape the tree's lock-order rule refuses.  A fix has to
+    /// say which order it decides.
     fn close_reader(&self) {
         // A saturating decrement, and an atomic one: a drop runs on whichever
         // CPU is serving the call that made the handle go, so two CPUs can
