@@ -100,22 +100,72 @@ contributor reported and what closed it.
   never ran the flag exercise would still have satisfied it.
 
 - **exFAT cannot write into a volume `mkfs.exfat` made.**  Fixed across both
-  sides of the write path:
+  sides of the write path, and it took **nine** defects to get there.  The
+  first six were found by handing the driver a 64 MiB volume from exfatprogs
+  1.3.2, and each of them is worth stating because the suite was green through
+  all six: `fs/src/exfat/tests.rs` wrote the same misreading the reader
+  expected, so the two agreed and neither could open a real volume.
 
-  - `S_VALID_DATA_LEN` was offset 12 (`u32`) where the specification puts
-    `ValidDataLength` as `u64` at offset 8; `read_u64_le` and `write_u64_le`
-    now cover both `ValidDataLength` and `DataLength` in `build_entry_set`,
-    `update_stream_entry`, `parse_exfat_directory`, and `parse_exfat_root_metadata`,
-    and the fixture in `fs/src/exfat/tests.rs` matches.
-  - `ExfatFs::open` reads the `0x82` up-case table entry from the root
-    directory and decodes `0xFFFF` compressed identity runs into `upcase_table`.
-  - `name_hash` (16-bit rotate-add over up-cased UTF-16LE code units) and
-    `entry_set_checksum` (16-bit rotate-add over the whole entry set skipping
-    bytes 2 and 3 of the primary file entry) are computed in `build_entry_set`,
-    and `update_stream_entry` recomputes `SetChecksum` after updating lengths.
-  - `scripts/check-exfat-image.sh` is in the tree, mounts a 64 MiB volume
-    `mkfs.exfat` made, writes a test file, verifies read-back after remount,
-    and passes `fsck.exfat -n`.
+  - The boot **checksum** was the unsigned sum of the region's bytes, where
+    the specification rotates the accumulator right with its own low bit
+    carried into bit 31 and adds the byte, skipping bytes 106, 107 and 112 of
+    the **first sector only**.  The stored word on that volume is
+    `0x00233237`; the sum gave `0x000010e5` and the rotate reproduces it.  Every
+    volume failed `open` with `InvalidArgument`.
+  - The allocation **bitmap**'s cluster and length were read from a stream
+    extension that follows the `0x81` entry, and no real volume has one there:
+    both fields are in that entry's own bytes, at the offsets a stream
+    extension would use.  The reader answered `(0, 0)`, so every write failed
+    with `Unsupported`.
+  - The free-slot scan treated any entry whose in-use bit was clear as free.
+    Only a **primary** entry sets that bit, so every secondary entry -- a
+    stream extension, a file name -- read as free, and the first slot offered
+    was inside the volume label's own record.  It now treats every entry but
+    the end marker as occupied.
+  - A **secondary** entry's type was matched by its whole byte.  `mkfs.exfat`
+    writes a stream extension as `0x40` and a file name as `0x41`, while this
+    driver writes `0xC0` and `0xC1`, so a real volume's name and stream were
+    never attached to their primary and every lookup answered `NotFound`.
+  - The directory walk advanced by `SecondaryCount`, which a real volume's
+    **volume label** reports as 9 while its record is two entries: the walk
+    jumped from entry 0 to 10 and never read the bitmap at 2, the up-case
+    table at 3, or any file after them.
+  - The entry-set **position** the write path updates was looked up by those
+    same two rules, so a created file never had its length recorded.
+
+  What remained was a missing mechanism rather than a misreading, and it is
+  the half that needed a field this driver never read:
+
+  - `S_VALID_DATA_LEN` was offset 12 as a `u32`; the specification puts
+    `ValidDataLength` as a `u64` at offset 8.  `fsck.exfat` read
+    `90194313216` where the file was 21 bytes, because the four bytes it
+    expected at 12 were the high half of a field it took as 64 bits.
+  - The file entry's **SetChecksum** (bytes 2 and 3) was never written, and
+    neither was the stream entry's **NameHash** (bytes 4 and 5).
+  - And so the up-case table itself was never read: the driver located the
+    bitmap in the root and stopped.
+
+  The two hashes are 16-bit rotate-adds, which is where the earlier attempts
+  went wrong: 32 bits gives `0x29f0d838` for a name of eleven code units where
+  the volume's own table gives `0x0229`.  That number was measured rather than
+  derived -- `fsck.exfat -y` on a copy of the volume the driver wrote repairs
+  the field, and the repaired bytes are the specification's answer.
+
+  `ExfatFs::open` now reads the `0x82` entry and decodes its `0xFFFF`
+  compressed identity runs; `name_hash` folds the name through that table;
+  `entry_set_checksum` rotates over the whole record skipping its own two
+  bytes; and `update_stream_entry` recomputes the checksum after it changes a
+  length, because a checksum over bytes that changed is stale.
+
+  `scripts/check-exfat-image.sh` is the judge: it makes a 64 MiB volume with
+  `mkfs.exfat`, has the driver write a file, reads it back after a remount,
+  and requires `fsck.exfat -n` to answer `clean`.  It is a **foreign**
+  judgement, which is the whole point -- the six fixtures that agreed with the
+  five defects above could not have caught any of them.  Measured both ways:
+  with `name_hash` reading an un-folded code unit the checker answers `the
+  name hash of a file is wrong`, and with the checksum recompute removed it
+  answers `unknown entry type 0xc0`, so the judge is a requirement that can
+  fail.
 
 - **A user pointer's value is checked and its mapping is not.**  Fixed by
   `address_space::user_range(address, length, write)`, which keeps the window
