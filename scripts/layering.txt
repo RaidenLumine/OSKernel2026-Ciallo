@@ -29,6 +29,17 @@
 # not have to depend on each other.
 0 cell
 0 profiler
+# `inflate` is the DEFLATE decoder, RFC 1951, with the zlib wrapper RFC 1950
+# puts over it and the Adler-32 the wrapper's checksum is.  A decompressor is
+# an algorithm in exactly the sense layer 0 names -- the same shelf a cipher
+# sits on -- and it names nothing at all, not even `alloc`, because its output
+# buffer is the caller's and the sliding window its back-references reach
+# into is that output.  It is a crate rather than a `fs` module because its
+# facts are the format's own: the code lengths, the repeat codes and the
+# checksum are host-testable against streams another deflater produced, and
+# arithmetic tested only by mounting a volume is arithmetic nobody checks.
+0 inflate
+
 # `audit` is the record and its ring buffer: a fixed byte layout, an enable
 # mask, and a bounded queue of them.  It names nothing of this tree, which is
 # what lets the half that persists to a file move with the filesystem instead.

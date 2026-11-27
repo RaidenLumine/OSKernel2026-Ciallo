@@ -37,6 +37,7 @@ members = [
     "libs/cell",
     "libs/crypto",
     "libs/fdt",
+    "libs/inflate",
     "libs/irq",
     "libs/ipc",
     "libs/paging",

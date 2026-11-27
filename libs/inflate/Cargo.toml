@@ -1,0 +1,19 @@
+[package]
+name = "inflate"
+description = "DEFLATE (RFC 1951) decompression, and the zlib wrapper over it"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+# Nothing, not even `alloc`.  The decoder writes into a buffer the caller
+# sized, because every caller here already knows the uncompressed length --
+# a SquashFS block's is its block size, a metadata block's is 8 KiB -- so the
+# sliding window is the output itself and a heap is a dependency the kernel
+# would inherit for nothing.
+[dependencies]
+
+[lints]
+workspace = true
+
+[dev-dependencies]

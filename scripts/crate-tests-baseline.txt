@@ -53,6 +53,7 @@ fs::pyrofs              -   10
 fs::tmpfs               -   10
 hda                  1300   36
 init                 3094    0 # exempt: entry symbols, a panic handler and an empty main; a test of those is a boot
+inflate               795    8
 ipc                   343    9
 irq                   462   12
 kernel              62658  351
