@@ -995,7 +995,7 @@ pub(super) fn parse_exfat_root_metadata(raw: &[u8]) -> ((u32, u64), (u32, u64)) 
 
 /// Decode an exFAT up-case table, expanding `0xFFFF` compressed identity runs
 /// into a flat code-unit lookup table.
-fn decode_upcase_table(raw: &[u8]) -> Vec<u16> {
+pub(super) fn decode_upcase_table(raw: &[u8]) -> Vec<u16> {
     let mut table = Vec::new();
     let mut i = 0;
     while i + 1 < raw.len() && table.len() < 65_536 {
