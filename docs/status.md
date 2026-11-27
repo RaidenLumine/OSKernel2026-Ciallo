@@ -94,14 +94,28 @@ false.
   to 10 and never read the bitmap at index 2, the up-case table at 3, or any
   file after them.
 
-  **What is still wrong:** the file the driver creates is a directory entry
-  with a length of zero, because the node `create_file` returns carries no
-  entry-set offset, so `write`'s `update_stream_entry` has nothing to update.
-  Measured: after a create and a write, and a **fresh mount of the device's
-  own bytes**, the file resolves and reads zero bytes where the twenty-one
-  that were written should be.  The write path's last link is that offset, and
-  a check in the shape of the other five judges is written and parked outside
-  the tree until it passes.
+  A sixth was the entry-set **position** the write path updates, looked up by
+  the same two rules again, so a created file never had its length recorded;
+  fixed the same way.
+
+  **What is still wrong, and it is a missing mechanism rather than a
+  misreading: the driver writes an entry set no checker accepts.**  Measured
+  with `fsck.exfat -n` on a volume the driver wrote: `unknown entry type 0xc0
+  at 0x2030a0` and `the checksum 0 of a file is wrong, expected: 0x69dc`.
+  Three fields the format requires are never written --
+
+  - the file entry's **SetChecksum** (bytes 2 and 3), a rotate-add over the
+    record's own bytes;
+  - the stream entry's **NameHash** (bytes 4 and 5), which is a rotate-add
+    over the name's code units folded through the volume's up-case table;
+  - and therefore the up-case table itself, which this driver never reads: it
+    locates the bitmap in the root and stops.
+
+  The driver's own read-back now answers the bytes it wrote, so the round trip
+  through this tree is sound; what refuses it is another implementation of the
+  format.  The fix is an up-case table read at mount, the two computations,
+  and a check in the shape of the other five judges, which is written and
+  parked outside the tree until it passes.
 
 - **The pipe demonstration's ordering is a time window, not an event.**  The
   boot's writer program sleeps for 2000 microseconds before it writes and the

@@ -31,7 +31,6 @@ use super::types::EXFAT_ENTRY_EOD;
 use super::types::EXFAT_ENTRY_FILE;
 use super::types::EXFAT_ENTRY_FILENAME;
 use super::types::EXFAT_ENTRY_STREAM;
-use super::types::EXFAT_ENTRY_UPCASE;
 use super::types::ExfatBootRegion;
 use super::types::ExfatDirEntry;
 use super::types::ExfatEntryType;
@@ -877,10 +876,13 @@ pub(super) fn find_entry_set_position(raw: &[u8], name: &str) -> Option<usize> {
                 if s_off + DIR_ENTRY_SIZE > raw.len() {
                     break;
                 }
-                let s_type = raw[s_off];
-                if s_type == EXFAT_ENTRY_FILENAME {
+                // The type's **code**, not its whole byte: bit 7 is in-use
+                // and bit 6 says secondary, and `mkfs.exfat` writes a file
+                // name as `0x41` where this driver writes `0xC1`.
+                let s_code = raw[s_off] & 0x1F;
+                if s_code == EXFAT_ENTRY_FILENAME & 0x1F {
                     name_frags.push(&raw[s_off..s_off + DIR_ENTRY_SIZE]);
-                } else if s_type == EXFAT_ENTRY_STREAM {
+                } else if s_code == EXFAT_ENTRY_STREAM & 0x1F {
                     // Skip.
                 } else {
                     break;
@@ -893,13 +895,10 @@ pub(super) fn find_entry_set_position(raw: &[u8], name: &str) -> Option<usize> {
             }
 
             i = end;
-        } else if parsed.type_code == 0x03 && !parsed._is_secondary
-            || entry_type == EXFAT_ENTRY_BITMAP
-            || entry_type == EXFAT_ENTRY_UPCASE
-        {
-            let secondary_count = raw[offset + 1];
-            i = i + 1 + secondary_count as usize;
         } else {
+            // One entry, for the reason `parse_exfat_directory` gives: a real
+            // volume's label reports a `SecondaryCount` its record does not
+            // have, and the bitmap and up-case entries are single records.
             i += 1;
         }
     }

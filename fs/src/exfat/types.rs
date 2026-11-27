@@ -37,6 +37,13 @@ pub(super) const EXFAT_ENTRY_EOD: u8 = 0x00;
 /// Allocation bitmap entry (primary).
 pub(super) const EXFAT_ENTRY_BITMAP: u8 = 0x81;
 /// Up-case table entry (primary).
+///
+/// Written by the fixtures and read by no code path: the up-case table's
+/// cluster is found through `ExfatBootRegion`, not by scanning a directory,
+/// so nothing outside `tests.rs` names this.  It is kept because a fixture
+/// that wrote a bare `0x82` would be writing a number rather than the entry
+/// type it means, and a reader comparing the two files could not tell.
+#[cfg(test)]
 pub(super) const EXFAT_ENTRY_UPCASE: u8 = 0x82;
 /// File entry (primary), always followed by a stream extension and
 /// filename entries.
