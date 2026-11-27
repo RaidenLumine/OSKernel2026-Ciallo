@@ -746,9 +746,24 @@ pub(super) fn parse_exfat_directory(raw: &[u8]) -> Vec<ExfatDirEntry> {
                 let s_data = &raw[s_offset..s_offset + DIR_ENTRY_SIZE];
                 let s_type = s_data[0];
 
-                if s_type == EXFAT_ENTRY_STREAM {
+                // A secondary entry's type is matched by its **code**, not
+                // by the whole byte.
+                //
+                // The byte carries two flags above the code: bit 7 is in-use
+                // and bit 6 says secondary.  `mkfs.exfat` writes a stream
+                // extension as `0x40` and a file name as `0x41`, while this
+                // driver's own `build_entry_set` writes `0xC0` and `0xC1` --
+                // both set in-use, which a record in a live directory needs.
+                // Comparing the whole byte against the driver's own spelling
+                // meant a **real** volume's file name and stream were never
+                // associated with their primary, so the entry set parsed as
+                // nameless and every lookup on such a volume answered
+                // `NotFound` -- including the read-back of a file the driver
+                // had just created.
+                let s_code = s_type & 0x1F;
+                if s_code == EXFAT_ENTRY_STREAM & 0x1F {
                     stream = Some(s_data);
-                } else if s_type == EXFAT_ENTRY_FILENAME {
+                } else if s_code == EXFAT_ENTRY_FILENAME & 0x1F {
                     name_fragments.push(s_data);
                 } else {
                     break;
@@ -786,13 +801,22 @@ pub(super) fn parse_exfat_directory(raw: &[u8]) -> Vec<ExfatDirEntry> {
             });
 
             i = end;
-        } else if (parsed.type_code == 0x03 && !parsed._is_secondary)
-            || entry_type == EXFAT_ENTRY_BITMAP
-            || entry_type == EXFAT_ENTRY_UPCASE
-        {
-            let secondary_count = entry_data[1];
-            i = i + 1 + secondary_count as usize;
         } else {
+            // Any other entry is one record, and the walk advances by **one**.
+            //
+            // It used to advance by `1 + SecondaryCount` for three kinds --
+            // the volume label, the bitmap and the up-case table -- and the
+            // count lies on a real volume.  Measured on a 64 MiB
+            // `mkfs.exfat` one: its label is `0x83` with `SecondaryCount` 9
+            // while its record is two entries, so the walk jumped from 0 to
+            // 10 and never read the bitmap at index 2 or the up-case table at
+            // index 3.  The label is also why `0x83` matched at all:
+            // `0x83 & 0x1F == 0x03`, which is the volume-label type, and the
+            // test above it does not distinguish one label from a file's
+            // primary entry.
+            //
+            // The bitmap and the up-case table are single entries in the
+            // specification, so a count cannot help them either.
             i += 1;
         }
     }

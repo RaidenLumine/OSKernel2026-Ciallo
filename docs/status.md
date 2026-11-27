@@ -85,13 +85,23 @@ false.
   entry, so it handed out a slot inside a live record.  The fixtures in
   `fs/src/exfat/tests.rs` encoded the same three misreadings, which is why the
   suite passed; they now match a volume measured from exfatprogs 1.3.2.
-  **What is still wrong:** after those three fixes a create against a real
-  volume answers `NotFound` from its own read-back, and the root's end marker
-  at byte 128 is untouched -- the entry set is not reaching the media.
-  Measured: the root after the attempt still reads `0x83, 0x20, 0x81, 0x82,
-  0x00`, where the created file should sit at byte 128.  The write path is the
-  next thing to trace, and a check in the shape of the
-  other five judges is written and parked outside the tree until it passes.
+  Two more were found the same way and are fixed: a **secondary** entry's
+  type was matched by its whole byte, where `mkfs.exfat` writes a stream
+  extension as `0x40` and this driver wrote `0xC0`, so a real volume's file
+  name and stream were never attached to their primary; and the directory
+  walk advanced by `SecondaryCount`, which a real volume's **volume label**
+  reports as 9 while its record is two entries -- the walk jumped from entry 0
+  to 10 and never read the bitmap at index 2, the up-case table at 3, or any
+  file after them.
+
+  **What is still wrong:** the file the driver creates is a directory entry
+  with a length of zero, because the node `create_file` returns carries no
+  entry-set offset, so `write`'s `update_stream_entry` has nothing to update.
+  Measured: after a create and a write, and a **fresh mount of the device's
+  own bytes**, the file resolves and reads zero bytes where the twenty-one
+  that were written should be.  The write path's last link is that offset, and
+  a check in the shape of the other five judges is written and parked outside
+  the tree until it passes.
 
 - **The pipe demonstration's ordering is a time window, not an event.**  The
   boot's writer program sleeps for 2000 microseconds before it writes and the
