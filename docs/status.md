@@ -363,11 +363,28 @@ seven are rules rather than directories:
 |---|---|---|
 | `/system` | the code the machine is running | read-only, executable |
 | `/apps` | what an install writes | executable |
-| `/data` | what survives a reboot and an update | user data, case-insensitive |
+| `/data` | what survives a reboot and an update | user data |
 | `/tmp` | scratch, in memory, emptied by a reboot | user data |
 | `/dev` | the devices, their facts, and `/dev/media` | none |
 | `/proc` | process and kernel state | none |
 | `/service` | the local declarations and the registry | none |
+
+**Names in every zone are compared case-sensitively, and the rule is not a
+parameter.**  It used to be one: `PyroFs::open` took a `case_sensitive` flag,
+`names_match` branched on it, and every caller in the tree passed `true` --
+including the `/data` mount that this table used to say was insensitive.  So
+the row above named a rule nothing read, which is the shape this document
+exists to catch.  The flag is gone rather than wired, because a
+case-insensitive name is not a name: two spellings of one name would both
+answer one lookup, and which one a listing showed would depend on the order the
+volume stored them.
+
+The formats that **are** case-insensitive keep their own rule, because there it
+is the format's and not this tree's.  FAT32 and exFAT say so in their
+specifications.  ext4 carries `EXT4_CASEFOLD_FL` per directory on the volume
+and honours it.  NTFS is insensitive by specification too, and this tree's
+reader compares names with `to_uppercase` rather than with the volume's own
+`$UpCase` table, which is a defect of its own and not a policy anyone chose.
 
 `/system` and `/apps` are **directories in the boot volume**, not partitions:
 no machine has one to mount there yet, which is why the write rule is stated

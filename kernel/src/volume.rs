@@ -517,7 +517,7 @@ fn format_if_empty(
     image: &[u8],
     source: &str,
 ) {
-    if fs::pyrofs::PyroFs::open(device.clone(), true).is_ok() {
+    if fs::pyrofs::PyroFs::open(device.clone()).is_ok() {
         return;
     }
     if source == SOURCE_VIRTIO {
@@ -533,7 +533,7 @@ fn format_if_empty(
 
 /// Open the volume, or stop with the reason.
 fn open_volume(device: alloc::sync::Arc<dyn block::QueuedBlockDevice>) -> fs::pyrofs::PyroFsVolume {
-    match fs::pyrofs::PyroFs::open(device, true) {
+    match fs::pyrofs::PyroFs::open(device) {
         Ok(volume) => fs::pyrofs::PyroFsVolume::new(volume),
         Err(error) => {
             arch::serial::write_str("protofire: filesystem mount FAILED: ");
@@ -815,7 +815,7 @@ fn mount_nvme(namespace: &mut fs::MountTable) {
     arch::serial::write_str("protofire: nvme namespace from the ");
     arch::serial::write_str(source);
     arch::serial::write_str("\n");
-    match fs::pyrofs::PyroFs::open(volume_device, true) {
+    match fs::pyrofs::PyroFs::open(volume_device) {
         Ok(volume) => {
             let volume = fs::pyrofs::PyroFsVolume::new(volume);
             match namespace.mount("/data", "pyrofs", &name, alloc::sync::Arc::new(volume)) {

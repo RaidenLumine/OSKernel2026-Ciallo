@@ -391,8 +391,7 @@ to carry.  They are decisions.
 
 **The layout is decided, and its semantics are in the tree.**
 `fs/src/layout.rs` names the seven subtrees -- `/system`, `/apps`, `/data`,
-`/tmp`, `/dev`, `/proc`, `/service` -- with the flags and case rule each one
-carries, and the boot's programs live under `/system/bin`.  The kernel's write
+`/tmp`, `/dev`, `/proc`, `/service` -- with the flags each one carries, and the boot's programs live under `/system/bin`.  The kernel's write
 check asks two questions, both of them this layout's: the path's zone
 (`Zone::refuses_write`, host-testable) and the mount's flags.  `/system` refuses
 a create on every machine, and the boot's evidence is

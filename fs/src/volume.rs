@@ -77,7 +77,7 @@ pub fn open(
 
     match format {
         Format::PyroFs => Ok(Arc::new(crate::pyrofs::PyroFsVolume::new(
-            crate::pyrofs::PyroFs::open(device, true)?,
+            crate::pyrofs::PyroFs::open(device)?,
         ))),
         Format::Ext4 => Ok(crate::ext4::Ext4Volume::open(device)? as Arc<dyn FileSystem>),
         Format::Fat32 => Ok(crate::fat32::FatVolume::open(device)? as Arc<dyn FileSystem>),

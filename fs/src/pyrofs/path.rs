@@ -56,7 +56,7 @@ impl PyroFs {
             .iter()
             .enumerate()
             .find_map(|(offset, entry)| {
-                if !names_match(entry.name.as_str(), segment, self.case_sensitive) {
+                if !names_match(entry.name.as_str(), segment) {
                     return None;
                 }
 

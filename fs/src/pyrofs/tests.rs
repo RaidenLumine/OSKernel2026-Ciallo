@@ -68,7 +68,7 @@ fn build_v4_test_device(name: &str, seed: &[u8]) -> Arc<MemoryBlockDevice> {
 
 /// Open the V4 image writable (public runtime mount policy).
 fn open_writable_v4_for_test(device: Arc<dyn QueuedBlockDevice>) -> Arc<PyroFs> {
-    PyroFs::open(device, true).expect("open writable v4 pyrofs")
+    PyroFs::open(device).expect("open writable v4 pyrofs")
 }
 
 /// Build a writable V2 image, the format the tree's own image builders
@@ -387,7 +387,7 @@ fn setting_a_file_flag_on_a_v2_volume_is_refused() {
     use abi::fs::FILE_FLAG_COMPRESSED;
 
     let device = build_v2_test_device("v2-flags", b"demo");
-    let fs = PyroFs::open(device, true).expect("open writable pyrofs");
+    let fs = PyroFs::open(device).expect("open writable pyrofs");
     let volume = PyroFsVolume::new(fs);
 
     let file = volume.lookup("/README.txt").expect("lookup");
@@ -436,7 +436,7 @@ fn a_caller_cannot_set_or_clear_the_dedup_flag() {
 fn metadata_commit_after_the_first_writes_only_the_blocks_that_changed() {
     let device = build_v2_test_device("write-skip", b"demo");
     let counting = WriteCountingBlockDevice::new(device);
-    let fs = PyroFs::open(counting.clone(), true).expect("open writable pyrofs");
+    let fs = PyroFs::open(counting.clone()).expect("open writable pyrofs");
     let volume = PyroFsVolume::new(fs);
 
     // The first commit has nothing describing the shadow slot, so it writes
@@ -633,8 +633,69 @@ fn temp_probe_nested_path() {
     )
     .expect("build");
     let device: Arc<dyn QueuedBlockDevice> = MemoryBlockDevice::new("probe", image, false);
-    let fs = crate::pyrofs::PyroFs::open(device, true).expect("open");
+    let fs = crate::pyrofs::PyroFs::open(device).expect("open");
     let volume = crate::pyrofs::PyroFsVolume::new(fs);
     let node = volume.lookup("/bin/init").expect("lookup /bin/init");
     assert_eq!(read_full_test(&*node).len(), 300);
+}
+
+/// PyroFS compares names case-**sensitively**, and the rule is not a parameter.
+///
+/// It used to be: `PyroFs::open` took a `case_sensitive` flag, `names_match`
+/// branched on it, and every caller in the tree passed `true`.  A rule no
+/// caller asks for is a rule that will be answered wrong by the next caller
+/// that does, and `fs::layout`'s zone table named a case rule for `/data` that
+/// no mount ever read.
+///
+/// The two halves are both asserted because either alone is a weaker claim.
+/// A lookup of the other spelling must miss, and the two names must be able to
+/// exist side by side: a volume that refused the second create would pass a
+/// case-only test while still treating the names as one.
+#[test]
+fn names_are_compared_case_sensitively() {
+    use block::MemoryBlockDevice;
+
+    // Headroom for the second file: `build_image` sizes the volume to hold
+    // exactly what it is given, so a create afterwards has no inode slot and
+    // answers `OutOfMemory`.  The headroom is what makes the second half of
+    // this test possible at all.
+    let image = PyroFs::build_image_with_headroom(
+        "case",
+        &[crate::pyrofs::ImageEntry {
+            path: "/Notes.txt",
+            data: b"upper",
+        }],
+        2,
+        4,
+        2,
+    )
+    .expect("build");
+    let device: Arc<dyn QueuedBlockDevice> = MemoryBlockDevice::new("case", image, false);
+    let volume = PyroFsVolume::new(crate::pyrofs::PyroFs::open(device).expect("open"));
+
+    // The name the volume holds resolves, and the other spelling does not.
+    assert!(
+        volume.lookup("/Notes.txt").is_ok(),
+        "the stored name resolves"
+    );
+    assert_eq!(
+        volume.lookup("/notes.txt").map(|_| ()),
+        Err(Error::NotFound),
+        "a different spelling is a different name"
+    );
+
+    // And both can exist, which is the half a lookup alone cannot show: a
+    // volume that answered `AlreadyExists` for the second one would be
+    // treating the two spellings as one name while refusing to say so.
+    volume
+        .create_file("/notes.txt")
+        .expect("the other spelling is a name of its own");
+    let upper = volume.lookup("/Notes.txt").expect("the first");
+    let lower = volume.lookup("/notes.txt").expect("the second");
+    let mut first = [0u8; 8];
+    let mut second = [0u8; 8];
+    let first_len = upper.read(0, &mut first).expect("read the first");
+    let second_len = lower.read(0, &mut second).expect("read the second");
+    assert_eq!(&first[..first_len], b"upper");
+    assert_eq!(second_len, 0, "the second was created empty");
 }

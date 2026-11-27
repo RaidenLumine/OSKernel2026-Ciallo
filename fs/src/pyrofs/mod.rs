@@ -120,7 +120,6 @@ pub struct PyroFs {
     device: Arc<dyn QueuedBlockDevice>,
     cache: BlockCache,
     state: Mutex<PyroFsState>,
-    case_sensitive: bool,
     inode_table_blocks: usize,
     dirent_table_blocks: usize,
     data_block_start: usize,

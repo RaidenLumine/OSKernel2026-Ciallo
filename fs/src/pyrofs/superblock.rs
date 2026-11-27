@@ -31,17 +31,16 @@ use super::types::*;
 impl PyroFs {
     /// Mount a SimpleFS image from `device`, exposing the read/write API used
     /// by the host integration-test suite (and the unified filesystem layer).
-    pub fn open(device: Arc<dyn QueuedBlockDevice>, case_sensitive: bool) -> Result<Arc<Self>> {
-        Self::open_with_runtime_policy(device, case_sensitive, PyroFsRuntimeMountPolicy::Public)
+    pub fn open(device: Arc<dyn QueuedBlockDevice>) -> Result<Arc<Self>> {
+        Self::open_with_runtime_policy(device, PyroFsRuntimeMountPolicy::Public)
     }
 
     pub(crate) fn open_with_runtime_policy(
         device: Arc<dyn QueuedBlockDevice>,
-        case_sensitive: bool,
         mount_policy: PyroFsRuntimeMountPolicy,
     ) -> Result<Arc<Self>> {
         let (label, parsed_superblock, inodes, dir_entries) =
-            load_current_runtime_state(&*device, case_sensitive, mount_policy)?;
+            load_current_runtime_state(&*device, mount_policy)?;
         let pending_commit_on_mount = parsed_superblock.record.pending_commit;
         let inode_capacity = parsed_superblock
             .format_version
@@ -136,7 +135,6 @@ impl PyroFs {
                 dedup_hash_to_extents: BTreeMap::new(),
                 open_handles: BTreeMap::new(),
             }),
-            case_sensitive,
             inode_table_blocks: parsed_superblock.record.inode_table_blocks,
             dirent_table_blocks: parsed_superblock.record.dirent_table_blocks,
             data_block_start: parsed_superblock.record.data_block_start,

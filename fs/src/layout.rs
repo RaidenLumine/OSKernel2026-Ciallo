@@ -7,8 +7,8 @@
 //! A namespace layout is a **policy about paths**, and a policy that lives in
 //! the boot is one every second caller copies.  The old tree had the same
 //! reasoning and the same shape: `StorageZone` in its filesystem crate named
-//! the three disk zones, their mount flags and their case-sensitivity, and the
-//! boot mounted them by asking.
+//! the three disk zones and their mount flags, and the boot mounted them by
+//! asking.
 //!
 //! This is that type grown to the seven subtrees this tree's namespace is
 //! meant to have.  Three of them are disk zones (a read-only `/system`, a
@@ -116,26 +116,6 @@ impl Zone {
             Self::Data => MountFlags::USER_DATA,
             Self::Temp => MountFlags::USER_DATA,
             Self::Dev | Self::Proc | Self::Service => MountFlags::NONE,
-        }
-    }
-
-    /// Whether names in this zone are compared case-sensitively.
-    ///
-    /// The system and app areas are, because they hold files whose names were
-    /// chosen by a program's author and a case-insensitive comparison would
-    /// let `Shell` and `shell` be one name.  The data area is not, because it
-    /// holds names a person typed, and a person on a machine with one user
-    /// does not expect `/data/users/raiden/Notes.txt` and `notes.txt` to be
-    /// two files.
-    ///
-    /// This is the old tree's answer, kept because it is a decision about who
-    /// names what rather than a fact about any format.
-    pub const fn case_sensitive(self) -> bool {
-        match self {
-            Self::System | Self::Apps => true,
-            Self::Data => false,
-            // The rest hold no volume this kernel gives a case rule to.
-            Self::Temp | Self::Dev | Self::Proc | Self::Service => true,
         }
     }
 
@@ -274,18 +254,6 @@ mod tests {
                 "{zone:?} has a bit the tree does not define"
             );
         }
-    }
-
-    /// The case rule is the old tree's: the areas a program's author names are
-    /// sensitive, the one a person names is not.
-    #[test]
-    fn the_case_rule_follows_who_names_the_files() {
-        assert!(Zone::System.case_sensitive());
-        assert!(Zone::Apps.case_sensitive());
-        assert!(
-            !Zone::Data.case_sensitive(),
-            "a person's own file names are not two files for two spellings"
-        );
     }
 }
 

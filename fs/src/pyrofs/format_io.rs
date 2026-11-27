@@ -316,12 +316,23 @@ pub(crate) fn base_name(path: &str) -> &str {
         .unwrap_or("/")
 }
 
-pub(crate) fn names_match(left: &str, right: &str, case_sensitive: bool) -> bool {
-    if case_sensitive {
-        left == right
-    } else {
-        unicode::eq_unicode_insensitive(left, right)
-    }
+/// Whether two names are the same name.
+///
+/// **Case-sensitive, and not configurable.**  It used to take a `bool` that
+/// chose between this and `unicode::eq_unicode_insensitive`, and every caller
+/// in the tree passed `true`: the parameter was a rule nothing used, and
+/// `fs::layout`'s zone table named a case rule for `/data` that no mount ever
+/// asked for.  The rule is gone rather than wired, because a case-insensitive
+/// name is a name that is not a name: `Notes.txt` and `notes.txt` would both
+/// answer one lookup, and which one a listing showed would depend on the
+/// order the volume happened to store them.
+///
+/// The formats that *are* case-insensitive keep their own rule, because there
+/// the rule is the format's and not this tree's: FAT32 and exFAT say so in
+/// their specifications, and ext4 carries `EXT4_CASEFOLD_FL` per directory on
+/// the volume.
+pub(crate) fn names_match(left: &str, right: &str) -> bool {
+    left == right
 }
 
 pub(crate) fn blocks_for(byte_len: usize) -> usize {
@@ -349,7 +360,6 @@ pub(crate) fn validate_dir_entry_name_for_format(
 
 pub(crate) fn load_current_runtime_state(
     device: &dyn QueuedBlockDevice,
-    case_sensitive: bool,
     mount_policy: PyroFsRuntimeMountPolicy,
 ) -> Result<(
     String,
@@ -362,12 +372,7 @@ pub(crate) fn load_current_runtime_state(
     let mut saw_runtime_unsupported_candidate = false;
 
     for (label, parsed_superblock) in candidates {
-        match load_runtime_state_from_superblock(
-            device,
-            parsed_superblock,
-            case_sensitive,
-            mount_policy,
-        ) {
+        match load_runtime_state_from_superblock(device, parsed_superblock, mount_policy) {
             Ok((inodes, dir_entries)) => {
                 return Ok((label, parsed_superblock, inodes, dir_entries));
             }
@@ -427,7 +432,6 @@ pub(crate) fn readable_superblock_candidates(
 pub(crate) fn load_runtime_state_from_superblock(
     device: &dyn QueuedBlockDevice,
     parsed_superblock: ParsedSuperblock,
-    case_sensitive: bool,
     mount_policy: PyroFsRuntimeMountPolicy,
 ) -> Result<(Vec<OnDiskInode>, Vec<OnDiskDirEntry>)> {
     let format_version = parsed_superblock.format_version;
@@ -501,7 +505,6 @@ pub(crate) fn load_runtime_state_from_superblock(
         format_version,
         superblock.data_block_start,
         device.block_count() as usize,
-        case_sensitive,
     )?;
 
     Ok((inodes, dir_entries))
@@ -933,7 +936,6 @@ pub(crate) fn validate_loaded_metadata(
     format_version: PyroFsFormatVersion,
     data_block_start: usize,
     device_block_count: usize,
-    case_sensitive: bool,
 ) -> Result<()> {
     // Reject any on-disk image that does not describe a rooted tree with
     // bounded extents, valid directory slices, and exactly one live parent for
@@ -964,11 +966,7 @@ pub(crate) fn validate_loaded_metadata(
             let entries = &dir_entries[entry_start..entry_end];
             for left in 0..entries.len() {
                 for right in (left + 1)..entries.len() {
-                    if names_match(
-                        entries[left].name.as_str(),
-                        entries[right].name.as_str(),
-                        case_sensitive,
-                    ) {
+                    if names_match(entries[left].name.as_str(), entries[right].name.as_str()) {
                         return Err(Error::InvalidArgument);
                     }
                 }

@@ -718,7 +718,6 @@ impl PyroFs {
             self.format_version,
             self.data_block_start,
             self.device.block_count() as usize,
-            self.case_sensitive,
         )
         .map_err(|_| Error::InternalError)
     }
