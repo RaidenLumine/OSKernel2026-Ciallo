@@ -13,6 +13,7 @@ license.workspace = true
 fs_profiler = []
 
 [dependencies]
+inflate = { path = "../libs/inflate" }
 abi.workspace = true
 crypto = { path = "../libs/crypto" }
 security.workspace = true

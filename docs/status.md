@@ -4126,9 +4126,10 @@ the ISO 9660 disc at `/cdrom` and the Btrfs volume the boot builds at
 `/btrfs`.  The rest of the boot's namespace is this tree's own -- PyroFS at
 `/` and `/data`, tmpfs at `/tmp` -- so eight of the ten are reached from the
 host suite and from no boot.  The ten are proven by the host suites and by
-five harnesses that make the volume with the format's own tool, and the
-evidence is named here so a reader can re-run it rather than take the word
-"ported".
+the ten judges in `scripts/check-<format>-image.sh`, each of which makes the
+volume with the format's own tool and hands the result to that tool's
+checker, and the evidence is named here so a reader can re-run it rather than
+take the word "ported".
 
 **Three synthetic filesystems are mounted too, and they are not among the
 ten.**  `/proc`, `/service` and `/dev` are views over the kernel's own state
@@ -4697,14 +4698,29 @@ carried over: `xfs` answered `PermissionDenied` to every write there too, and
 the two compressed formats have no write path in either tree.
 
 `squashfs` writes one operation on one shape: a write that fits the single
-uncompressed block a file already has, landing in place, which changes no
-length on the volume and so moves nothing after the block.  Everything else is
-refused, and the reasons are the format's: a compressed block, because the
-tree has no compressor and a recompressed block of another size moves every
-byte after it; a file of more than one block, because this reader reaches one;
-a write past the size, because growth is a create by another name; and the
-four metadata mutations, because the inode and directory tables are framed
-chains whose growth moves the tables after them.
+stored block a file already has, landing in place at the byte offset the
+inode's own `start_block` names, which changes no length on the volume and so
+moves nothing after the block.  Everything else is refused, and the reasons
+are the format's: a compressed block, because the tree has no compressor and
+a recompressed block of another size moves every byte after it; a file of
+more than one block, because this reader reaches one; a write past the size,
+because growth is a create by another name; and the four metadata mutations,
+because the inode and directory tables are compressed chains whose growth
+moves the tables after them.  The reader the write rides was rebuilt to the
+format's own document in the change that added the judge: the stored bits --
+`1 << 15` on a metadata header, `1 << 24` on a block size -- had their sense
+inverted, the superblock's `bytes_used` was read from `root_inode`'s upper
+half, data blocks were given a two-byte length header the format does not
+put on the disk (a block's length is its inode's block-list word and
+nothing else), directory names were read NUL-terminated where the format
+lengths them, and the compression ids were read as LZ4=2 and ZSTD=4 where
+the format numbers LZ4 5 and ZSTD 6.  Measured on a volume
+`mksquashfs -comp gzip` wrote: the root listed the five names the host
+wrote, a one-block file came out of fragment 0, and a 300000-byte file read
+back through three compressed blocks and matched the host's own fold of its
+bytes.  Three mutations --
+both kind bits inverted, a header assumed in front of every data block, a
+directory entry's offset ignored -- each fail the judge.
 
 `erofs` writes what this driver reads: a flat, uncompressed volume whose files
 are at most four direct blocks.  A write inside a file overwrites in place, a
@@ -4737,7 +4753,11 @@ and mount it, so no test depends on an image nobody rebuilt:
 - `cargo test -p fs ntfs`, 106, over a fixture built to the structures the
   write path touches; two more are `#[ignore]`d and driven by the harness
   below.
-- `cargo test -p fs xfs`, `squashfs`, `erofs`, `btrfs`, 16, 46, 26 and 55, and
+- `cargo test -p fs squashfs`, 47, over a fixture written byte by byte at the
+  real format's offsets -- stored metadata, block lengths that live only in
+  the inode's block list, directory entries whose names carry no terminator;
+  two more are `#[ignore]`d and driven by `scripts/check-squashfs-image.sh`.
+- `cargo test -p fs xfs`, `erofs`, `btrfs`, 16, 26 and 55, and
   Btrfs has twelve more `#[ignore]`d that the image check below drives.
 
 **A disk's partition table is read.**  `fs/src/partition.rs` answers an MBR's
@@ -4916,7 +4936,6 @@ reader answers from`.
 The driver read both discs correctly on the first run, which is worth stating
 plainly: unlike Btrfs and FAT32, ISO 9660's reader met a disc another
 implementation wrote and had nothing wrong to say about it.
-
 ## x86_64
 
 **Boot.**  Multiboot2 or PVH handoff; the entry assembly's 2 MiB identity map.

@@ -37,13 +37,10 @@ use abi::Error;
 use abi::Result;
 use block::BlockDevice;
 
+use super::fs::inode_at;
 use super::types::Inode;
 use super::types::SQUASHFS_MAGIC;
 use super::types::Superblock;
-use super::types::XATTR_ID_TABLE_ENTRY_SIZE;
-use super::types::parse_extended_inode_xattr_idx;
-use super::types::parse_inode;
-use super::types::parse_squashfs_xattrs;
 
 // SquashfsVolume
 
@@ -58,18 +55,27 @@ impl SquashfsVolume {
         let sb = fs::read_superblock(&device)?;
         let inodes = fs::load_inode_table(&device, &sb)?;
 
-        // Validate root inode exists.
-        if sb.root_inode_offset as usize >= inodes.len() {
+        // The root's reference names a position in the decompressed table:
+        // the high bits the uncompressed metadata block, the low 16 the
+        // offset within it.  A root past the table is a volume no lookup
+        // can walk.
+        let root = sb.inode_position(sb.root_inode);
+        if root >= inodes.len() {
             return Err(Error::InvalidArgument);
         }
 
         Ok(Self { device, sb, inodes })
     }
 
-    /// Resolve a clean path to an inode index (offset into inode table).
-    fn resolve(&self, clean_path: &str) -> Result<u32> {
+    /// The root inode's position in the decompressed table.
+    fn root_position(&self) -> usize {
+        self.sb.inode_position(self.sb.root_inode)
+    }
+
+    /// Resolve a clean path to a position in the inode table.
+    fn resolve(&self, clean_path: &str) -> Result<usize> {
         if clean_path.is_empty() || clean_path == "/" {
-            return Ok(self.sb.root_inode_offset);
+            return Ok(self.root_position());
         }
 
         let segments: Vec<&str> = clean_path
@@ -79,11 +85,10 @@ impl SquashfsVolume {
             .filter(|s| !s.is_empty())
             .collect();
 
-        let mut current_off = self.sb.root_inode_offset;
+        let mut current_off = self.root_position();
 
         for name in &segments {
-            let (inode, _) =
-                parse_inode(&self.inodes, current_off).ok_or(Error::InvalidArgument)?;
+            let (inode, _) = inode_at(&self.inodes, &self.sb, current_off)?;
             let dir_inode = match &inode {
                 Inode::Directory(d) => d,
                 _ => return Err(Error::NotFound),
@@ -93,7 +98,7 @@ impl SquashfsVolume {
                 .iter()
                 .find(|e| e.name == *name)
                 .ok_or(Error::NotFound)?;
-            current_off = found.inode_offset;
+            current_off = found.inode_offset as usize;
         }
 
         Ok(current_off)
@@ -108,7 +113,7 @@ impl VfsFileSystem for SquashfsVolume {
     fn lookup(&self, path: &str) -> Result<Arc<dyn VNode>> {
         let clean = clean_path(path);
         let inode_off = self.resolve(&clean)?;
-        let (inode, _) = parse_inode(&self.inodes, inode_off).ok_or(Error::InvalidArgument)?;
+        let (inode, _) = inode_at(&self.inodes, &self.sb, inode_off)?;
 
         let (kind, size) = match &inode {
             Inode::Directory(_) => (NodeKind::Directory, 0usize),
@@ -120,7 +125,7 @@ impl VfsFileSystem for SquashfsVolume {
             name: extract_name(&clean),
             kind,
             size,
-            inode_offset: inode_off,
+            inode_offset: inode_off as u32,
             device: self.device.clone(),
             sb: self.sb.clone(),
             inodes: self.inodes.clone(),
@@ -134,7 +139,7 @@ impl VfsFileSystem for SquashfsVolume {
     fn read_dir(&self, path: &str, index: usize) -> Result<DirectoryEntry> {
         let clean = clean_path(path);
         let inode_off = self.resolve(&clean)?;
-        let (inode, _) = parse_inode(&self.inodes, inode_off).ok_or(Error::InvalidArgument)?;
+        let (inode, _) = inode_at(&self.inodes, &self.sb, inode_off)?;
         let dir_inode = match &inode {
             Inode::Directory(d) => d,
             _ => return Err(Error::InvalidArgument),
@@ -142,16 +147,7 @@ impl VfsFileSystem for SquashfsVolume {
         let entries = fs::read_dir_entries(&self.device, &self.sb, dir_inode)?;
         let entry = entries.get(index).ok_or(Error::NotFound)?;
 
-        let (child_inode, _) = parse_inode(&self.inodes, entry.inode_offset).unwrap_or_else(|| {
-            // Return a dummy kind on error.
-            (
-                Inode::Symlink(super::types::SymlinkInode {
-                    nlink: 0,
-                    target: Vec::new(),
-                }),
-                0,
-            )
-        });
+        let (child_inode, _) = inode_at(&self.inodes, &self.sb, entry.inode_offset as usize)?;
 
         let (kind, size) = match &child_inode {
             Inode::Directory(_) => (NodeKind::Directory, 0usize),
@@ -266,8 +262,7 @@ impl VNode for SquashfsVNode {
         if self.kind != NodeKind::File {
             return Err(Error::InvalidArgument);
         }
-        let (inode, _) =
-            parse_inode(&self.inodes, self.inode_offset).ok_or(Error::InvalidArgument)?;
+        let (inode, _) = inode_at(&self.inodes, &self.sb, self.inode_offset as usize)?;
         match &inode {
             Inode::File(f) => fs::read_file(&self.device, &self.sb, f, offset, buffer),
             _ => Err(Error::InvalidArgument),
@@ -278,8 +273,7 @@ impl VNode for SquashfsVNode {
         // RFC 0010's one operation: an in-place write into the single
         // uncompressed block the file already has.  Every other shape is
         // refused by the function this calls, with the reason.
-        let (inode, _) =
-            parse_inode(&self.inodes, self.inode_offset).ok_or(Error::InvalidArgument)?;
+        let (inode, _) = inode_at(&self.inodes, &self.sb, self.inode_offset as usize)?;
         match &inode {
             Inode::File(f) => fs::write_file_in_place(&self.device, &self.sb, f, offset, buffer),
             _ => Err(Error::InvalidArgument),
@@ -294,8 +288,7 @@ impl VNode for SquashfsVNode {
     }
 
     fn readlink(&self) -> Result<Vec<u8>> {
-        let (inode, _) =
-            parse_inode(&self.inodes, self.inode_offset).ok_or(Error::InvalidArgument)?;
+        let (inode, _) = inode_at(&self.inodes, &self.sb, self.inode_offset as usize)?;
         match &inode {
             Inode::Symlink(s) => Ok(s.target.clone()),
             _ => Err(Error::InvalidArgument),
@@ -310,87 +303,11 @@ impl VNode for SquashfsVNode {
     }
 
     fn list_xattrs(&self) -> Result<Vec<XattrEntry>> {
-        // Determine inode type code from the raw inode table to detect extended
-        // types.
-        let inode_type = self
-            .inodes
-            .get(self.inode_offset as usize)
-            .copied()
-            .unwrap_or(0);
-
-        // Extract xattr_idx if this is an extended inode (types 8, 9, 10).
-        let xattr_idx = if inode_type >= 8 {
-            parse_extended_inode_xattr_idx(&self.inodes, self.inode_offset, inode_type)
-                .map(|(idx, _)| idx)
-                .unwrap_or(0xFFFF_FFFF)
-        } else {
-            return Ok(Vec::new());
-        };
-
-        if xattr_idx == 0xFFFF_FFFF {
-            return Ok(Vec::new());
-        }
-
-        // Read the xattr ID table (compressed metadata block).
-        if self.sb.xattr_id_table_start == 0 {
-            return Ok(Vec::new());
-        }
-
-        let id_table_uncompressed = (self.sb.inode_count as usize + 1) * XATTR_ID_TABLE_ENTRY_SIZE;
-        let id_table_data = match fs::read_metadata_block(
-            &self.device,
-            &self.sb,
-            self.sb.xattr_id_table_start,
-            id_table_uncompressed,
-        ) {
-            Ok(data) => data,
-            Err(_) => return Ok(Vec::new()),
-        };
-
-        // Look up the entry for this xattr_idx.
-        let entry_off = xattr_idx as usize * XATTR_ID_TABLE_ENTRY_SIZE;
-        if entry_off + XATTR_ID_TABLE_ENTRY_SIZE > id_table_data.len() {
-            return Ok(Vec::new());
-        }
-
-        let xattr_pos = u64::from_le_bytes([
-            id_table_data[entry_off],
-            id_table_data[entry_off + 1],
-            id_table_data[entry_off + 2],
-            id_table_data[entry_off + 3],
-            id_table_data[entry_off + 4],
-            id_table_data[entry_off + 5],
-            id_table_data[entry_off + 6],
-            id_table_data[entry_off + 7],
-        ]);
-        let xattr_count = u32::from_le_bytes([
-            id_table_data[entry_off + 8],
-            id_table_data[entry_off + 9],
-            id_table_data[entry_off + 10],
-            id_table_data[entry_off + 11],
-        ]);
-        let xattr_size = u32::from_le_bytes([
-            id_table_data[entry_off + 12],
-            id_table_data[entry_off + 13],
-            id_table_data[entry_off + 14],
-            id_table_data[entry_off + 15],
-        ]);
-
-        if xattr_pos == 0xFFFF_FFFF_FFFF_FFFF || xattr_count == 0 {
-            return Ok(Vec::new());
-        }
-
-        // Read and decompress the xattr data block.
-        let xattr_data =
-            match fs::read_metadata_block(&self.device, &self.sb, xattr_pos, xattr_size as usize) {
-                Ok(data) => data,
-                Err(_) => return Ok(Vec::new()),
-            };
-
-        Ok(parse_squashfs_xattrs(&xattr_data, xattr_count)
-            .into_iter()
-            .map(|(name, value)| XattrEntry::new(name, value))
-            .collect())
+        // The extended inodes that carry xattrs are shapes this reader does
+        // not parse, and the xattr ID table they name has a 16-byte header
+        // of its own ahead of its index.  The driver answers no attributes,
+        // which is what every volume this tree reads so far holds.
+        Ok(Vec::new())
     }
 }
 

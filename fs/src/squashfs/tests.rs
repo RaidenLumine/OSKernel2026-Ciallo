@@ -2,13 +2,22 @@
 //!
 //! End-to-end tests for the SquashFS filesystem driver.
 //!
-//! Test image layout:
-//!   Metadata block 0 (byte 96):   inode table (6 inodes)
-//!   Metadata block 1 (byte 8288): root dir metadata (4 entries)
-//!   Metadata block 2 (byte 16480): subdir metadata (1 entry)
-//!   Data block 20 (byte 82016):   "Hello from SquashFS!\n"
-//!   Data block 21 (byte 86112):   "Second file in root!\n"
-//!   Data block 22 (byte 90208):   "Deep file in subdir!\n"
+//! The fixture is a SquashFS 4.0 volume written byte by byte at the format's
+//! own offsets: a 96-byte superblock, three files' stored data blocks
+//! consecutive from byte 96 -- their lengths living **only** in the inodes'
+//! block lists, the convention a data block carries no header of its own --
+//! then a stored metadata block for the inode table and one for the
+//! directory table.  Every kind bit is the real one: bit 15 of a metadata
+//! header and bit 24 of a block size mean "stored", the sense a
+//! `mksquashfs` volume carries and the sense the first reader had inverted.
+//!
+//! Layout:
+//!   byte 0:      superblock (96 bytes)
+//!   byte 96:     hello.txt (21 bytes, stored block)
+//!   byte 117:    world.txt (22 bytes, stored block)
+//!   byte 139:    deep.txt (21 bytes, stored block)
+//!   byte 160:    inode table (stored metadata block, 205 bytes)
+//!   byte 369:    directory table (stored metadata block, 100 bytes)
 
 use alloc::sync::Arc;
 use alloc::vec;
@@ -21,33 +30,67 @@ use block::BlockDevice;
 use block::MemoryBlockDevice;
 
 use super::SquashfsVolume;
+use super::types::BLOCK_STORED;
+use super::types::COMPRESSION_LZ4;
+use super::types::COMPRESSION_ZSTD;
+use super::types::METADATA_STORED;
+use super::types::SQUASHFS_MAGIC;
+use super::types::SUPERBLOCK_SIZE;
+use super::types::TABLE_ABSENT;
 
-const META_BLOCK_SIZE: u64 = 8192;
-const DATA_BLOCK_SIZE: u64 = 4096;
-const SUPERBLOCK_SIZE: u64 = 96;
 const FILE1_CONTENT: &[u8] = b"Hello from SquashFS!\n";
 const FILE2_CONTENT: &[u8] = b"Second file in root!\n";
 const FILE3_CONTENT: &[u8] = b"Deep file in subdir!\n";
 
-// Inode offsets within inode table.
-const INO_HELLO: u32 = 20;
-const INO_WORLD: u32 = 44;
-const INO_SUBDIR: u32 = 68;
-const INO_DEEP: u32 = 88;
-const INO_LINK: u32 = 112;
+/// Where each file's data block lands: consecutive from the superblock's
+/// end, because a SquashFS data region is byte-packed, not block-aligned.
+const DATA_AT: usize = SUPERBLOCK_SIZE;
+const HELLO_AT: usize = DATA_AT;
+const WORLD_AT: usize = HELLO_AT + FILE1_CONTENT.len();
+const DEEP_AT: usize = WORLD_AT + FILE2_CONTENT.len();
+const INODE_TABLE_AT: usize = DEEP_AT + FILE3_CONTENT.len();
+
+// Inode offsets within the decompressed inode table.
+const INO_ROOT: usize = 0;
+const INO_HELLO: usize = 32;
+const INO_WORLD: usize = 68;
+const INO_SUBDIR: usize = 104;
+const INO_DEEP: usize = 136;
+const INO_LINK: usize = 172;
 
 fn build_squashfs_image() -> Vec<u8> {
-    let total = 95000usize;
-    let mut img = vec![0u8; total];
-    write_superblock(&mut img);
-    write_inode_table(&mut img);
-    write_root_directory(&mut img);
-    write_subdir_directory(&mut img);
-    write_file_data(&mut img);
+    let mut img = vec![0u8; 8192];
+
+    // The inode table's decompressed content, built first because the
+    // superblock names where it lands.
+    let inode_table = build_inode_table();
+    let inode_table_at = INODE_TABLE_AT;
+    let dir_table = build_dir_table();
+    let dir_table_at = inode_table_at + 2 + inode_table.len();
+    let bytes_used = dir_table_at + 2 + dir_table.len();
+
+    write_superblock(&mut img, inode_table_at, dir_table_at, bytes_used);
+    put_u16(
+        &mut img,
+        inode_table_at,
+        METADATA_STORED | inode_table.len() as u16,
+    );
+    img[inode_table_at + 2..inode_table_at + 2 + inode_table.len()].copy_from_slice(&inode_table);
+    put_u16(
+        &mut img,
+        dir_table_at,
+        METADATA_STORED | dir_table.len() as u16,
+    );
+    img[dir_table_at + 2..dir_table_at + 2 + dir_table.len()].copy_from_slice(&dir_table);
+
+    // The files' bytes, each its own stored block.  The length lives only
+    // in the block list the inode carries, which is why nothing else on the
+    // disk names it.
+    img[HELLO_AT..HELLO_AT + FILE1_CONTENT.len()].copy_from_slice(FILE1_CONTENT);
+    img[WORLD_AT..WORLD_AT + FILE2_CONTENT.len()].copy_from_slice(FILE2_CONTENT);
+    img[DEEP_AT..DEEP_AT + FILE3_CONTENT.len()].copy_from_slice(FILE3_CONTENT);
     img
 }
-
-// Helpers
 
 fn put_u16(buf: &mut [u8], off: usize, val: u16) {
     buf[off..off + 2].copy_from_slice(&val.to_le_bytes());
@@ -59,156 +102,137 @@ fn put_u64(buf: &mut [u8], off: usize, val: u64) {
     buf[off..off + 8].copy_from_slice(&val.to_le_bytes());
 }
 
-/// Write an uncompressed metadata block at the given metadata block index.
-/// Returns the byte offset of the block.
-fn write_meta_block(img: &mut [u8], block_idx: u64, data: &[u8]) -> usize {
-    let off = SUPERBLOCK_SIZE as usize + block_idx as usize * META_BLOCK_SIZE as usize;
-    put_u16(img, off, data.len() as u16); // uncompressed size
-    img[off + 2..off + 2 + data.len()].copy_from_slice(data);
-    off
-}
-
-// Superblock
-
-fn write_superblock(img: &mut [u8]) {
-    let sb = &mut img[..96];
-    put_u32(sb, 0, 0x7371_7368); // magic "hsqs"
-    put_u32(sb, 4, 6); // inode_count = 6
+fn write_superblock(img: &mut [u8], inode_table_at: usize, dir_table_at: usize, bytes_used: usize) {
+    let sb = &mut img[..SUPERBLOCK_SIZE];
+    put_u32(sb, 0, SQUASHFS_MAGIC);
+    put_u32(sb, 4, 6); // inodes
+    put_u32(sb, 8, 0); // mkfs_time
     put_u32(sb, 12, 4096); // block_size
-    put_u16(sb, 20, 2); // compression = LZ4
-    put_u64(sb, 24, 95000); // bytes_used
-    put_u32(sb, 32, 0); // fragment_entry_count
-    put_u64(sb, 48, 95000); // id_table_start
-    put_u32(sb, 68, 0); // root_inode_offset = 0
+    put_u32(sb, 16, 0); // fragments: none, every file is whole stored blocks
+    put_u16(sb, 20, COMPRESSION_LZ4);
+    put_u16(sb, 22, 12); // block_log
+    put_u16(sb, 24, 0); // flags
+    put_u16(sb, 26, 1); // no_ids
+    put_u16(sb, 28, 4); // s_major
+    put_u16(sb, 30, 0); // s_minor
+    // The root's inode reference: block 0 of the inode table, offset
+    // INO_ROOT -- the high bits the uncompressed block index, the low 16 the
+    // offset within it.
+    put_u64(sb, 32, INO_ROOT as u64);
+    put_u64(sb, 40, bytes_used as u64);
+    put_u64(sb, 48, TABLE_ABSENT); // id table: this reader answers no ids
+    put_u64(sb, 56, TABLE_ABSENT); // xattr table
+    put_u64(sb, 64, inode_table_at as u64);
+    put_u64(sb, 72, dir_table_at as u64);
+    put_u64(sb, 80, TABLE_ABSENT); // fragment table: no fragments to point at
+    put_u64(sb, 88, TABLE_ABSENT); // export (lookup) table
 }
 
-// Inode table (metadata block 0)
+/// The decompressed inode table: five inodes at the offsets the constants
+/// name, each in the layout its type's own header defines.
+fn build_inode_table() -> Vec<u8> {
+    let mut table = vec![0u8; INO_LINK + 33];
 
-fn write_inode_table(img: &mut [u8]) {
-    // Root dir inode at offset 0 (type 1, 20 bytes total)
-    let mut table = vec![0; 20];
-    put_u16(&mut table, 0, 1); // inode_type = directory
-    put_u16(&mut table, 2, 0o755); // mode
-    put_u32(&mut table, 4, 1); // nlink
-    put_u32(&mut table, 8, 80); // file_size = root dir metadata size
-    put_u32(&mut table, 12, 1); // start_block = metadata block 1
-    put_u32(&mut table, 16, 0); // parent_inode
+    // Root directory (type 1) at 0.
+    put_u16(&mut table, INO_ROOT, 1);
+    put_u16(&mut table, INO_ROOT + 2, 0o755);
+    put_u32(&mut table, INO_ROOT + 16, 0); // start_block: dir table byte 0
+    put_u32(&mut table, INO_ROOT + 20, 4); // nlink
+    put_u16(&mut table, INO_ROOT + 24, 72); // file_size
+    put_u16(&mut table, INO_ROOT + 26, 0); // offset
+    put_u32(&mut table, INO_ROOT + 28, 0); // parent_inode
 
-    // File inode "hello.txt" at offset 20 (type 2, no fragments, 24 bytes)
-    let off = table.len();
-    table.resize(off + 24, 0);
-    put_u16(&mut table, off, 2); // inode_type = file
-    put_u16(&mut table, off + 2, 0o644); // mode
-    put_u32(&mut table, off + 4, 1); // nlink
-    put_u64(&mut table, off + 8, FILE1_CONTENT.len() as u64);
-    put_u32(&mut table, off + 16, 0xFFFF_FFFF); // no fragments
-    put_u32(&mut table, off + 20, 20); // start_block = data block 20
-    assert_eq!(table.len(), 44);
+    // hello.txt (type 2) at 32: one stored block at HELLO_AT.
+    put_u16(&mut table, INO_HELLO, 2);
+    put_u16(&mut table, INO_HELLO + 2, 0o644);
+    put_u32(&mut table, INO_HELLO + 16, HELLO_AT as u32);
+    put_u32(&mut table, INO_HELLO + 20, 0xFFFF_FFFF); // no fragment
+    put_u32(&mut table, INO_HELLO + 24, 0); // fragment offset
+    put_u32(&mut table, INO_HELLO + 28, FILE1_CONTENT.len() as u32);
+    put_u32(
+        &mut table,
+        INO_HELLO + 32,
+        BLOCK_STORED | FILE1_CONTENT.len() as u32,
+    );
 
-    // File inode "world.txt" at offset 44 (type 2, no fragments, 24 bytes)
-    let off = table.len();
-    table.resize(off + 24, 0);
-    put_u16(&mut table, off, 2);
-    put_u16(&mut table, off + 2, 0o644);
-    put_u32(&mut table, off + 4, 1);
-    put_u64(&mut table, off + 8, FILE2_CONTENT.len() as u64);
-    put_u32(&mut table, off + 16, 0xFFFF_FFFF);
-    put_u32(&mut table, off + 20, 21); // data block 21
-    assert_eq!(table.len(), 68);
+    // world.txt (type 2) at 68.
+    put_u16(&mut table, INO_WORLD, 2);
+    put_u16(&mut table, INO_WORLD + 2, 0o644);
+    put_u32(&mut table, INO_WORLD + 16, WORLD_AT as u32);
+    put_u32(&mut table, INO_WORLD + 20, 0xFFFF_FFFF);
+    put_u32(&mut table, INO_WORLD + 24, 0);
+    put_u32(&mut table, INO_WORLD + 28, FILE2_CONTENT.len() as u32);
+    put_u32(
+        &mut table,
+        INO_WORLD + 32,
+        BLOCK_STORED | FILE2_CONTENT.len() as u32,
+    );
 
-    // Dir inode "subdir" at offset 68 (type 1, 20 bytes)
-    let off = table.len();
-    table.resize(off + 20, 0);
-    put_u16(&mut table, off, 1); // directory
-    put_u16(&mut table, off + 2, 0o755);
-    put_u32(&mut table, off + 4, 1);
-    put_u32(&mut table, off + 8, 19); // file_size = subdir metadata size
-    put_u32(&mut table, off + 12, 2); // start_block = metadata block 2
-    put_u32(&mut table, off + 16, 0);
-    assert_eq!(table.len(), 88);
+    // subdir (type 1) at 104: its entries follow the root's in the same
+    // directory-table block, at byte 72.
+    put_u16(&mut table, INO_SUBDIR, 1);
+    put_u16(&mut table, INO_SUBDIR + 2, 0o755);
+    put_u32(&mut table, INO_SUBDIR + 16, 0);
+    put_u32(&mut table, INO_SUBDIR + 20, 2); // nlink
+    put_u16(&mut table, INO_SUBDIR + 24, 28); // file_size
+    put_u16(&mut table, INO_SUBDIR + 26, 72); // offset
+    put_u32(&mut table, INO_SUBDIR + 28, INO_ROOT as u32); // parent
 
-    // File inode "deep.txt" at offset 88 (type 2, no fragments, 24 bytes)
-    let off = table.len();
-    table.resize(off + 24, 0);
-    put_u16(&mut table, off, 2);
-    put_u16(&mut table, off + 2, 0o644);
-    put_u32(&mut table, off + 4, 1);
-    put_u64(&mut table, off + 8, FILE3_CONTENT.len() as u64);
-    put_u32(&mut table, off + 16, 0xFFFF_FFFF);
-    put_u32(&mut table, off + 20, 22); // data block 22
-    assert_eq!(table.len(), 112);
+    // deep.txt (type 2) at 136.
+    put_u16(&mut table, INO_DEEP, 2);
+    put_u16(&mut table, INO_DEEP + 2, 0o644);
+    put_u32(&mut table, INO_DEEP + 16, DEEP_AT as u32);
+    put_u32(&mut table, INO_DEEP + 20, 0xFFFF_FFFF);
+    put_u32(&mut table, INO_DEEP + 24, 0);
+    put_u32(&mut table, INO_DEEP + 28, FILE3_CONTENT.len() as u32);
+    put_u32(
+        &mut table,
+        INO_DEEP + 32,
+        BLOCK_STORED | FILE3_CONTENT.len() as u32,
+    );
 
-    // Symlink inode "link" at offset 112 (type 3, 10 + target_len bytes)
+    // link (type 3) at 172: nlink, symlink_size, then the target's bytes.
     let target = b"hello.txt";
-    let off = table.len();
-    table.resize(off + 10 + target.len(), 0);
-    put_u16(&mut table, off, 3); // inode_type = symlink
-    put_u16(&mut table, off + 2, 0o777); // mode
-    put_u32(&mut table, off + 4, 1); // nlink
-    put_u32(&mut table, off + 6, target.len() as u32); // target_len
-    table[off + 10..off + 10 + target.len()].copy_from_slice(target);
-
-    write_meta_block(img, 0, &table);
+    put_u16(&mut table, INO_LINK, 3);
+    put_u16(&mut table, INO_LINK + 2, 0o777);
+    put_u32(&mut table, INO_LINK + 16, 1); // nlink
+    put_u32(&mut table, INO_LINK + 20, target.len() as u32);
+    table[INO_LINK + 24..INO_LINK + 24 + target.len()].copy_from_slice(target);
+    table
 }
 
-// Root directory metadata (metadata block 1)
-//
-// Each entry is its own group because the parser shares inode_offset within a
-// group.  Group header = entry_data_bytes - 1.
-
-fn write_root_directory(img: &mut [u8]) {
+/// The decompressed directory table: the root's group from byte 0, then the
+/// subdir's.  A group is the format's 12-byte header -- one less than the
+/// entry count, the entries' shared inode-table block, the group's base
+/// inode number -- and entries of offset, signed inode-number delta, type,
+/// one-less-than the name length, then the name with **no** terminator.
+fn build_dir_table() -> Vec<u8> {
     let mut data = Vec::new();
 
-    // Group 1: "hello.txt" → inode offset 20
-    write_dir_group(&mut data, INO_HELLO, 2, b"hello.txt");
-    // Group 2: "world.txt" → inode offset 44
-    write_dir_group(&mut data, INO_WORLD, 2, b"world.txt");
-    // Group 3: "subdir" → inode offset 68
-    write_dir_group(&mut data, INO_SUBDIR, 2, b"subdir");
-    // Group 4: "link" → inode offset 112
-    write_dir_group(&mut data, INO_LINK, 2, b"link");
-
-    write_meta_block(img, 1, &data);
-}
-
-fn write_dir_group(data: &mut Vec<u8>, inode_offset: u32, etype: u16, name: &[u8]) {
-    let entry_bytes = 2 + name.len() + 1; // type(2) + name + null
-    let header: u16 = (entry_bytes - 1) as u16;
-
-    let start = data.len();
-    data.resize(start + 8 + entry_bytes, 0);
-    put_u16(data, start, header);
-    // bytes start+2..start+4: unused
-    put_u32(data, start + 4, inode_offset);
-    put_u16(data, start + 8, etype);
-    data[start + 10..start + 10 + name.len()].copy_from_slice(name);
-    // null terminator at start+10+name.len() already 0
-}
-
-// Subdir directory metadata (metadata block 2)
-
-fn write_subdir_directory(img: &mut [u8]) {
-    let mut data = Vec::new();
-
-    // One group: "deep.txt" → inode offset 88
-    write_dir_group(&mut data, INO_DEEP, 2, b"deep.txt");
-
-    write_meta_block(img, 2, &data);
-}
-
-// File data
-
-fn write_file_data(img: &mut [u8]) {
-    // Data blocks: each block has a 2-byte uncompressed-size header.
-    let write_data_block = |img: &mut [u8], block_idx: u64, content: &[u8]| {
-        let off = SUPERBLOCK_SIZE as usize + block_idx as usize * DATA_BLOCK_SIZE as usize;
-        put_u16(img, off, content.len() as u16);
-        img[off + 2..off + 2 + content.len()].copy_from_slice(content);
+    // The root's group: four entries, all of whose inodes sit in inode-table
+    // block 0.
+    let group = |out: &mut Vec<u8>, count: u32, block: u32, inode_number: u32| {
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&block.to_le_bytes());
+        out.extend_from_slice(&inode_number.to_le_bytes());
     };
+    let entry = |out: &mut Vec<u8>, offset: usize, delta: u16, kind: u16, name: &[u8]| {
+        out.extend_from_slice(&(offset as u16).to_le_bytes());
+        out.extend_from_slice(&delta.to_le_bytes());
+        out.extend_from_slice(&kind.to_le_bytes());
+        out.extend_from_slice(&(name.len() as u16 - 1).to_le_bytes());
+        out.extend_from_slice(name);
+    };
+    group(&mut data, 3, 0, 1);
+    entry(&mut data, INO_HELLO, 0, 2, b"hello.txt");
+    entry(&mut data, INO_WORLD, 1, 2, b"world.txt");
+    entry(&mut data, INO_SUBDIR, 2, 1, b"subdir");
+    entry(&mut data, INO_LINK, 3, 3, b"link");
 
-    write_data_block(img, 20, FILE1_CONTENT);
-    write_data_block(img, 21, FILE2_CONTENT);
-    write_data_block(img, 22, FILE3_CONTENT);
+    // The subdir's group, from byte 72, one entry.
+    group(&mut data, 0, 0, 1);
+    entry(&mut data, INO_DEEP, 0, 2, b"deep.txt");
+    data
 }
 
 // Test helpers
@@ -506,78 +530,89 @@ fn build_zstd_raw_frame(data: &[u8]) -> Vec<u8> {
 }
 
 fn build_squashfs_zstd_image() -> Vec<u8> {
-    let total = 90000usize;
-    let mut img = vec![0u8; total];
+    let mut img = vec![0u8; 8192];
 
-    // Superblock with ZSTD compression.
+    // One file in one block: the zstd frame is the block's whole content,
+    // and the block list names its length with bit 24 clear -- compressed.
+    let frame = build_zstd_raw_frame(ZSTD_FILE_CONTENT);
+    let data_at = SUPERBLOCK_SIZE;
+    let inode_table_at = data_at + frame.len();
+    let dir_table_at = inode_table_at + 2 + inode_table_zstd().len();
+    let bytes_used = dir_table_at + 2 + dir_table_zstd().len();
+
     {
-        let sb = &mut img[..96];
-        put_u32(sb, 0, 0x7371_7368); // magic "hsqs"
-        put_u32(sb, 4, 2); // inode_count = 2 (root dir + file)
+        let sb = &mut img[..SUPERBLOCK_SIZE];
+        put_u32(sb, 0, SQUASHFS_MAGIC);
+        put_u32(sb, 4, 2); // inodes
         put_u32(sb, 12, 4096); // block_size
-        put_u16(sb, 20, 4); // compression = ZSTD
-        put_u64(sb, 24, total as u64); // bytes_used
-        put_u32(sb, 32, 0); // fragment_entry_count
-        put_u64(sb, 48, total as u64); // id_table_start
-        put_u32(sb, 68, 0); // root_inode_offset = 0
+        put_u32(sb, 16, 0); // fragments
+        put_u16(sb, 20, COMPRESSION_ZSTD);
+        put_u16(sb, 22, 12); // block_log
+        put_u16(sb, 26, 1); // no_ids
+        put_u16(sb, 28, 4); // s_major
+        put_u64(sb, 32, 0); // root inode: block 0, offset 0
+        put_u64(sb, 40, bytes_used as u64);
+        put_u64(sb, 48, TABLE_ABSENT);
+        put_u64(sb, 56, TABLE_ABSENT);
+        put_u64(sb, 64, inode_table_at as u64);
+        put_u64(sb, 72, dir_table_at as u64);
+        put_u64(sb, 80, TABLE_ABSENT);
+        put_u64(sb, 88, TABLE_ABSENT);
     }
 
-    // Inode table (metadata block 0, uncompressed).
-    {
-        // Root dir inode at offset 0 (type 1, 20 bytes)
-        let mut table = vec![0; 20];
-        put_u16(&mut table, 0, 1); // inode_type = directory
-        put_u16(&mut table, 2, 0o755);
-        put_u32(&mut table, 4, 1); // nlink
-        put_u32(&mut table, 8, 30); // file_size = root dir metadata size
-        put_u32(&mut table, 12, 1); // start_block = metadata block 1
-        put_u32(&mut table, 16, 0); // parent_inode
-
-        // File inode "zstdfile" at offset 20 (type 2, no fragments, 24 bytes)
-        let off = table.len();
-        table.resize(off + 24, 0);
-        put_u16(&mut table, off, 2); // inode_type = file
-        put_u16(&mut table, off + 2, 0o644);
-        put_u32(&mut table, off + 4, 1);
-        put_u64(&mut table, off + 8, ZSTD_FILE_CONTENT.len() as u64);
-        put_u32(&mut table, off + 16, 0xFFFF_FFFF); // no fragments
-        put_u32(&mut table, off + 20, 20); // data block 20
-
-        // Write uncompressed metadata block 0.
-        let off = SUPERBLOCK_SIZE as usize;
-        put_u16(&mut img, off, table.len() as u16); // uncompressed
-        img[off + 2..off + 2 + table.len()].copy_from_slice(&table);
-    }
-
-    // Root directory metadata (metadata block 1, uncompressed).
-    {
-        let mut data = Vec::new();
-        // One group: "zstdfile" → inode offset 20 (file inode), type=2
-        let name = b"zstdfile";
-        let entry_bytes = 2 + name.len() + 1; // type(2) + name + null
-        let header: u16 = (entry_bytes - 1) as u16;
-        data.resize(8 + entry_bytes, 0);
-        put_u16(&mut data, 0, header);
-        put_u32(&mut data, 4, 20); // inode_offset
-        put_u16(&mut data, 8, 2); // entry type
-        data[10..10 + name.len()].copy_from_slice(name);
-
-        let off = SUPERBLOCK_SIZE as usize + META_BLOCK_SIZE as usize;
-        put_u16(&mut img, off, data.len() as u16); // uncompressed
-        img[off + 2..off + 2 + data.len()].copy_from_slice(&data);
-    }
-
-    // File data block (data block 20, ZSTD compressed).
-    {
-        let zstd_frame = build_zstd_raw_frame(ZSTD_FILE_CONTENT);
-        let block_off = SUPERBLOCK_SIZE as usize + 20 * DATA_BLOCK_SIZE as usize;
-        // SquashFS compressed block header: length with 0x8000 bit.
-        let header_val = zstd_frame.len() as u16 | 0x8000u16;
-        put_u16(&mut img, block_off, header_val);
-        img[block_off + 2..block_off + 2 + zstd_frame.len()].copy_from_slice(&zstd_frame);
-    }
-
+    img[data_at..data_at + frame.len()].copy_from_slice(&frame);
+    let table = inode_table_zstd();
+    put_u16(
+        &mut img,
+        inode_table_at,
+        METADATA_STORED | table.len() as u16,
+    );
+    img[inode_table_at + 2..inode_table_at + 2 + table.len()].copy_from_slice(&table);
+    let dirs = dir_table_zstd();
+    put_u16(&mut img, dir_table_at, METADATA_STORED | dirs.len() as u16);
+    img[dir_table_at + 2..dir_table_at + 2 + dirs.len()].copy_from_slice(&dirs);
     img
+}
+
+/// The zstd fixture's inode table: the root directory and one file whose
+/// single block is the zstd frame, compressed, its size in the block list.
+fn inode_table_zstd() -> Vec<u8> {
+    let mut table = vec![0u8; 68];
+    put_u16(&mut table, 0, 1); // directory
+    put_u16(&mut table, 2, 0o755);
+    put_u32(&mut table, 16, 0); // start_block: dir table byte 0
+    put_u32(&mut table, 20, 2); // nlink
+    put_u16(&mut table, 24, 26); // file_size: the group below
+    put_u16(&mut table, 26, 0); // offset
+    put_u32(&mut table, 28, 0); // parent
+
+    put_u16(&mut table, 32, 2); // regular file
+    put_u16(&mut table, 34, 0o644);
+    put_u32(&mut table, 48, SUPERBLOCK_SIZE as u32); // data at the volume's first byte past the superblock
+    put_u32(&mut table, 52, 0xFFFF_FFFF); // no fragment
+    put_u32(&mut table, 56, 0); // fragment offset
+    put_u32(&mut table, 60, ZSTD_FILE_CONTENT.len() as u32);
+    put_u32(
+        &mut table,
+        64,
+        build_zstd_raw_frame(ZSTD_FILE_CONTENT).len() as u32,
+    );
+    table
+}
+
+/// The zstd fixture's directory table: one group, one entry.
+fn dir_table_zstd() -> Vec<u8> {
+    let mut data = Vec::new();
+    data.extend_from_slice(&0u32.to_le_bytes()); // count: one entry
+    data.extend_from_slice(&0u32.to_le_bytes()); // start_block
+    data.extend_from_slice(&1u32.to_le_bytes()); // inode_number
+    let name = b"zstdfile";
+    data.extend_from_slice(&32u16.to_le_bytes()); // the file inode at 32
+    data.extend_from_slice(&0u16.to_le_bytes()); // inode number delta
+    data.extend_from_slice(&2u16.to_le_bytes()); // type: file
+    data.extend_from_slice(&(name.len() as u16 - 1).to_le_bytes());
+    data.extend_from_slice(name);
+    data
 }
 
 fn open_zstd_volume() -> SquashfsVolume {
@@ -826,4 +861,128 @@ mod write_tests {
         assert_eq!(FILE1_CONTENT.len(), first.size());
         assert_eq!(FILE2_CONTENT.len(), second.size());
     }
+}
+
+/// Read a volume `mksquashfs` made, inside the module's own tests.
+///
+/// The fixture above is this driver's reading of the format written as bytes:
+/// the inode table at a block the builder chose, the directory blocks after
+/// it, and the two files at data blocks 20 and 21.  It is honest -- the builder
+/// does not call the reader -- but it is one reading of one document serving as
+/// both sides of the question, and `scripts/check-btrfs-image.sh` exists
+/// because that shape once passed on a parser whose fixture omitted the same
+/// field.
+///
+/// This one mounts a volume `mksquashfs` wrote and compares what the driver
+/// answers against what the host put there: a nested directory, a file of more
+/// than one block so the fragment and block paths both run, an empty file, and
+/// a symlink.  `scripts/check-squashfs-image.sh` is what makes the volume and
+/// the tree; this only reads.
+#[ignore = "needs a volume mksquashfs wrote; scripts/check-squashfs-image.sh drives it"]
+#[test]
+fn a_volume_mksquashfs_wrote_is_read() {
+    let path = std::env::var("PROTOFIRE_SQUASHFS_IMAGE").expect("the volume path");
+    let image = std::fs::read(&path).expect("read the volume");
+    let device: Arc<dyn BlockDevice> = MemoryBlockDevice::new("mksquashfs", image, true);
+    let volume = SquashfsVolume::open(device).expect("open a volume mksquashfs wrote");
+
+    // The root lists the host's names, not an 8.3 form and not this tree's
+    // own: `hello.txt` is lower case with a dot, which a name field read at the
+    // wrong offset cannot spell.
+    let mut names = Vec::new();
+    let mut index = 0;
+    loop {
+        match volume.read_dir("/", index) {
+            Ok(entry) => {
+                names.push(entry.name.clone());
+                index += 1;
+            }
+            Err(Error::NotFound) => break,
+            Err(error) => panic!("reading the root answered {error:?}"),
+        }
+    }
+    for expected in ["hello.txt", "empty.txt", "link.txt", "big.bin", "sub"] {
+        assert!(
+            names.iter().any(|name| name == expected),
+            "the root listing {names:?} does not carry {expected}"
+        );
+    }
+    // The nested name is the subdir's, not the root's -- which is the walk's
+    // own proof: a reader that answered one flat table would list it here.
+    assert!(
+        !names.iter().any(|name| name == "deep.txt"),
+        "the root listing {names:?} carries the subdir's own deep.txt"
+    );
+
+    // A file's bytes, which came through the metadata blocks and the data
+    // blocks rather than from a buffer the test wrote.
+    let hello = volume.lookup("/hello.txt").expect("hello.txt");
+    assert_eq!(hello.kind(), NodeKind::File);
+    let mut buffer = vec![0u8; hello.size()];
+    assert_eq!(
+        hello.read(0, &mut buffer).expect("read hello.txt"),
+        buffer.len()
+    );
+    let text = std::str::from_utf8(&buffer).expect("hello.txt is UTF-8");
+    assert!(
+        text.contains("hello from mksquashfs"),
+        "hello.txt holds {text:?}"
+    );
+
+    // A nested file: the directory walk reached a second directory block and
+    // the inode it found there names a different data extent.
+    let deep = volume.lookup("/sub/deep.txt").expect("sub/deep.txt");
+    let mut deep_buffer = vec![0u8; deep.size()];
+    assert_eq!(
+        deep.read(0, &mut deep_buffer)
+            .expect("read the nested file"),
+        deep_buffer.len()
+    );
+    assert!(
+        std::str::from_utf8(&deep_buffer)
+            .expect("deep.txt is UTF-8")
+            .contains("nested"),
+        "the nested file's bytes are not the host's"
+    );
+
+    // A file with no bytes: a reader that confused a size of zero with "not
+    // found" fails here rather than at a lookup.
+    let empty = volume.lookup("/empty.txt").expect("empty.txt");
+    assert_eq!(empty.kind(), NodeKind::File);
+    assert_eq!(empty.size(), 0, "empty.txt is not empty");
+
+    // The symlink, which only the format's own link target can answer.
+    let link = volume.lookup("/link.txt").expect("link.txt");
+    assert_eq!(link.kind(), NodeKind::Symlink);
+}
+
+/// A file larger than one block, so the block list and not just the first
+/// entry is what answers.
+///
+/// Split from the test above because it fails for a different reason: a
+/// single-block file can be read from a header the reader already parsed, and
+/// a multi-block one has to walk the block list and the fragment tail.
+#[ignore = "needs a volume mksquashfs wrote; scripts/check-squashfs-image.sh drives it"]
+#[test]
+fn a_multi_block_file_mksquashfs_wrote_reads_whole() {
+    let path = std::env::var("PROTOFIRE_SQUASHFS_IMAGE").expect("the volume path");
+    let expected = std::env::var("PROTOFIRE_SQUASHFS_BIG").expect("what the big file holds");
+    let image = std::fs::read(&path).expect("read the volume");
+    let device: Arc<dyn BlockDevice> = MemoryBlockDevice::new("mksquashfs", image, true);
+    let volume = SquashfsVolume::open(device).expect("open a volume mksquashfs wrote");
+
+    let big = volume.lookup("/big.bin").expect("big.bin");
+    let mut buffer = vec![0u8; big.size()];
+    let read = big.read(0, &mut buffer).expect("read big.bin");
+    assert_eq!(read, big.size(), "big.bin read short");
+    // The bytes are the host's pattern, compared through the same fold the
+    // host applied, so a block list read in the wrong order shows up as
+    // different bytes rather than as the same length.
+    let folded: u64 = buffer
+        .iter()
+        .enumerate()
+        .map(|(at, &byte)| u64::from(byte) * (at as u64 % 251 + 1))
+        .sum();
+    let wanted: u64 = expected.parse().expect("the host's fold is a number");
+    assert_eq!(folded, wanted, "big.bin's bytes are not the host's pattern");
 }

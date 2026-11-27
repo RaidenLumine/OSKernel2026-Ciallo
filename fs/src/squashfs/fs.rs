@@ -1,7 +1,19 @@
 //! fs/src/squashfs/fs.rs
 //!
-//! Low-level SquashFS operations: superblock, inode table, directory reads,
-//! file data reads with decompression.
+//! The reader's mechanics: metadata block chains, the inode table, directory
+//! walks, file data with its block list, and the fragment table the tails
+//! live in.  Every convention here is the format's own, and the two that the
+//! first version had backwards are worth naming because they are the reason
+//! no `mksquashfs` volume could be read at all:
+//!
+//! - A block's kind bit means **stored when set**, for metadata (`1 << 15` in
+//!   the two-byte header) and for data (`1 << 24` in an inode's block list) and
+//!   for fragment sizes alike.  `SQUASHFS_COMPRESSED_BIT` and
+//!   `SQUASHFS_COMPRESSED_BIT_BLOCK` are both "uncompressed" flags.
+//! - A data block carries **no length on the disk**.  Its size is the word in
+//!   the owning inode's block list, and the compressed bytes begin at the
+//!   address the previous block's size put them at.  A reader that looked for a
+//!   header read the first two bytes of the compressed stream as one.
 
 use alloc::sync::Arc;
 use alloc::vec;
@@ -9,40 +21,73 @@ use alloc::vec::Vec;
 
 use abi::Error;
 use block::BlockDevice;
+use inflate::inflate_zlib;
 
+use super::types::BLOCK_SIZE_MASK;
+use super::types::BLOCK_STORED;
+use super::types::COMPRESSION_GZIP;
 use super::types::COMPRESSION_LZ4;
 use super::types::COMPRESSION_ZSTD;
 use super::types::DirInode;
 use super::types::FileInode;
-use super::types::METADATA_UNCOMPRESSED;
+use super::types::FragmentEntry;
+use super::types::METADATA_SIZE;
 use super::types::ParsedDirEntry;
-use super::types::SUPERBLOCK_SIZE;
 use super::types::Superblock;
+use super::types::TABLE_ABSENT;
 use super::types::parse_dir_entries;
+use super::types::parse_fragment_entry;
+use super::types::parse_inode;
 
 // Superblock
 
 pub fn read_superblock(device: &Arc<dyn BlockDevice>) -> Result<Superblock, Error> {
-    let mut buf = [0u8; SUPERBLOCK_SIZE];
+    let mut buf = [0u8; super::types::SUPERBLOCK_SIZE];
     read_device_bytes(device, 0, &mut buf)?;
     Superblock::parse(&buf).ok_or(Error::InvalidArgument)
 }
 
+// Decompression
+
+/// Decompress one block of the volume's own compression into `out`, answering
+/// the bytes written.  Gzip is the wrapper the format puts around deflate --
+/// measured, a metadata block's first bytes are `78 da` -- and lzma, lzo and
+/// xz are the codecs this tree does not carry, named rather than guessed.
+pub fn decompress(sb: &Superblock, input: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    match sb.compression {
+        COMPRESSION_GZIP => inflate_zlib(input, out).map_err(|_| Error::InvalidArgument),
+        COMPRESSION_LZ4 => crate::compress::lz4_decompress(input, out),
+        COMPRESSION_ZSTD => super::zstd::zstd_decompress(input, out),
+        _ => Err(Error::Unsupported),
+    }
+}
+
 // Inode table loading
 
-/// Load and decompress the entire inode table.
-///
-/// The metadata blocks (inode table, directory table, xattr tables, …) form
-/// a chain of independently compressed blocks beginning immediately after
-/// the superblock.  The decompressed inode table bytes are parsed on demand
-/// via [`parse_inode`](super::types::parse_inode).
+/// Load and decompress the inode table: the metadata chain from
+/// `inode_table_start` to `directory_table_start`, both absolute byte
+/// positions the superblock names.  The first version read the chain from
+/// "just after the superblock", which on a real volume is the data blocks'
+/// own bytes, not a table anyone wrote.
 pub fn load_inode_table(device: &Arc<dyn BlockDevice>, sb: &Superblock) -> Result<Vec<u8>, Error> {
-    read_metadata(device, sb, SUPERBLOCK_SIZE as u64)
+    if sb.inode_table_start + 2 > sb.directory_table_start
+        || sb.directory_table_start > sb.bytes_used
+    {
+        return Err(Error::InvalidArgument);
+    }
+    read_metadata_chain(device, sb, sb.inode_table_start, sb.directory_table_start)
 }
 
 // Directory reading
 
-/// Read directory entries from a directory inode.
+/// Read a directory's entries, walking the directory table from the inode's
+/// own `start_block`/`offset` for the `file_size` bytes its metadata spans.
+///
+/// The walk is the kernel's `squashfs_readdir`: groups of one 12-byte header
+/// and `count + 1` entries, each entry advancing the consumed count by its
+/// record and its name, until the count reaches the directory's size.  The
+/// entries' inode positions are relative to the **inode** table, which is
+/// what the header's `start_block` blocks count.
 pub fn read_dir_entries(
     device: &Arc<dyn BlockDevice>,
     sb: &Superblock,
@@ -51,25 +96,33 @@ pub fn read_dir_entries(
     if dir_inode.file_size == 0 {
         return Ok(Vec::new());
     }
+    let start = sb.directory_table_start + dir_inode.start_block as u64;
+    let end = start + dir_inode.file_size as u64;
+    if end > sb.bytes_used {
+        return Err(Error::InvalidArgument);
+    }
+    let whole = read_metadata_chain(device, sb, start, end)?;
 
-    // Directory metadata blocks follow the inode table in the metadata
-    // region, indexed by `start_block`.  Each block carries its own 2-byte
-    // size header, so decode it through `read_metadata` rather than reading
-    // the raw block (which would include the header as garbage bytes).
-    let meta_block_size = 8192u64;
-    let data_offset = SUPERBLOCK_SIZE as u64 + dir_inode.start_block as u64 * meta_block_size;
-    let data = read_metadata(device, sb, data_offset)?;
-    Ok(parse_dir_entries(&data))
+    // The walk begins at the inode's own offset within the chain's first
+    // block, and the bytes it consumes are what `file_size` bounds.
+    let from = dir_inode.offset as usize;
+    if from >= whole.len() {
+        return Err(Error::InvalidArgument);
+    }
+    Ok(parse_dir_entries(&whole[from..]))
 }
 
 // File data reading
 
-/// Read file data at an arbitrary offset + length.
+/// Read file data at an arbitrary offset into `buffer`.
 ///
-/// `start_block` is the index of the first data block.  Each data block
-/// carries a 2-byte header: the compressed size with the MSB (0x8000) set
-/// when the block is compressed (the project's inverted convention, matching
-/// the metadata headers).
+/// The blocks are consecutive on the disk and each one's length is the word
+/// the inode's block list carries: bit 24 set is stored, clear is
+/// compressed, and the low 24 bits are the on-disk length either way.  A
+/// file whose size is not a whole number of blocks ends in a fragment --
+/// the fragment table names its block, the inode's `offset` the position
+/// within it -- and the tail comes from there, decompressed whole and
+/// sliced.
 pub fn read_file(
     device: &Arc<dyn BlockDevice>,
     sb: &Superblock,
@@ -80,269 +133,216 @@ pub fn read_file(
     if offset >= file.file_size {
         return Ok(0);
     }
-
-    let available = file.file_size.saturating_sub(offset);
-    let n = (buffer.len() as u64).min(available) as usize;
+    if buffer.is_empty() {
+        return Ok(0);
+    }
 
     let block_size = sb.block_size.max(1) as u64;
-    let base = SUPERBLOCK_SIZE as u64 + file.start_block * block_size;
+    let want_end = (offset + buffer.len() as u64).min(file.file_size);
+    let want = (want_end - offset) as usize;
+    let mut written = 0usize;
 
-    // Read the data-block size header.
-    let mut hdr_buf = [0u8; 2];
-    read_device_bytes(device, base, &mut hdr_buf)?;
-    let hdr = u16::from_le_bytes(hdr_buf);
-    let compressed = hdr & 0x8000 != 0;
-    let block_len = (hdr & !0x8000) as usize;
-
-    let content: Vec<u8> = if compressed {
-        let comp = read_device_vec(device, base + 2, block_len)?;
-        let mut out = vec![0u8; sb.block_size as usize];
-        let written = match sb.compression {
-            COMPRESSION_ZSTD => super::zstd::zstd_decompress(&comp, &mut out)?,
-            COMPRESSION_LZ4 => lz4_decompress(&comp, &mut out)?,
-            _ => return Err(Error::Unsupported),
-        };
-        out.truncate(written);
-        out
-    } else {
-        read_device_vec(device, base + 2, block_len)?
-    };
-
-    let start = (offset as usize).min(content.len());
-    let end = (start + n).min(content.len());
-    let actual = end.saturating_sub(start);
-    buffer[..actual].copy_from_slice(&content[start..end]);
-    Ok(actual)
-}
-
-// Metadata block reading
-
-/// Size of one uncompressed SquashFS metadata block.
-const METADATA_BLOCK_SIZE: usize = 8192;
-
-/// Read and decompress a metadata block chain at an absolute byte position.
-///
-/// Reads independently compressed metadata blocks (8 KiB uncompressed each)
-/// starting at `pos` until `uncompressed_size` bytes of decompressed data
-/// have been collected, or the chain terminates.  Used for the xattr ID
-/// table and xattr data blocks.
-pub fn read_metadata_block(
-    device: &Arc<dyn BlockDevice>,
-    sb: &Superblock,
-    pos: u64,
-    uncompressed_size: usize,
-) -> Result<Vec<u8>, Error> {
-    let mut output = Vec::with_capacity(uncompressed_size);
-    let mut disk_off = pos;
-
-    while output.len() < uncompressed_size {
-        // Read the 2-byte header: compressed size + flag.
-        let mut hdr_buf = [0u8; 2];
-        if read_device_bytes(device, disk_off, &mut hdr_buf).is_err() {
-            break;
+    // The full data blocks, each read from its own position and length.
+    let full = file.block_list.len();
+    let mut disk_at = file.start_block;
+    for (index, &size_word) in file.block_list.iter().enumerate() {
+        // Where this block's bytes sit in the file, and what the read
+        // wants from them.
+        let file_start = index as u64 * block_size;
+        let file_end = file_start + block_size;
+        if want_end <= file_start || offset >= file_end {
+            disk_at += (size_word & BLOCK_SIZE_MASK) as u64;
+            continue;
         }
-        let hdr = u16::from_le_bytes(hdr_buf);
-        // This driver follows the project convention (see the recovered
-        // original): a set MSB marks a *compressed* block; a clear MSB marks
-        // an uncompressed one.  (This is the inverse of the real SquashFS
-        // spec, where 0x8000 means "uncompressed".)
-        let compressed = hdr & METADATA_UNCOMPRESSED != 0;
-        let size = (hdr & !METADATA_UNCOMPRESSED) as usize;
-        disk_off += 2;
+        let mut out = vec![0u8; sb.block_size.max(1) as usize];
+        let got = read_one_block(device, sb, disk_at, size_word, &mut out)?;
+        disk_at += (size_word & BLOCK_SIZE_MASK) as u64;
 
-        if size == 0 {
-            break;
+        // The block's own extent: a stored or compressed block never
+        // decompresses past the block size, and the file's last full block
+        // may hold less.
+        let usable_end = (file_end as usize).min(file.file_size as usize);
+        let usable = got.min(usable_end - file_start as usize);
+        let from = offset.saturating_sub(file_start) as usize;
+        let to = want_end.saturating_sub(file_start).min(usable as u64) as usize;
+        if from < to {
+            let bytes = &out[from..to];
+            buffer[written..written + bytes.len()].copy_from_slice(bytes);
+            written += bytes.len();
         }
-
-        let comp_data = read_device_vec(device, disk_off, size)?;
-        disk_off += size as u64;
-
-        let mut out_block = vec![0u8; METADATA_BLOCK_SIZE];
-
-        if compressed {
-            match sb.compression {
-                COMPRESSION_LZ4 => {
-                    let n = lz4_decompress(&comp_data, &mut out_block)?;
-                    out_block.truncate(n);
-                }
-                _ => {
-                    // Unsupported compression for metadata, return what we
-                    // have so far.
-                    return Err(Error::Unsupported);
-                }
-            }
-        } else {
-            let n = out_block.len().min(comp_data.len());
-            out_block[..n].copy_from_slice(&comp_data[..n]);
-            out_block.truncate(comp_data.len());
-        }
-
-        output.extend_from_slice(&out_block);
-
-        // If the block was smaller than METADATA_BLOCK_SIZE, it's the last one.
-        if size < METADATA_BLOCK_SIZE {
+        if written >= want {
             break;
         }
     }
+    let _ = full;
 
-    Ok(output)
-}
-
-/// Read and decompress a SquashFS metadata block chain.
-///
-/// SquashFS stores metadata (inode table, directory table) as a sequence
-/// of independently compressed blocks, each 8 KiB uncompressed.
-pub fn read_metadata(
-    device: &Arc<dyn BlockDevice>,
-    sb: &Superblock,
-    start_byte: u64,
-) -> Result<Vec<u8>, Error> {
-    let mut output = Vec::new();
-    let mut disk_off = start_byte;
-
-    loop {
-        // Read the 2-byte header: compressed size + flag.
-        let mut hdr_buf = [0u8; 2];
-        if read_device_bytes(device, disk_off, &mut hdr_buf).is_err() {
-            break;
-        }
-        let hdr = u16::from_le_bytes(hdr_buf);
-        // Same inverted-MSb convention as `read_metadata_block`: a set MSB
-        // marks a compressed block.
-        let compressed = hdr & METADATA_UNCOMPRESSED != 0;
-        let size = (hdr & !METADATA_UNCOMPRESSED) as usize;
-        disk_off += 2;
-
-        if size == 0 {
-            break;
-        }
-
-        let comp_data = read_device_vec(device, disk_off, size)?;
-        disk_off += size as u64;
-
-        let mut out_block = vec![0u8; METADATA_BLOCK_SIZE];
-
-        if compressed {
-            match sb.compression {
-                COMPRESSION_LZ4 => {
-                    let n = lz4_decompress(&comp_data, &mut out_block)?;
-                    out_block.truncate(n);
-                }
-                _ => {
-                    // If we don't support the compression algorithm, we can't
-                    // read metadata. Return what we have so far.
-                    return Err(Error::Unsupported);
-                }
-            }
-        } else {
-            let n = out_block.len().min(comp_data.len());
-            out_block[..n].copy_from_slice(&comp_data[..n]);
-            out_block.truncate(comp_data.len());
-        }
-
-        output.extend_from_slice(&out_block);
-
-        // If the block was smaller than METADATA_BLOCK_SIZE, it's the last one.
-        if size < METADATA_BLOCK_SIZE {
-            break;
-        }
-    }
-
-    Ok(output)
-}
-
-// LZ4 block decompressor
-
-/// Decompress an LZ4-compressed block into `out`. Returns the number of
-/// uncompressed bytes written.
-///
-/// This implements a minimal LZ4 block decoder supporting the standard
-/// LZ4 block format (literals + match copy-back).
-pub fn lz4_decompress(input: &[u8], out: &mut [u8]) -> Result<usize, Error> {
-    let mut src = 0;
-    let mut dst = 0;
-    let out_len = out.len();
-
-    loop {
-        if src >= input.len() {
-            break;
-        }
-
-        // Read token: upper 4 bits = literal length, lower 4 bits = match
-        // length.
-        let token = input[src];
-        src += 1;
-
-        let mut literal_len = (token >> 4) as usize;
-        let mut match_len = (token & 0x0F) as usize;
-
-        // Read additional literal length bytes.
-        if literal_len == 15 {
-            while src < input.len() {
-                let b = input[src] as usize;
-                src += 1;
-                literal_len += b;
-                if b != 255 {
-                    break;
-                }
-            }
-        }
-
-        // Copy literals.
-        if literal_len > 0 {
-            if src + literal_len > input.len() || dst + literal_len > out_len {
-                // Truncated or overflow, stop gracefully.
-                return Ok(dst);
-            }
-            out[dst..dst + literal_len].copy_from_slice(&input[src..src + literal_len]);
-            src += literal_len;
-            dst += literal_len;
-        }
-
-        // Check for end of block (last sequence has no match).
-        if src >= input.len() {
-            break;
-        }
-
-        // Read match offset (little-endian u16).
-        if src + 2 > input.len() {
-            break;
-        }
-        let offset = u16::from_le_bytes([input[src], input[src + 1]]) as usize;
-        src += 2;
-
-        if offset == 0 {
-            return Err(Error::InvalidArgument); // invalid offset
-        }
-
-        // Read additional match length bytes.
-        if match_len == 15 {
-            while src < input.len() {
-                let b = input[src] as usize;
-                src += 1;
-                match_len += b;
-                if b != 255 {
-                    break;
-                }
-            }
-        }
-        match_len += 4; // base match length is 4 (minimum match size)
-
-        // Copy match: overlapping region, copy byte-by-byte.
-        for i in 0..match_len {
-            if dst + i >= out_len {
-                break;
-            }
-            if offset > dst + i {
+    // The tail, from the fragment the inode names.
+    if let Some((fragment_index, fragment_offset)) = file.fragment {
+        let tail_start = full as u64 * block_size;
+        if want_end > tail_start && offset < file.file_size {
+            let tail_len = (file.file_size - tail_start) as usize;
+            let fragment = read_fragment(device, sb, fragment_index)?;
+            let mut block = vec![0u8; METADATA_SIZE as usize];
+            let got = read_one_block(device, sb, fragment.start_block, fragment.size, &mut block)?;
+            let usable = got.min(METADATA_SIZE as usize);
+            let from = (fragment_offset as usize).min(usable);
+            let to = (from + tail_len).min(usable);
+            if to <= from {
                 return Err(Error::InvalidArgument);
             }
-            let b = out[dst + i - offset];
-            out[dst + i] = b;
+            let slice_from = (offset - tail_start) as usize;
+            let slice_to = (want_end - tail_start) as usize;
+            let lo = from + slice_from;
+            let hi = from + slice_to;
+            if hi > to {
+                return Err(Error::InvalidArgument);
+            }
+            let bytes = &block[lo..hi];
+            buffer[written..written + bytes.len()].copy_from_slice(bytes);
+            written += bytes.len();
         }
-        dst += match_len.min(out_len.saturating_sub(dst));
     }
 
-    Ok(dst)
+    Ok(written.min(want))
+}
+
+/// Read and, if its size word says so, decompress one block whose on-disk
+/// bytes begin at `disk_at`, into `out`.  The size word is the format's own:
+/// bit 24 names stored, the low 24 the length.
+fn read_one_block(
+    device: &Arc<dyn BlockDevice>,
+    sb: &Superblock,
+    disk_at: u64,
+    size_word: u32,
+    out: &mut [u8],
+) -> Result<usize, Error> {
+    let length = (size_word & BLOCK_SIZE_MASK) as usize;
+    if length == 0 {
+        return Ok(0);
+    }
+    if length > out.len() {
+        return Err(Error::InvalidArgument);
+    }
+    let raw = read_device_vec(device, disk_at, length)?;
+    if size_word & BLOCK_STORED != 0 {
+        let n = out.len().min(raw.len());
+        out[..n].copy_from_slice(&raw[..n]);
+        Ok(n)
+    } else {
+        decompress(sb, &raw, out)
+    }
+}
+
+/// Look up one fragment table entry.
+///
+/// The table's index is plain u64s at `fragment_table_start`, one per
+/// metadata block of entries -- `SQUASHFS_FRAGMENT_INDEXES(fragments)` of
+/// them -- and each indexed block is metadata-format compressed, holding up
+/// to 512 sixteen-byte entries.
+fn read_fragment(
+    device: &Arc<dyn BlockDevice>,
+    sb: &Superblock,
+    fragment_index: u32,
+) -> Result<FragmentEntry, Error> {
+    if sb.fragments == 0
+        || fragment_index >= sb.fragments
+        || sb.fragment_table_start == TABLE_ABSENT
+    {
+        return Err(Error::InvalidArgument);
+    }
+    let per_block = sb.fragments_per_block();
+    let slot = fragment_index / per_block;
+    let within = (fragment_index % per_block) as usize * 16;
+
+    let index_at = sb.fragment_table_start + slot as u64 * 8;
+    let mut index_word = [0u8; 8];
+    read_device_bytes(device, index_at, &mut index_word)?;
+    let block_at = u64::from_le_bytes(index_word);
+    if block_at == TABLE_ABSENT {
+        return Err(Error::InvalidArgument);
+    }
+
+    let mut block = vec![0u8; METADATA_SIZE as usize];
+    read_metadata_block_at(device, sb, block_at, &mut block)?;
+    parse_fragment_entry(&block[within..within + 16]).ok_or(Error::InvalidArgument)
+}
+
+// Metadata block chains
+
+/// Read a metadata chain from `start` to `end`, both absolute byte
+/// positions, concatenating the blocks' decompressed bytes.
+///
+/// Each block is a two-byte header -- bit 15 set means stored, the low 15
+/// the on-disk length -- followed by those bytes.  The first version had
+/// that bit inverted, so every `mksquashfs` volume read as compressed what
+/// the tool stored and as stored what it compressed.
+pub fn read_metadata_chain(
+    device: &Arc<dyn BlockDevice>,
+    sb: &Superblock,
+    start: u64,
+    end: u64,
+) -> Result<Vec<u8>, Error> {
+    let mut output = Vec::new();
+    let mut at = start;
+    while at + 2 <= end {
+        let mut hdr = [0u8; 2];
+        read_device_bytes(device, at, &mut hdr)?;
+        let word = u16::from_le_bytes(hdr);
+        let length = (word & !super::types::METADATA_STORED) as usize;
+        at += 2;
+        if length == 0 {
+            break;
+        }
+        let raw = read_device_vec(device, at, length)?;
+        at += length as u64;
+
+        if word & super::types::METADATA_STORED != 0 {
+            output.extend_from_slice(&raw);
+        } else {
+            let mut out = vec![0u8; METADATA_SIZE as usize];
+            let n = decompress(sb, &raw, &mut out)?;
+            output.extend_from_slice(&out[..n]);
+        }
+    }
+    Ok(output)
+}
+
+/// Decompress one metadata-format block at an absolute position into `out`.
+///
+/// The xattr tables and the fragment table store their entries this way,
+/// which is why the position is absolute and the header is read here rather
+/// than assumed.
+fn read_metadata_block_at(
+    device: &Arc<dyn BlockDevice>,
+    sb: &Superblock,
+    at: u64,
+    out: &mut [u8],
+) -> Result<(), Error> {
+    let mut hdr = [0u8; 2];
+    read_device_bytes(device, at, &mut hdr)?;
+    let word = u16::from_le_bytes(hdr);
+    let length = (word & !super::types::METADATA_STORED) as usize;
+    if length == 0 {
+        return Err(Error::InvalidArgument);
+    }
+    let raw = read_device_vec(device, at + 2, length)?;
+    if word & super::types::METADATA_STORED != 0 {
+        let n = out.len().min(raw.len());
+        out[..n].copy_from_slice(&raw[..n]);
+    } else {
+        decompress(sb, &raw, out)?;
+    }
+    Ok(())
+}
+
+/// An inode table, re-parsed through [`parse_inode`] with the volume's block
+/// size, which is what a file's block list length is derived from.
+pub fn inode_at(
+    table: &[u8],
+    sb: &Superblock,
+    position: usize,
+) -> Result<(super::types::Inode, usize), Error> {
+    parse_inode(table, position, sb.block_size).ok_or(Error::InvalidArgument)
 }
 
 // Block-device byte I/O
@@ -387,9 +387,9 @@ fn read_device_vec(
 
 // The write path.  RFC 0010's scope: one operation on one shape, a write that
 // fits the single uncompressed block the file already has.  SquashFS stores
-// each block's length in a header every later block's position is computed
-// from, so a write that changed a length would move the rest of the volume.
-// An in-place write changes no length and moves nothing.
+// each block's length in the inode's block list, and a write that changed a
+// length would have to rewrite that list in compressed metadata, which moves
+// the table.  An in-place write changes no length and moves nothing.
 
 /// Write `data` into the device at `byte_offset`, changing only the sectors it
 /// touches.
@@ -433,32 +433,26 @@ pub fn write_device_bytes(
 
 /// Whether a file's data is one uncompressed block this driver can overwrite.
 ///
-/// The two facts the write path is keyed on, read from the block's own header:
-/// the block is not marked compressed, and the file's size fits it.  A file
-/// whose size is larger than one block is a file this driver's reader would
-/// short-read, so it is a file this writer does not write.
-pub fn in_place_target(
-    device: &Arc<dyn BlockDevice>,
-    sb: &Superblock,
-    file: &FileInode,
-) -> Result<InPlaceBlock, Error> {
-    let block_size = sb.block_size as u64;
-    if file.file_size > block_size {
+/// The facts the write path is keyed on come from the inode now, not from a
+/// header: the block list's one entry says stored, and the file's size fits
+/// the block.  A compressed block, a multi-block file and a file with a
+/// fragment are all shapes whose lengths would move.
+pub fn in_place_target(sb: &Superblock, file: &FileInode) -> Result<InPlaceBlock, Error> {
+    if file.file_size == 0 || file.file_size > sb.block_size as u64 {
         return Err(Error::PermissionDenied);
     }
-    let base = SUPERBLOCK_SIZE as u64 + file.start_block * block_size;
-    let mut hdr_buf = [0u8; 2];
-    read_device_bytes(device, base, &mut hdr_buf)?;
-    let hdr = u16::from_le_bytes(hdr_buf);
-    if hdr & 0x8000 != 0 {
+    if file.fragment.is_some() {
+        return Err(Error::PermissionDenied);
+    }
+    let first = *file.block_list.first().ok_or(Error::PermissionDenied)?;
+    if first & BLOCK_STORED == 0 {
         // Compressed: the tree has no compressor, and a recompressed block of
         // a different size would move every byte after it.
         return Err(Error::PermissionDenied);
     }
-    let block_len = (hdr & !0x8000) as usize;
     Ok(InPlaceBlock {
-        data_at: base + 2,
-        block_len,
+        data_at: file.start_block,
+        block_len: (first & BLOCK_SIZE_MASK) as usize,
     })
 }
 
@@ -477,18 +471,18 @@ pub struct InPlaceBlock {
 /// is, and no length on the volume changes, so nothing after the block moves.
 pub fn write_file_in_place(
     device: &Arc<dyn BlockDevice>,
-    sb: &Superblock,
+    _sb: &Superblock,
     file: &FileInode,
     offset: u64,
     buffer: &[u8],
 ) -> Result<usize, Error> {
-    let target = in_place_target(device, sb, file)?;
+    let target = in_place_target(_sb, file)?;
     let end = offset.saturating_add(buffer.len() as u64);
     if end > file.file_size {
         // Growing a SquashFS file means a new block and a new inode, which is
         // a create by another name; and the block's own length is what the
-        // header says, so a write past it would need the header rewritten and
-        // every later offset moved.
+        // inode's block list says, so a write past it would need that list
+        // rewritten in compressed metadata.
         return Err(Error::PermissionDenied);
     }
     if buffer.is_empty() {

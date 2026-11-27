@@ -218,6 +218,7 @@ dependencies = [
  "abi",
  "block",
  "crypto",
+ "inflate",
  "memory",
  "security",
  "sync",
