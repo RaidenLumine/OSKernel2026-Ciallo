@@ -32,12 +32,10 @@ use super::types::B_VOLUME_LENGTH;
 use super::types::B_VOLUME_SERIAL;
 use super::types::BOOT_SIGNATURE_OFFSET;
 use super::types::EXFAT_ENTRY_BITMAP;
-use super::types::EXFAT_ENTRY_STREAM;
 use super::types::EXFAT_ENTRY_UPCASE;
 use super::types::FIRST_DATA_CLUSTER;
 use super::types::S_DATA_LEN;
 use super::types::S_FIRST_CLUSTER;
-use super::types::S_VALID_DATA_LEN;
 use super::types::write_u16_le;
 use super::types::write_u32_le;
 use super::types::write_u64_le;
@@ -82,11 +80,18 @@ fn build_exfat_rw_image() -> Vec<u8> {
     boot[BOOT_SIGNATURE_OFFSET] = 0x55;
     boot[BOOT_SIGNATURE_OFFSET + 1] = 0xAA;
 
-    let sum: u32 = img[..BYTES_PER_SECTOR * B_CHECKSUM_SECTOR]
-        .iter()
-        .fold(0u32, |acc, &b| acc.wrapping_add(b as u32));
+    // The boot checksum, computed by the driver's own function so the two
+    // cannot drift.  The fixture used to compute the same **sum** the driver
+    // did, which is why both agreed and neither matched a real volume; the
+    // function it calls now is the specification's rotate.
+    let checksum = {
+        let len = BYTES_PER_SECTOR * super::types::BOOT_REGION_SECTORS;
+        let mut region = [0u8; BYTES_PER_SECTOR * super::types::BOOT_REGION_SECTORS];
+        region.copy_from_slice(&img[..len]);
+        super::types::boot_checksum(&region)
+    };
     let cs_off = BYTES_PER_SECTOR * B_CHECKSUM_SECTOR + B_CHECKSUM_OFFSET;
-    img[cs_off..cs_off + 4].copy_from_slice(&sum.to_le_bytes());
+    img[cs_off..cs_off + 4].copy_from_slice(&checksum.to_le_bytes());
 
     // The FAT: media descriptor, then EOC for the root, the bitmap and the
     // up-case table.
@@ -105,18 +110,23 @@ fn build_exfat_rw_image() -> Vec<u8> {
     let upcase_off = cluster_lba(UPCASE_CLUSTER) as usize * BYTES_PER_SECTOR;
     img[upcase_off..upcase_off + 4].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
 
-    // The root directory: the bitmap's and the up-case table's entry sets.
+    // The root directory: the allocation bitmap's entry and the up-case
+    // table's, each a **single** record.
+    //
+    // The fixture used to write `0x81` followed by a `0x20` stream extension
+    // and keep the bitmap's cluster and length in that extension.  No volume
+    // `mkfs.exfat` makes has that shape: measured on a 64 MiB one, its root is
+    // a volume label, that label's stream extension, then `0x81` carrying
+    // cluster 2 and length 1984 **in its own bytes** and `0x82` carrying its
+    // own.  The driver read the extension the fixture wrote, so the two agreed
+    // and neither could open a real volume.
     let root = cluster_lba(ROOT_DIR_CLUSTER) as usize * BYTES_PER_SECTOR;
     img[root] = EXFAT_ENTRY_BITMAP;
-    img[root + 32] = EXFAT_ENTRY_STREAM;
-    write_u32_le(&mut img[root..], 32 + S_FIRST_CLUSTER, BITMAP_CLUSTER);
-    write_u32_le(&mut img[root..], 32 + S_VALID_DATA_LEN, 12);
-    write_u32_le(&mut img[root..], 32 + S_DATA_LEN, 12);
-    img[root + 64] = EXFAT_ENTRY_UPCASE;
-    img[root + 96] = EXFAT_ENTRY_STREAM;
-    write_u32_le(&mut img[root..], 96 + S_FIRST_CLUSTER, UPCASE_CLUSTER);
-    write_u32_le(&mut img[root..], 96 + S_VALID_DATA_LEN, 256);
-    write_u32_le(&mut img[root..], 96 + S_DATA_LEN, 256);
+    write_u32_le(&mut img[root..], S_FIRST_CLUSTER, BITMAP_CLUSTER);
+    write_u32_le(&mut img[root..], S_DATA_LEN, 12);
+    img[root + 32] = EXFAT_ENTRY_UPCASE;
+    write_u32_le(&mut img[root..], 32 + S_FIRST_CLUSTER, UPCASE_CLUSTER);
+    write_u32_le(&mut img[root..], 32 + S_DATA_LEN, 256);
 
     img
 }

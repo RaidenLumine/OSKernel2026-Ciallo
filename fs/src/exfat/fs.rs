@@ -600,9 +600,26 @@ impl ExfatFs {
                 break;
             }
             let entry_type = raw[pos];
-            let in_use = entry_type & ENTRY_INUSE_MASK != 0;
+            // **Every** entry except the end marker is occupied, secondary or
+            // not.
+            //
+            // The in-use bit is `0x80`, and only a **primary** entry sets it:
+            // a stream extension (`0x20`), a file name (`0x41` and up) and
+            // the rest of a record's tail all have it clear.  A scan that
+            // tested only that bit saw a live record's tail as free space and
+            // handed out a slot inside one.
+            //
+            // Measured on a 64 MiB `mkfs.exfat` volume: its root is a volume
+            // label (`0x83`, in use), that label's stream extension (`0x20`,
+            // bit clear) and then the bitmap and upcase entries, so the first
+            // "free" slot this answered was byte 32 -- the middle of the
+            // label's own record.  The driver wrote a file entry there and the
+            // root's real end marker at byte 128 was never touched, so the
+            // file it had just created was not in the volume and its own
+            // read-back answered `NotFound`.
+            let is_end = entry_type == EXFAT_ENTRY_EOD;
 
-            if entry_type == EXFAT_ENTRY_EOD || !in_use {
+            if is_end {
                 if free_run_start.is_none() {
                     free_run_start = Some(pos);
                     free_run_len = 0;
@@ -883,30 +900,42 @@ pub(super) fn parse_exfat_bitmap_entry(raw: &[u8]) -> (u32, u64) {
         }
 
         if entry_type == EXFAT_ENTRY_BITMAP {
-            // The bitmap's stream extension follows, carrying its cluster
-            // and length.
-            let stream_offset = offset + DIR_ENTRY_SIZE;
-            if stream_offset + DIR_ENTRY_SIZE <= raw.len()
-                && raw[stream_offset] == EXFAT_ENTRY_STREAM
-            {
-                let first_cluster = read_u32_le(raw, stream_offset + S_FIRST_CLUSTER);
-                let data_length = read_u32_le(raw, stream_offset + S_DATA_LEN) as u64;
-                return (first_cluster, data_length);
-            }
-            let secondary_count = raw[offset + 1];
-            i = i + 1 + secondary_count as usize;
-            continue;
+            // The bitmap's cluster and length are **in this entry**, at the
+            // same offsets a stream extension uses for them.
+            //
+            // The driver looked for a stream extension after this entry and
+            // found none on any volume `mkfs.exfat` makes, so it answered
+            // `(0, 0)` and every write into such a volume failed with
+            // `Unsupported` from `set_bitmap_bitmap`.  Measured on a 64 MiB
+            // exfatprogs volume, whose root directory is a volume label, its
+            // stream extension, then `0x81` with cluster 2 and length 1984 in
+            // its own bytes.
+            //
+            // The `EntryType` byte's low bit is set on the **primary** entry
+            // and its `SecondaryCount` (byte 1) is how many entries follow,
+            // which for a bitmap is zero: the allocation bitmap entry is the
+            // whole record.
+            let first_cluster = read_u32_le(raw, offset + S_FIRST_CLUSTER);
+            let data_length = read_u32_le(raw, offset + S_DATA_LEN) as u64;
+            return (first_cluster, data_length);
         }
 
-        let parsed = ExfatEntryType::from_byte(entry_type);
-        if (parsed.type_code == 0x03 || parsed.type_code == 0x05) && !parsed._is_secondary
-            || entry_type == EXFAT_ENTRY_UPCASE
-        {
-            let secondary_count = raw[offset + 1];
-            i = i + 1 + secondary_count as usize;
-        } else {
-            i += 1;
-        }
+        // A **primary** entry's `SecondaryCount` says how many entries its
+        // record has, and a scan that trusts it skips the ones in between.
+        //
+        // Measured on a 64 MiB `mkfs.exfat` volume whose root is a volume
+        // label (`0x83`, SecondaryCount 9), its stream extension, then the
+        // allocation bitmap at index 2: trusting the count jumped ten entries
+        // and never saw the bitmap, so this answered `(0, 0)` and every write
+        // into a real volume failed with `Unsupported`.  The label's count is
+        // 9 while its record is two entries, which is the tool's choice and
+        // not this reader's to correct.
+        //
+        // So the walk advances by **one** entry at a time.  A scan that is
+        // only looking for the bitmap does not need to skip anything: every
+        // entry is one 32-byte record of the same array, and reading them all
+        // is bounded by the block and by `MAX_DIR_ENTRIES`.
+        i += 1;
     }
 
     (0, 0)

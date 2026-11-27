@@ -71,8 +71,27 @@ order, the timer interrupt's device work and a write-back path with no driver
 open](#the-three-defects-that-were-open).  This section is the record of what a
 contributor reported and what closed it.
 
-**Open, and reproduced.**  One defect is known and not fixed, and it is here
-rather than in a roadmap because it is a claim the tree makes that is false.
+**Open, and reproduced.**  Two defects are known and not fixed, and they are
+here rather than in a roadmap because each is a claim the tree makes that is
+false.
+
+- **exFAT cannot write into a volume `mkfs.exfat` made.**  Three defects on
+  that path are fixed: the boot **checksum** was the unsigned sum of the
+  region's bytes where the specification rotates right and adds, skipping
+  three bytes of the first sector; the allocation **bitmap**'s cluster and
+  length were read from a stream extension that no real volume has, when both
+  are in the `0x81` entry's own bytes; and the free-slot scan treated any
+  entry whose in-use bit was clear as free, which is every **secondary**
+  entry, so it handed out a slot inside a live record.  The fixtures in
+  `fs/src/exfat/tests.rs` encoded the same three misreadings, which is why the
+  suite passed; they now match a volume measured from exfatprogs 1.3.2.
+  **What is still wrong:** after those three fixes a create against a real
+  volume answers `NotFound` from its own read-back, and the root's end marker
+  at byte 128 is untouched -- the entry set is not reaching the media.
+  Measured: the root after the attempt still reads `0x83, 0x20, 0x81, 0x82,
+  0x00`, where the created file should sit at byte 128.  The write path is the
+  next thing to trace, and a check in the shape of the
+  other five judges is written and parked outside the tree until it passes.
 
 - **The pipe demonstration's ordering is a time window, not an event.**  The
   boot's writer program sleeps for 2000 microseconds before it writes and the

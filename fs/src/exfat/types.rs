@@ -202,14 +202,50 @@ impl ExfatBootRegion {
     }
 }
 
-/// The boot checksum: the unsigned sum of every byte in sectors 0–10.
+/// The boot checksum, as the specification defines it.
+///
+/// ## It is a rotate, not a sum, and the driver had a sum
+///
+/// This is the field that keeps a boot region from being torn: sectors 0 to 10
+/// are checksummed and the answer is written 128 times across sector 11, so a
+/// reader that finds the words disagreeing knows the region it read is not one
+/// writer's whole work.
+///
+/// The algorithm is a **right** rotate of the accumulator with its own low bit
+/// carried into bit 31, then the byte added:
+///
+/// ```text
+/// checksum = ((checksum & 1) ? 0x8000_0000 : 0) + (checksum >> 1) + byte
+/// ```
+///
+/// and three bytes of the **first sector only** are skipped, because they are
+/// the field itself and the two that change without the volume's metadata
+/// changing: 106 and 107 (`VolumeFlags` and `PercentInUse`) and 112
+/// (`JumpBoot`'s third byte position, reserved).  Every byte of every other
+/// sector is included.
+///
+/// What was here instead was the unsigned sum of the region's bytes.  The
+/// fixtures in `tests.rs` computed the same sum, so the reader and its
+/// fixtures agreed and the suite passed, and **no volume `mkfs.exfat` has ever
+/// made would open**: measured, a 64 MiB volume from exfatprogs 1.3.2 failed
+/// `ExfatVolume::open` with `InvalidArgument`, and the stored word was
+/// `0x00233237` where the sum gave `0x000010e5`.  The rotate above reproduces
+/// the stored word exactly.
 pub(super) fn boot_checksum(data: &[u8; BLOCK_SIZE * BOOT_REGION_SECTORS]) -> u32 {
     let checksum_range_end = BLOCK_SIZE * B_CHECKSUM_SECTOR;
-    let mut sum: u32 = 0;
-    for &b in &data[..checksum_range_end] {
-        sum = sum.wrapping_add(b as u32);
+    let mut checksum: u32 = 0;
+    for (index, &byte) in data[..checksum_range_end].iter().enumerate() {
+        // The three skipped bytes are offsets within the **first sector**, so
+        // the comparison is against `index`, not against `index % BLOCK_SIZE`:
+        // byte 106 of sector 1 is an ordinary byte and is included.
+        if index == 106 || index == 107 || index == 112 {
+            continue;
+        }
+        checksum = ((checksum & 1) << 31)
+            .wrapping_add(checksum >> 1)
+            .wrapping_add(u32::from(byte));
     }
-    sum
+    checksum
 }
 
 // directory entries
