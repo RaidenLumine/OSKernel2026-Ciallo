@@ -301,6 +301,25 @@ const EXEC_TARGET_PROGRAM: [u32; 20] = [
 /// recorded rather than papered over: a gate that retries until green would
 /// hide exactly this.
 ///
+/// ## An attempt at the event, and why it was reverted
+///
+/// The kernel-side event was built and measured: a `parked_readers` count on
+/// the pipe, raised by a guard around the reader's park, and an additive
+/// `Write` flag asking a pipe write to wait for it (`docs/fmts/syscall-abi.md`
+/// §3.2 permits that shape).  It **worked** and cost too much, both measured.
+///
+/// The line appeared on every run, but 7 to 36 times instead of once: the
+/// writer parks, the reader parks and is woken, the writer's re-check finds no
+/// parked reader again, and the two cycle.  And the wait changed when the
+/// boot's programs run relative to `init`, so `init`'s descriptor numbers
+/// moved and six gate lines that pin an absolute number began to fail --
+/// `descriptor 6` became 8, and different runs lost different lines.
+///
+/// So the defect stays open with the mechanism understood and one dead end
+/// recorded, which is worth more than the attempt was: the next fix has to
+/// order the two programs **without** changing how many descriptors `init`
+/// has opened by the time it reaches its fcntl exercise.
+///
 /// The reader's loop is shorter and it makes no earlier call, which is why the
 /// window is usually won.
 ///

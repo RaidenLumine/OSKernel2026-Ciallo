@@ -89,9 +89,14 @@ rather than in a roadmap because it is a claim the tree makes that is false.
   is wide only under the load a full gate leaves.
 
   The fix is not the program's: it has no call that asks "is a reader parked
-  here", and an event is what the ordering needs.  `arch/riscv64/src/program.rs`
-  carries the mechanism and says what a fix would have to be.  **The gate does
-  not retry**, because a retry that turns green hides exactly this.
+  here", and an event is what the ordering needs.  **The gate does not retry**,
+  because a retry that turns green hides exactly this.  `arch/riscv64/src/program.rs`
+  carries the mechanism, and it carries the attempt that was reverted: a
+  `parked_readers` count on the pipe plus an additive `Write` flag made the
+  line appear on every run, and made it appear 7 to 36 times rather than once,
+  and moved `init`'s descriptor numbers far enough that six gate lines pinning
+  an absolute number failed.  A fix has to order the two programs without
+  changing how many descriptors `init` has opened by its fcntl exercise.
 
 **Fixed.**
 
