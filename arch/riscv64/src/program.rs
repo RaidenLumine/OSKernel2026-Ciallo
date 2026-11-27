@@ -276,52 +276,49 @@ const EXEC_TARGET_PROGRAM: [u32; 20] = [
 /// The reader must reach its `Read` first and block, or a write into a pipe
 /// nobody has read yet is an ordinary copy.
 ///
-/// ## The ordering is a time window, and it loses one run in three under load
+/// ## The ordering used to be a time window, and it lost one run in three
 ///
-/// **This is a known defect, measured, and the paragraph below used to claim
-/// the opposite.**  The claim was that the sleep "makes the order a fact
-/// rather than a hope".  It does not: `Sleep(2000 microseconds)` is a
-/// **duration**, not the event "the reader has blocked", and the two programs
-/// run on two CPUs at once.
+/// This program's `Sleep(2000 microseconds)` was once the **only** thing
+/// ordering it against the reader, and a duration is not the event "the
+/// reader has blocked": the two programs run on two CPUs at once.  Measured
+/// under the gate's own conditions -- `x86_64` and `aarch64` first, then this
+/// machine -- the reader's `Read` found bytes already in the pipe **one round
+/// in three**, and the evidence was `protofire: a write woke 0 blocked and 0
+/// keyed task(s)`: a write that woke nobody went into a pipe nothing was
+/// waiting on.  Twelve plain `run`s of this machine passed, so the window was
+/// wide only under the load a full gate leaves.
 ///
-/// Measured, with the gate's own conditions: running `x86_64` and `aarch64`
-/// first and then `riscv64` failed **one round in three**, and the failure is
-/// the reader's `Read` finding bytes already there.  The evidence in that log
-/// is `protofire: a write woke 0 blocked and 0 keyed task(s)`: a write that
-/// woke nobody is a write into a pipe nothing was waiting on.  Twelve plain
-/// `run`s of this machine and fifteen of the tree before the CorePC work
-/// passed, so the window is wide only when the machine is loaded as a full
-/// gate leaves it.
+/// ## What orders them now is an event, and it is the kernel's
 ///
-/// What would fix it is an ordering that is an **event**: the writer waits
-/// until the pipe reports a reader parked, rather than until a duration
-/// elapses.  That is a kernel question and not this program's, because the
-/// program has no call that asks "is someone blocked here".  Until then the
-/// line this run is supposed to produce is one the gate can lose, and it is
-/// recorded rather than papered over: a gate that retries until green would
-/// hide exactly this.
+/// The pipe carries an `await_first_reader` flag, a `reader_parked` latch and
+/// a `writer_key` of its own, and `kernel/src/programs.rs` sets the flag on
+/// **this** demonstration pipe only.  When this program's write arrives before
+/// the reader has parked, `serve_io` holds it on `writer_key`; when the reader
+/// parks, it latches `reader_parked` and wakes that key.  So the ordering is
+/// the reader's park and not this program's clock.
 ///
-/// ## An attempt at the event, and why it was reverted
+/// The `Sleep` is still here, and it is no longer what orders the two
+/// programs: it is what makes the second `Write` below an observable wake, the
+/// same reason the announcing program sleeps between its two lines.  Removing
+/// the ordering from the kernel would put the window back, which is why the
+/// boot's pair is the only pipe that asks for it -- every other pipe in the
+/// tree is a program that can afford to find bytes already there.
 ///
-/// The kernel-side event was built and measured: a `parked_readers` count on
-/// the pipe, raised by a guard around the reader's park, and an additive
-/// `Write` flag asking a pipe write to wait for it (`docs/fmts/syscall-abi.md`
-/// §3.2 permits that shape).  It **worked** and cost too much, both measured.
+/// Two attempts preceded this one and both are worth not repeating:
 ///
-/// The line appeared on every run, but 7 to 36 times instead of once: the
-/// writer parks, the reader parks and is woken, the writer's re-check finds no
-/// parked reader again, and the two cycle.  And the wait changed when the
-/// boot's programs run relative to `init`, so `init`'s descriptor numbers
-/// moved and six gate lines that pin an absolute number began to fail --
-/// `descriptor 6` became 8, and different runs lost different lines.
+/// - A `parked_readers` count on the pipe plus an additive `Write` flag, which
+///   is the flag shape `docs/fmts/syscall-abi.md` §3.2 permits.  It ordered the
+///   pair, but the flag was on **every** write, so the line appeared 7 to 36
+///   times instead of once and other pipes began waiting for readers they never
+///   had.
+/// - A keyed wake alone, without confining the wait to this one pipe.  The line
+///   appeared 25 to 32 times, and different gate assertions were lost on
+///   different runs.
 ///
-/// So the defect stays open with the mechanism understood and one dead end
-/// recorded, which is worth more than the attempt was: the next fix has to
-/// order the two programs **without** changing how many descriptors `init`
-/// has opened by the time it reaches its fcntl exercise.
-///
-/// The reader's loop is shorter and it makes no earlier call, which is why the
-/// window is usually won.
+/// What both got wrong is the scope of the wait, not its mechanism: a pipe
+/// that is a shell's `echo | cat` has nothing to order, and asking it to wait
+/// for a reader changes when its writer runs.  The boot's pair is the one pipe
+/// whose whole purpose is the ordering, so it is the one pipe that asks.
 ///
 /// The `Close` is the boot's own proof of end-of-file: the reader's second
 /// read can only return because the write end went away, and a close that
