@@ -380,11 +380,17 @@ answer one lookup, and which one a listing showed would depend on the order the
 volume stored them.
 
 The formats that **are** case-insensitive keep their own rule, because there it
-is the format's and not this tree's.  FAT32 and exFAT say so in their
-specifications.  ext4 carries `EXT4_CASEFOLD_FL` per directory on the volume
-and honours it.  NTFS is insensitive by specification too, and this tree's
-reader compares names with `to_uppercase` rather than with the volume's own
-`$UpCase` table, which is a defect of its own and not a policy anyone chose.
+is the format's and not this tree's, and each is answered by the right thing:
+
+- **FAT32** and **exFAT** compare through `unicode::eq_unicode_insensitive`,
+  which is what their specifications ask for.
+- **ext4** carries `EXT4_CASEFOLD_FL` per directory on the volume and reads it,
+  so a volume that set it on one directory and not another is answered the way
+  it says.
+- **NTFS** reads the volume's own `$UpCase` table -- the tenth record of its
+  MFT -- and folds each character through it, which is the format's order and
+  not a Unicode one.  A volume whose table cannot be read is compared as its
+  names are stored, and the driver says so at `compare_names`.
 
 `/system` and `/apps` are **directories in the boot volume**, not partitions:
 no machine has one to mount there yet, which is why the write rule is stated
