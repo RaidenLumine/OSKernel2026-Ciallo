@@ -18,7 +18,9 @@
 # census, the per-crate test census, and the repository's own integrity.
 #
 # p3 is the release floor.  It is p2 plus clippy in every configuration the
-# tree builds, host and target alike, and it boots all three machines.
+# tree builds, host and target alike, it boots all three machines, and it runs
+# the foreign judges: one per format, each mounting a volume the format's own
+# tool made and handing the result to that tool's checker.
 #
 # The previous tree learned this the expensive way: a gate nobody runs is a gate
 # that rots, and one that runs everything is a gate people learn to skip.  The
@@ -30,6 +32,7 @@
 #   sh scripts/verify.sh p1         # p0 + the boot
 #   VERIFY_TIER=p3 sh scripts/verify.sh
 #   VERIFY_NO_BOOT=1 sh scripts/verify.sh p3   # the floor without an image
+#   VERIFY_NO_JUDGES=1 sh scripts/verify.sh p3 # the floor without a foreign judge
 
 set -eu
 
@@ -74,6 +77,11 @@ BOOTABLE_MACHINES="x86_64 aarch64 riscv64 riscv64-aia"
 # CI runner may have no QEMU and no `/dev/kvm`; a person on the development host
 # runs p3 without it.
 NO_BOOT="${VERIFY_NO_BOOT:-0}"
+
+# The foreign judges are declined the same way the boot is, and for the same
+# reason: they need tools a runner does not install.  The variable is read
+# here so `run_p3` can name it, and `scripts/ci.sh` is the caller that sets it.
+NO_JUDGES="${VERIFY_NO_JUDGES:-0}"
 
 step() {
     printf '==> verify[%s]: %s\n' "$VERIFY_TIER" "$1"
@@ -299,6 +307,42 @@ run_p3() {
         cargo clippy --offline -p kernel --target "$machine" -- -D warnings \
             || fail "clippy for $machine"
     done
+
+    # The foreign judges: one per format, each mounting a volume the format's
+    # own tool made and handing the result to that tool's checker.
+    #
+    # They are here and not in an earlier tier for a measured reason.  Every
+    # one of them needs a tool this tree does not vendor -- `mkfs.exfat`,
+    # `mkfs.btrfs`, `mke2fs`, `xorriso` -- so a tier that ran them would fail
+    # on a machine that has no exfatprogs, and a gate that fails for a reason
+    # the tree cannot fix is a gate people stop reading.  p3 is the floor a
+    # contributor runs on the host where those tools are installed, and the
+    # next paragraph is what a host without them does.
+    #
+    # `VERIFY_NO_JUDGES=1` declines them, the way `VERIFY_NO_BOOT=1` declines
+    # the image, and it prints a line so a green run cannot be mistaken for a
+    # run that judged anything.  `scripts/ci.sh` sets it: a runner installs no
+    # exfatprogs, and the alternative -- a check that skipped itself quietly
+    # when its tool was missing -- is the shape every one of these scripts'
+    # headers argues against.
+    #
+    # Why they belong in a tier at all, and the reason this was not obvious:
+    # `scripts/check-exfat-image.sh` found five exFAT defects that its own
+    # suite could not, because the fixtures wrote what the reader expected.
+    # A judge outside every gate is a judge that runs once, in the session
+    # that writes it, and then rots.  The list is the seven that exist; a
+    # format with no judge is `docs/roadmap.md`'s to record, not this loop's.
+    if [ "$NO_JUDGES" = "1" ]; then
+        step "foreign judges declined (VERIFY_NO_JUDGES=1)"
+        printf 'verify[%s]: foreign judges declined (VERIFY_NO_JUDGES=1), this run mounted no foreign volume\n' \
+            "$VERIFY_TIER"
+    else
+        for judge in btrfs ext4 fat32 ntfs iso9660 partition exfat; do
+            step "scripts/check-$judge-image.sh"
+            sh "scripts/check-$judge-image.sh" \
+                || fail "the $judge driver did not satisfy the tool that owns the format"
+        done
+    fi
 }
 
 case "$VERIFY_TIER" in

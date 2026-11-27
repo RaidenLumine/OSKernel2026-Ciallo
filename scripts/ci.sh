@@ -25,6 +25,14 @@
 # mistaken for a run that booted.  `AGENTS.md` and `CONTRIBUTING.md` both say a
 # green CI is not the floor; this is the mechanism behind that sentence.
 #
+# The **foreign judges** are declined for that same reason and by their own
+# switch: `VERIFY_NO_JUDGES=1`.  Each mounts a volume the format's own tool
+# made, so each needs a tool a runner does not install -- `exfatprogs`,
+# `btrfs-progs`, `e2fsprogs`, `xorriso`, `ntfs-3g`, `mtools`.  They run in the
+# local p3 for the reason `scripts/check-exfat-image.sh`'s header gives: it
+# found five defects the format's own suite could not, and a judge outside
+# every gate runs once and then rots.
+#
 # ## The range
 #
 # `scripts/check-commits.sh` chooses its own range: `origin/master..HEAD` when
@@ -39,10 +47,10 @@ set -eu
 
 cd "$(dirname "$0")/.."
 
-printf '==> ci: sh scripts/verify.sh p3 (boot declined)\n'
-VERIFY_NO_BOOT=1 sh scripts/verify.sh p3
+printf '==> ci: sh scripts/verify.sh p3 (boot and foreign judges declined)\n'
+VERIFY_NO_BOOT=1 VERIFY_NO_JUDGES=1 sh scripts/verify.sh p3
 
 printf '==> ci: sh scripts/check-commits.sh\n'
 sh scripts/check-commits.sh
 
-printf 'ci: passed (the boot was declined; run `sh scripts/verify.sh p3` on the development host)\n'
+printf 'ci: passed (the boot and the foreign judges were declined; run `sh scripts/verify.sh p3` on the development host)\n'
