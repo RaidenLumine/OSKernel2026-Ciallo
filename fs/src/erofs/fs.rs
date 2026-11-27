@@ -239,13 +239,11 @@ impl EroFs {
         // block's beginning, so a buffer that began at `index_start` would put
         // every pack boundary at the wrong place.
         let mut index_data = alloc::vec::Vec::new();
-        let mut cursor_block = blkaddr;
         let blocks_to_read = metadata_bytes.max(block_size) / block_size + 1;
-        for _ in 0..blocks_to_read {
+        for cursor_block in blkaddr..blkaddr + blocks_to_read as u32 {
             let mut block = alloc::vec![0u8; block_size];
             self.read_fs_block(cursor_block, &mut block)?;
             index_data.extend_from_slice(&block);
-            cursor_block += 1;
         }
         let index = super::types::CompactIndex {
             data: index_data,
@@ -964,7 +962,7 @@ mod tests {
         image[sb_off + 0x24..sb_off + 0x28].copy_from_slice(&(total_blocks as u32).to_le_bytes()); // blocks
         image[sb_off + 0x28..sb_off + 0x2C].copy_from_slice(&64u32.to_le_bytes()); // meta_blkaddr
         image[sb_off + 0x50..sb_off + 0x54]
-            .copy_from_slice(&EROFS_FEATURE_INCOMPAT_NID_TABLE.to_le_bytes());
+            .copy_from_slice(&super::super::tests::NID_TABLE_FEATURE.to_le_bytes());
         let volname = b"test";
         image[sb_off + 0x40..sb_off + 0x40 + volname.len()].copy_from_slice(volname);
 

@@ -48,7 +48,6 @@ pub const EROFS_FT_BLKDEV: u8 = 4;
 pub const EROFS_FT_SYMLINK: u8 = 7;
 
 /// Feature flag: device supports the `NID` lookup table.
-pub const EROFS_FEATURE_INCOMPAT_NID_TABLE: u32 = 1 << 2;
 /// Feature flag: device uses data mapping in `i_frags` (chunk index).
 pub const EROFS_FEATURE_INCOMPAT_CHUNKED_FILE: u32 = 1 << 5;
 
@@ -195,7 +194,7 @@ impl ErofsSuperblock {
         // byte is past the volume's end is a record nothing can read back.
         self.root_nid > 0
             && blkaddr < self.blocks
-            && offset + EROFS_COMPACT_INODE_SIZE <= self.block_size() as usize
+            && offset + EROFS_COMPACT_INODE_SIZE <= self.block_size()
     }
 }
 
@@ -243,7 +242,6 @@ pub(crate) const EROFS_INODE_LAYOUT_FLAT_PLAIN: u16 = 0;
 pub(crate) const EROFS_INODE_LAYOUT_COMPRESSION_LEGACY: u16 = 1 << 1;
 pub(crate) const EROFS_INODE_LAYOUT_FLAT_INLINE: u16 = 2 << 1;
 pub(crate) const EROFS_INODE_LAYOUT_COMPRESSION: u16 = 3 << 1;
-pub(crate) const EROFS_INODE_LAYOUT_CHUNK_BASED: u16 = 4 << 1;
 
 impl ErofsInodeCompact {
     /// Parse a compact inode from 32 bytes at `offset` within `block`.
@@ -444,134 +442,13 @@ pub(crate) fn parse_erofs_dir_entries(
     entries
 }
 
-// Tests
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use alloc::vec;
-
-    /// Build a minimal valid superblock in a buffer and parse it back.
-    #[test]
-    fn parse_minimal_superblock() {
-        let mut buf = vec![0u8; 4096];
-        let sb_off = EROFS_SUPERBLOCK_OFFSET as usize;
-
-        // Magic
-        buf[sb_off..sb_off + 4].copy_from_slice(&EROFS_MAGIC.to_le_bytes());
-        // blkszbits = 12 (4096)
-        buf[sb_off + 0x0C] = 12;
-        // root_nid = 2 (non-zero)
-        buf[sb_off + 0x0E..sb_off + 0x10].copy_from_slice(&2u16.to_le_bytes());
-        // inos = 100
-        buf[sb_off + 0x10..sb_off + 0x18].copy_from_slice(&100u64.to_le_bytes());
-        // blocks = 1024
-        buf[sb_off + 0x24..sb_off + 0x28].copy_from_slice(&1024u32.to_le_bytes());
-        // meta_blkaddr = 64
-        buf[sb_off + 0x28..sb_off + 0x2C].copy_from_slice(&64u32.to_le_bytes());
-        // Feature INCOMPAT with NID_TABLE set
-        buf[sb_off + 0x50..sb_off + 0x54]
-            .copy_from_slice(&EROFS_FEATURE_INCOMPAT_NID_TABLE.to_le_bytes());
-
-        let sb = ErofsSuperblock::parse(&buf[sb_off..]).expect("valid superblock");
-        assert_eq!(sb.magic, EROFS_MAGIC);
-        assert_eq!(sb.blkszbits, 12);
-        assert_eq!(sb.root_nid, 2);
-        assert_eq!(sb.block_size(), 4096);
-        assert_eq!(sb.meta_blkaddr, 64);
-        assert!(sb.validate_root_nid());
-    }
-
-    #[test]
-    fn parse_superblock_rejects_wrong_magic() {
-        let mut buf = vec![0u8; 128];
-        buf[0x50..0x54].copy_from_slice(&EROFS_FEATURE_INCOMPAT_NID_TABLE.to_le_bytes());
-        // Wrong magic
-        buf[0x00..0x04].copy_from_slice(&0xDEADBEEFu32.to_le_bytes());
-        assert!(ErofsSuperblock::parse(&buf).is_none());
-    }
-
-    /// A superblock without the NID-table bit is **accepted**, because that
-    /// bit is optional and `mkfs.erofs` leaves it clear.
-    ///
-    /// This test used to assert the opposite -- `parse` answering `None` --
-    /// and that assertion was the defect: measured on a volume `mkfs.erofs`
-    /// made, `feature_incompat` was `0x0` and the driver refused it with
-    /// `Unsupported`, while the root inode sat exactly where `nid_to_location`
-    /// says it would, at byte 1152, carrying a directory inode with mode
-    /// `0o40775`.
-    ///
-    /// What a reader has to keep apart is "the bit is optional" from "an
-    /// unknown feature is ignored".  The bit chooses between two addressing
-    /// schemes and this driver implements the inline one; a bit it does not
-    /// know is a different question, and `chunked_file` below is the one that
-    /// stays refused.
-    #[test]
-    fn parse_superblock_accepts_a_missing_nid_table() {
-        let mut buf = vec![0u8; 128];
-        buf[0x00..0x04].copy_from_slice(&EROFS_MAGIC.to_le_bytes());
-        buf[0x0C] = 12; // 4K blocks, so `inode_size` derives
-        // No NID_TABLE feature flag, which is what `mkfs.erofs` writes.
-        buf[0x50..0x54].copy_from_slice(&0u32.to_le_bytes());
-        let sb = ErofsSuperblock::parse(&buf).expect("the bit is optional");
-        // And the addressing still computes: a NID is its own offset when the
-        // table is absent, which is the scheme `nid_to_location` spells.
-        assert_eq!(sb.nid_to_location(0), (0, 0));
-    }
-
-    /// A superblock that says `chunked_file` is still refused.
-    ///
-    /// The other half of the pair above: dropping the NID-table requirement
-    /// must not drop every feature check, and chunked files are the one whose
-    /// extents `read_file` cannot map.
-    #[test]
-    fn parse_superblock_rejects_chunked_files() {
-        let mut buf = vec![0u8; 128];
-        buf[0x00..0x04].copy_from_slice(&EROFS_MAGIC.to_le_bytes());
-        buf[0x50..0x54].copy_from_slice(&EROFS_FEATURE_INCOMPAT_CHUNKED_FILE.to_le_bytes());
-        assert!(ErofsSuperblock::parse(&buf).is_none());
-    }
-
-    #[test]
-    fn nid_to_location_correct() {
-        let mut buf = vec![0u8; 128];
-        buf[0x00..0x04].copy_from_slice(&EROFS_MAGIC.to_le_bytes());
-        buf[0x0C] = 12; // 4K blocks
-        buf[0x0E..0x10].copy_from_slice(&2u16.to_le_bytes());
-        buf[0x10..0x18].copy_from_slice(&100u64.to_le_bytes());
-        buf[0x28..0x2C].copy_from_slice(&64u32.to_le_bytes()); // meta at block 64
-        buf[0x50..0x54].copy_from_slice(&EROFS_FEATURE_INCOMPAT_NID_TABLE.to_le_bytes());
-
-        let sb = ErofsSuperblock::parse(&buf).expect("valid");
-        // NID 0 → block 64, offset 0
-        let (blk, off) = sb.nid_to_location(0);
-        assert_eq!(blk, 64);
-        assert_eq!(off, 0);
-
-        // NID 1 → block 64, offset 32
-        let (blk, off) = sb.nid_to_location(1);
-        assert_eq!(blk, 64);
-        assert_eq!(off, 32);
-
-        // NID 128 → block 65, offset 0 (128 * 32 = 4096 = 1 block)
-        let (blk, off) = sb.nid_to_location(128);
-        assert_eq!(blk, 65);
-        assert_eq!(off, 0);
-    }
-}
-
 // Compressed inodes: the map header, the compact index, and one lcluster.
 
 /// `Z_EROFS_ADVISE_*`: what a compressed inode's index and pcluster carry.
-pub(crate) const Z_EROFS_ADVISE_COMPACTED_2B: u16 = 0x0001;
 pub(crate) const Z_EROFS_ADVISE_BIG_PCLUSTER_1: u16 = 0x0002;
-pub(crate) const Z_EROFS_ADVISE_INLINE_PCLUSTER: u16 = 0x0008;
-pub(crate) const Z_EROFS_ADVISE_FRAGMENT_PCLUSTER: u16 = 0x0020;
 
 /// The `z_erofs_lcluster_index` types, which the compact index packs in two
 /// bits rather than spelling as a whole field.
-pub(crate) const Z_EROFS_LCLUSTER_TYPE_PLAIN: u8 = 0;
-pub(crate) const Z_EROFS_LCLUSTER_TYPE_HEAD1: u8 = 1;
 pub(crate) const Z_EROFS_LCLUSTER_TYPE_NONHEAD: u8 = 2;
 pub(crate) const Z_EROFS_LCLUSTER_TYPE_HEAD2: u8 = 3;
 
@@ -595,9 +472,7 @@ pub(crate) const Z_EROFS_LI_D0_CBLKCNT: u32 = 1 << 11;
 /// bits zero, which is LZ4 in 4 KiB logical clusters.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ZErofsMapHeader {
-    pub h_idata_size: u16,
     pub h_advise: u16,
-    pub algorithmtype: u8,
     pub clusterbits: u8,
 }
 
@@ -607,34 +482,14 @@ impl ZErofsMapHeader {
             return None;
         }
         Some(Self {
-            // The union's first four bytes: for a tail-packing inode this half
-            // is `h_idata_size`, which is what a reader of a non-fragment
-            // volume needs.
-            h_idata_size: u16::from_le_bytes([data[2], data[3]]),
             h_advise: u16::from_le_bytes([data[4], data[5]]),
-            algorithmtype: data[6],
             clusterbits: data[7],
         })
-    }
-
-    /// Whether the index is the compact, bit-packed form.
-    pub fn compacted_2b(&self) -> bool {
-        self.h_advise & Z_EROFS_ADVISE_COMPACTED_2B != 0
     }
 
     /// Whether a pcluster may cover more than one block.
     pub fn big_pcluster(&self) -> bool {
         self.h_advise & Z_EROFS_ADVISE_BIG_PCLUSTER_1 != 0
-    }
-
-    /// The compression algorithm byte for a HEAD1 cluster.
-    pub fn algorithm_head1(&self) -> u8 {
-        self.algorithmtype & 0x0F
-    }
-
-    /// The compression algorithm byte for a HEAD2 cluster.
-    pub fn algorithm_head2(&self) -> u8 {
-        (self.algorithmtype >> 4) & 0x0F
     }
 
     /// The logical cluster size's shift: the block shift plus this.
@@ -719,7 +574,6 @@ impl CompactIndex {
         };
         pos += lcn << amortizedshift;
 
-        let pack = 1usize << amortizedshift;
         // `vcnt` is not `pack_bytes / pack`: the specification ties it to the
         // cluster shift as well.  A 4-byte entry packs **two** entries in its
         // 32-byte pack when the logical cluster is at most 14 bits, and a
@@ -739,7 +593,7 @@ impl CompactIndex {
         let encodebits = (pack_bytes - 4) * 8 / vcnt;
         let index = (pos - pack_base) >> amortizedshift;
 
-        let bits = self.decode(pack_base, encodebits * index as usize, lobits)?;
+        let bits = self.decode(pack_base, encodebits * index, lobits)?;
         let lo = bits.0;
         let kind = bits.1;
         if kind == Z_EROFS_LCLUSTER_TYPE_NONHEAD {
@@ -803,5 +657,121 @@ impl CompactIndex {
         let lo = value & ((1u32 << lobits) - 1);
         let kind = (value >> lobits) as u8 & 3;
         Some((lo, kind))
+    }
+}
+
+// Tests
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+
+    /// Build a minimal valid superblock in a buffer and parse it back.
+    #[test]
+    fn parse_minimal_superblock() {
+        let mut buf = vec![0u8; 4096];
+        let sb_off = EROFS_SUPERBLOCK_OFFSET as usize;
+
+        // Magic
+        buf[sb_off..sb_off + 4].copy_from_slice(&EROFS_MAGIC.to_le_bytes());
+        // blkszbits = 12 (4096)
+        buf[sb_off + 0x0C] = 12;
+        // root_nid = 2 (non-zero)
+        buf[sb_off + 0x0E..sb_off + 0x10].copy_from_slice(&2u16.to_le_bytes());
+        // inos = 100
+        buf[sb_off + 0x10..sb_off + 0x18].copy_from_slice(&100u64.to_le_bytes());
+        // blocks = 1024
+        buf[sb_off + 0x24..sb_off + 0x28].copy_from_slice(&1024u32.to_le_bytes());
+        // meta_blkaddr = 64
+        buf[sb_off + 0x28..sb_off + 0x2C].copy_from_slice(&64u32.to_le_bytes());
+        // Feature INCOMPAT with NID_TABLE set
+        buf[sb_off + 0x50..sb_off + 0x54]
+            .copy_from_slice(&super::super::tests::NID_TABLE_FEATURE.to_le_bytes());
+
+        let sb = ErofsSuperblock::parse(&buf[sb_off..]).expect("valid superblock");
+        assert_eq!(sb.magic, EROFS_MAGIC);
+        assert_eq!(sb.blkszbits, 12);
+        assert_eq!(sb.root_nid, 2);
+        assert_eq!(sb.block_size(), 4096);
+        assert_eq!(sb.meta_blkaddr, 64);
+        assert!(sb.validate_root_nid());
+    }
+
+    #[test]
+    fn parse_superblock_rejects_wrong_magic() {
+        let mut buf = vec![0u8; 128];
+        buf[0x50..0x54].copy_from_slice(&super::super::tests::NID_TABLE_FEATURE.to_le_bytes());
+        // Wrong magic
+        buf[0x00..0x04].copy_from_slice(&0xDEADBEEFu32.to_le_bytes());
+        assert!(ErofsSuperblock::parse(&buf).is_none());
+    }
+
+    /// A superblock without the NID-table bit is **accepted**, because that
+    /// bit is optional and `mkfs.erofs` leaves it clear.
+    ///
+    /// This test used to assert the opposite -- `parse` answering `None` --
+    /// and that assertion was the defect: measured on a volume `mkfs.erofs`
+    /// made, `feature_incompat` was `0x0` and the driver refused it with
+    /// `Unsupported`, while the root inode sat exactly where `nid_to_location`
+    /// says it would, at byte 1152, carrying a directory inode with mode
+    /// `0o40775`.
+    ///
+    /// What a reader has to keep apart is "the bit is optional" from "an
+    /// unknown feature is ignored".  The bit chooses between two addressing
+    /// schemes and this driver implements the inline one; a bit it does not
+    /// know is a different question, and `chunked_file` below is the one that
+    /// stays refused.
+    #[test]
+    fn parse_superblock_accepts_a_missing_nid_table() {
+        let mut buf = vec![0u8; 128];
+        buf[0x00..0x04].copy_from_slice(&EROFS_MAGIC.to_le_bytes());
+        buf[0x0C] = 12; // 4K blocks, so `inode_size` derives
+        // No NID_TABLE feature flag, which is what `mkfs.erofs` writes.
+        buf[0x50..0x54].copy_from_slice(&0u32.to_le_bytes());
+        let sb = ErofsSuperblock::parse(&buf).expect("the bit is optional");
+        // And the addressing still computes: a NID is its own offset when the
+        // table is absent, which is the scheme `nid_to_location` spells.
+        assert_eq!(sb.nid_to_location(0), (0, 0));
+    }
+
+    /// A superblock that says `chunked_file` is still refused.
+    ///
+    /// The other half of the pair above: dropping the NID-table requirement
+    /// must not drop every feature check, and chunked files are the one whose
+    /// extents `read_file` cannot map.
+    #[test]
+    fn parse_superblock_rejects_chunked_files() {
+        let mut buf = vec![0u8; 128];
+        buf[0x00..0x04].copy_from_slice(&EROFS_MAGIC.to_le_bytes());
+        buf[0x50..0x54].copy_from_slice(&EROFS_FEATURE_INCOMPAT_CHUNKED_FILE.to_le_bytes());
+        assert!(ErofsSuperblock::parse(&buf).is_none());
+    }
+
+    #[test]
+    fn nid_to_location_correct() {
+        let mut buf = vec![0u8; 128];
+        buf[0x00..0x04].copy_from_slice(&EROFS_MAGIC.to_le_bytes());
+        buf[0x0C] = 12; // 4K blocks
+        buf[0x0E..0x10].copy_from_slice(&2u16.to_le_bytes());
+        buf[0x10..0x18].copy_from_slice(&100u64.to_le_bytes());
+        buf[0x28..0x2C].copy_from_slice(&64u32.to_le_bytes()); // meta at block 64
+        buf[0x50..0x54].copy_from_slice(&super::super::tests::NID_TABLE_FEATURE.to_le_bytes());
+
+        let sb = ErofsSuperblock::parse(&buf).expect("valid");
+        // NID 0 → block 64, offset 0
+        let (blk, off) = sb.nid_to_location(0);
+        assert_eq!(blk, 64);
+        assert_eq!(off, 0);
+
+        // NID 1 → block 64, offset 32
+        let (blk, off) = sb.nid_to_location(1);
+        assert_eq!(blk, 64);
+        assert_eq!(off, 32);
+
+        // NID 128 → block 65, offset 0 (128 * 32 = 4096 = 1 block)
+        let (blk, off) = sb.nid_to_location(128);
+        assert_eq!(blk, 65);
+        assert_eq!(off, 0);
     }
 }

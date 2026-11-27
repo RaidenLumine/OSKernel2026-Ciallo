@@ -29,7 +29,12 @@ use crate::types::NodeKind;
 use block::MemoryBlockDevice;
 
 use super::EroFsVolume;
-use super::types::EROFS_FEATURE_INCOMPAT_NID_TABLE;
+
+/// `EROFS_FEATURE_INCOMPAT_NID_TABLE`, the feature bit the kernel header
+/// gives the nid table: every fixture writes it the way `mkfs.erofs` does,
+/// and it lives here because the reader no longer consults it -- the guard
+/// it once answered is gone -- so the lib build would call it dead.
+pub(super) const NID_TABLE_FEATURE: u32 = 1 << 2;
 use super::types::EROFS_FT_DIR;
 use super::types::EROFS_FT_REG_FILE;
 use super::types::EROFS_FT_SYMLINK;
@@ -117,7 +122,7 @@ fn write_superblock(img: &mut [u8]) {
     put_u32(img, sb + 0x24, 128); // blocks
     put_u32(img, sb + 0x28, META_BLKADDR); // meta_blkaddr
     img[sb + 0x40..sb + 0x45].copy_from_slice(b"test\0"); // volume name
-    put_u32(img, sb + 0x50, EROFS_FEATURE_INCOMPAT_NID_TABLE);
+    put_u32(img, sb + 0x50, NID_TABLE_FEATURE);
 }
 
 fn write_inodes(img: &mut [u8]) {
