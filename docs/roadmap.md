@@ -219,8 +219,9 @@ it landed.  The table at the top says every level is complete, and
 [Not in this tree](#not-in-this-tree) is the other answer to a different
 question: what the old tree carried and this one does not, in four groups,
 none of which any level names.  The levels being done is not the same as the
-tree being defect-free: seven defects were found by reading the kernel, all
-seven are fixed, and [Open defects](#open-defects) is where they are recorded.
+tree being defect-free: seven defects were found by reading the kernel, an
+eighth by asking what a gate actually asserted, and all eight are fixed.
+[Open defects](#open-defects) is where they are recorded.
 
 **The one item that was work and no level named is closed.**  The device
 lifecycle -- a stick plugged in after the boot, and what happens to it -- is
@@ -537,7 +538,8 @@ fails two of them by name.
 
 **None.**  Four were found by reading the kernel after the synthetic
 filesystems landed, two more by reading the multi-stick refactor's own edges,
-and a seventh in the HID scancode table; all seven are fixed.  A defect is not
+a seventh in the HID scancode table, and an eighth by asking what a gate
+actually asserted; all eight are fixed.  A defect is not
 a level and not
 an absence, so it was never work this page scheduled nor a group under
 [Not in this tree](#not-in-this-tree); it is a claim in the tree that was not
@@ -548,7 +550,8 @@ paths, the shapes the fixes took, and what each measurement showed, and its
 [above](#the-device-lifecycle-which-no-level-names), in the device lifecycle's
 own record, because both are about the names a slot's device answers to rather
 than about a lock or an interrupt.  The seventh is under the xHCI section of
-`docs/status.md`, beside the line that proves the keyboard path.
+`docs/status.md`, beside the line that proves the keyboard path, and the eighth
+is under its pipe entry.
 
 - **The `/proc/mounts` deadlock.**  A synthetic filesystem's node asked the
   registry for the mount table, and the registry's lock was already held.  Fixed
@@ -561,6 +564,11 @@ than about a lock or an interrupt.  The seventh is under the xHCI section of
   arrow moved the shell's history the wrong way; up and down were right, and
   the gate types no horizontal arrow, so every boot passed.  Fixed by the
   specification's two codes, and the whole table is now host-tested.
+- **The pipe's payload, which x86 read from one word too far up.**  The gate
+  required the wake and never the bytes, so a writer that sent four zero bytes
+  passed.  It did: x86's writer read `[rsp + 16]` where the boot leaves the
+  payload at `[rsp + 8]`, and the other two machines were right.  Fixed by the
+  offset and by a line that names the bytes the reader got back.
 - **The registry's lock and the scheduler's.**  Fixed by taking the three
   registry calls **before** the scheduler's lock rather than inside it, and by
   writing the order down at both locks.

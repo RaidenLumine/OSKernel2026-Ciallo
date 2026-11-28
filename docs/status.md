@@ -102,6 +102,30 @@ This section is the record of what a contributor reported and what closed it.
   (`set descriptor 6 to 2 byte(s)`) that is asserted separately, so a boot that
   never ran the flag exercise would still have satisfied it.
 
+- **The pipe's payload was never asserted, and x86 sent four zero bytes.**
+  The gate required the wake and nothing about the bytes that woke it, so a
+  writer that sent the wrong payload passed.  It did send the wrong payload:
+  `arch/x86_64/src/context/mod.rs`'s `PIPE_WRITER_PROGRAM` read its four bytes
+  from `[rsp + 16]` while `kernel/src/programs.rs`'s `hand_over_pipe` leaves the
+  descriptor at `[rsp]` and the payload in the word above it, `[rsp + 8]`.
+  aarch64 and riscv64 both read `[rsp + 8]` and were right, so the defect was
+  one machine's and the other two boots could not show it.
+
+  The reader now reports what it actually got back, on the boot's own
+  demonstration pipe only: `Pipe::is_boot_demonstration` stays true after the
+  reader parks, unlike the transient `needs_parked_reader`, so the line survives
+  the wake while a shell's `echo | cat` keeps its bytes private.  Bytes outside
+  printable ASCII are drawn as `.`, so a zero payload shows as `....` and can
+  never satisfy the required line:
+
+  ```
+  protofire: the pipe reader read back abcd
+  ```
+
+  Required on all four machine builds, which is why x86_64's count moved from
+  244 to 245 and each other machine's by one.  Mutation-tested: restoring
+  `[rsp + 16]` makes the boot print `....` and fail on exactly that line.
+
 - **exFAT cannot write into a volume `mkfs.exfat` made.**  Fixed across both
   sides of the write path, and it took **nine** defects to get there.  The
   first six were found by handing the driver a 64 MiB volume from exfatprogs
