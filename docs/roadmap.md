@@ -615,12 +615,18 @@ against the record -- not a commit that serves the number.
 
 ### Not in this tree
 
-**424K of the old tree, in four groups, and none of it is owed.**  This is the
+**415K of the old tree, in four groups, and none of it is owed.**  This is the
 answer to a question "every level is done" invites and does not give: the
 levels are complete, and they were never the whole of `../protofire`.  What
 follows is measured -- each size is the old module's own bytes, and "absent"
 means a search of this tree finds no implementation, not that the name is
-spelled differently.
+spelled differently.  That search is a gate now rather than a promise:
+`scripts/check-absent-list.sh` reads the module names out of the command below
+and refuses the run when any of them is implemented here, so a group cannot go
+stale the way `layout` did -- it sat in the storage total for nine months after
+`fs/src/layout.rs` reproduced it.  The check is one-directional on purpose: a
+tree that grows something this list does not name is the tree doing more, which
+needs no entry.
 
 They are not a backlog, and the difference matters: work is scheduled, and
 nothing here is scheduled.  **The numbers are the command's, not this page's.**
@@ -656,23 +662,32 @@ can say how much of the file is owed.  So it is named here and summed nowhere.
 
 | group | size | what it is |
 |---|---|---|
-| storage-adjacent machinery | **131,342** | installer, LUKS2 and the crypto device it opens, the A/B system image and the zone layout |
+| storage-adjacent machinery | **121,721** | installer, LUKS2 and the crypto device it opens, and the A/B system image |
 | network long tail | **224,528** | SCTP, multipath routing, WireGuard, PPP and PPPoE, mDNS, NTP, the network profiler |
 | kernel services | **44,047** | an OOM killer, NMI, softirqs, CPU topology, a heartbeat, a workload generator, a perf-baseline harness |
 | drivers | **34,985** | the standalone keyboard and mouse drivers the old tree had before its USB input path |
 
 The sizes are bytes rather than a rounded `K` because a rounded figure is the
-one a reader cannot check: `131,342` is `wc -c` on six named files, and `128K`
+one a reader cannot check: `121,721` is `wc -c` on five named files, and `119K`
 is a division this page did.  The command below prints all four and their sum.
 
 **Storage-adjacent machinery** (old `fs/`).  An installer (51K) that adds this
 kernel's zones to a disk whose partition table another tool wrote, LUKS2 (30K)
 with the crypto device it opens (7K), the A/B system image (25K) that commits
-and switches a read-only `/system` slot, and the installer's two arithmetic
-modules -- the zone layout (9K) and the write locations (4K).  This tree formats the two
+and switches a read-only `/system` slot, and the installer's arithmetic for
+where a write lands (4K).  This tree formats the two
 volumes a boot needs, PyroFS and Btrfs, and mounts them; what it has nothing
 of is a machine's **disk** as a thing with an owner, a table somebody else
-wrote, and a running system on it.  The partition table used to be on this
+wrote, and a running system on it.
+
+The zone layout used to be counted here and is not any more.  It was 9,621
+bytes of the old tree's own layout module, and `scripts/check-absent-list.sh`
+refused the group because this tree has an `fs/src/layout.rs` of its own: the
+seven subtrees, their flags and their case rules, decided in commit
+`f34fed95` and argued in the section above.  It is a reproduction rather than
+the old module carried across, which is the distinction this page's own
+[absence rule](#not-in-this-tree) turns on, and leaving it in the total made
+the page claim a capability was missing while the tree ran it.  The partition table used to be on this
 list and left it: `fs/src/partition.rs` reads an MBR, the EBR chain and a GPT,
 and the x86_64 boot mounts `/data` from a partition.  The rest of the group
 would need a device model for a disk this tree has not decided it wants --
@@ -817,8 +832,7 @@ size() {
 }
 OLD=../protofire/src
 echo "storage-adjacent $(size $OLD/fs/luks2.rs $OLD/fs/crypt_device.rs \
-  $OLD/fs/install.rs $OLD/fs/system_image.rs $OLD/fs/write_locations.rs \
-  $OLD/fs/layout.rs)"
+  $OLD/fs/install.rs $OLD/fs/system_image.rs $OLD/fs/write_locations.rs)"
 echo "network long tail $(size $OLD/network/sctp $OLD/network/mrouting \
   $OLD/network/wireguard $OLD/network/ppp.rs $OLD/network/pppoe.rs \
   $OLD/network/mdns.rs $OLD/network/ntp.rs $OLD/network/net_profiler.rs)"
