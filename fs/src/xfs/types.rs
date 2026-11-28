@@ -253,23 +253,24 @@ impl InodeCore {
         }
         let version = buf[4];
         let is_v5 = version == XFS_DINODE_VERSION_5;
-        let fork_offset = read_be16(buf, 20);
-        let attr_num_extents = if buf.len() > 37 {
-            u16::from_be_bytes([buf[36], buf[37]])
-        } else {
-            0
-        };
+        // The core's own offsets, not the ones the first builder invented:
+        // `di_size`@56, `di_nextents`@76, `di_anextents`@80, `di_forkoff`@82
+        // and `di_aformat`@83.  `di_forkoff` is stored in eight-byte units,
+        // so the byte offset is the stored value shifted by three.  A
+        // timestamp read as an extent count asked the judge for twenty-two
+        // gigabytes of capacity before any record was checked for length.
+        let fork_offset = (buf[82] as u16) << 3;
         Some(Self {
             mode: read_be16(buf, 2),
             version,
             format: buf[5],
-            attr_format: buf[6],
+            attr_format: buf[83],
             uid: read_be32(buf, 8),
             gid: read_be32(buf, 12),
             nlink: read_be32(buf, 16),
-            size: read_be64(buf, 24),
-            num_extents: read_be32(buf, 32),
-            attr_num_extents,
+            size: read_be64(buf, 56),
+            num_extents: read_be32(buf, 76),
+            attr_num_extents: u16::from_be_bytes([buf[80], buf[81]]),
             fork_offset,
             is_v5,
         })

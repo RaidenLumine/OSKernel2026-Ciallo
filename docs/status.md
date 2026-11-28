@@ -4948,7 +4948,14 @@ roadmap keeps, measured again:
   invention -- `rootino` at 56 where the format puts it, `agblocks` at 84,
   `agcount` at 88, `logstart` at 48 -- all read back from `xfs_db`'s own
   answers on a volume `mkfs.xfs` made.  The judge mounts it, reads the root,
-  and `xfs_db` re-reads the volume after.
+  and `xfs_db` re-reads the volume after.  A later run found the inode core
+  had the same defect: `di_size` is at 56, `di_nextents` at 76,
+  `di_anextents` at 80, `di_forkoff` at 82 in eight-byte units and
+  `di_aformat` at 83, where the reader took them from 24, 32, 36, 20 and 6.
+  On a volume `mkfs.xfs` made, a timestamp read as an extent count asked for
+  twenty-two gigabytes of capacity in `parse_extents` before any record was
+  checked; the judge's backtrace named that frame.  The hand-built builder
+  wrote the reader's offsets, which is why all host tests stayed green.
 - **EROFS**: five read-path defects plus compression.  The compact inode's
   `i_mode` is a separate field at 4, not bits of `i_format`; a compressed
   file's map header sits at `align8(inode + inode_size + xattr)`, the
@@ -5048,6 +5055,15 @@ CPU loads its own GDT and TSS, its own `IDTR`, its own local APIC and its own
 timer, records that it is online, takes its clock, an inter-processor
 interrupt and a task from the shared scheduler, and enters ring 3 on it.
 Shared-table changes are broadcast and acknowledged.
+
+**The typed shell exercise is timed from outside.**  `tools/xtask/src/build.rs`
+sends each shell character as one USB keyboard report through QEMU's monitor,
+because the report-per-key path is what the gate means to exercise.  A gap of
+90 ms between reports held only while the image's timing agreed with it:
+after an unrelated change to the kernel's size, three consecutive boots each
+lost a different typed line and completed 0 of 3 runs.  The gap is now 180 ms
+measured at 3 of 3 on the same image, with no required line relaxed.  This is
+a change to the stimulus, not to what the gate accepts.
 
 ## AArch64
 

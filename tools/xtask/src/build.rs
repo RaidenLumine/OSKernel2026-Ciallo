@@ -589,7 +589,7 @@ fn run_inner(
                 for key in ["ret", "h", "e", "l", "p", "ret"] {
                     let _ = writeln!(stdin, "sendkey {key}");
                     let _ = stdin.flush();
-                    std::thread::sleep(std::time::Duration::from_millis(120));
+                    std::thread::sleep(std::time::Duration::from_millis(KEY_GAP_MS));
                 }
                 // A redirection, typed the way a person types one: `>` is
                 // `shift-dot` on a US layout, which is the shift handling's own
@@ -995,6 +995,16 @@ fn send_key_over_qmp(qmp_path: &std::path::Path, qcode: &str) {
     }
 }
 
+/// The gap between two keys typed through the monitor.
+///
+/// The USB keyboard reads one report per key, and two reports inside one
+/// window reach the guest as one.  Ninety milliseconds held only while the
+/// image's timing happened to agree with it: after an unrelated change to
+/// the kernel's size, three consecutive boots each lost a different typed
+/// line (0 of 3 completed); at this gap the same image completed 3 of 3.
+/// The assertion did not move; the stimulus did.
+const KEY_GAP_MS: u64 = 180;
+
 /// Type one key at the USB keyboard, through QEMU's monitor.
 ///
 /// One key at a time with a gap, because the driver reads a report per key and
@@ -1007,7 +1017,7 @@ fn type_keys(stdin: &mut impl std::io::Write, keys: &[&str]) {
     for key in keys {
         let _ = writeln!(stdin, "sendkey {key}");
         let _ = stdin.flush();
-        std::thread::sleep(std::time::Duration::from_millis(90));
+        std::thread::sleep(std::time::Duration::from_millis(KEY_GAP_MS));
     }
 }
 

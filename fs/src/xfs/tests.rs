@@ -62,9 +62,11 @@ fn put_be16(img: &mut [u8], off: usize, value: u16) {
 
 /// Write an inode's core fields, common to every kind.
 ///
-/// The core is the format's own hundred bytes, big-endian: magic "IN",
-/// mode, version, format, attr format, ids, links, size, and the fork
-/// offset that ends the data fork.
+/// The offsets are the format's own: magic "IN", mode, version and format
+/// at 0, 2, 4 and 5, then `di_size`@56, `di_nextents`@76 and
+/// `di_aformat`@83.  The first builder wrote size@24 and nextents@32,
+/// exactly the wrong offsets the parser read, so no host test could see a
+/// volume `mkfs.xfs` made.  `scripts/check-xfs-image.sh` is the judge.
 fn put_inode_core(
     img: &mut [u8],
     byte_off: usize,
@@ -77,12 +79,12 @@ fn put_inode_core(
     img[byte_off + 2..byte_off + 4].copy_from_slice(&mode.to_be_bytes());
     img[byte_off + 4] = 2; // di_version: a v4 inode
     img[byte_off + 5] = format;
-    img[byte_off + 6] = 0; // attr format: none
     put_be32(img, byte_off + 8, 0); // uid
     put_be32(img, byte_off + 12, 0); // gid
     put_be32(img, byte_off + 16, 1); // nlink
-    put_be64(img, byte_off + 24, size);
-    put_be32(img, byte_off + 32, num_extents);
+    put_be64(img, byte_off + 56, size);
+    put_be32(img, byte_off + 76, num_extents);
+    img[byte_off + 83] = 0; // di_aformat: none
     // The fork offset stays zero: the data fork runs to the inode's end.
 }
 
