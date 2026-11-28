@@ -772,6 +772,28 @@ mod tests {
         fn new() -> Self {
             Self([0u8; 4096])
         }
+
+        /// Read the word the boot wrote at `offset` below the page's top.
+        ///
+        /// SAFETY: `offset` is one of the boot's own hand-over words, each
+        /// eight bytes wide and inside this 4096-byte frame.  The frame is
+        /// page-aligned and lives for the whole test, so the read is of
+        /// initialized bytes the boot just wrote through the same frame.
+        fn word(&self, offset: usize) -> u64 {
+            // SAFETY: as above; the frame owns the bytes and the caller names
+            // an offset the boot's writer uses, inside the page.
+            unsafe { core::ptr::read_unaligned((self.0.as_ptr() as usize + offset) as *const u64) }
+        }
+
+        /// Read a byte at a byte offset into the frame.
+        ///
+        /// SAFETY: `at` is bounded by the NUL the boot wrote at the end of the
+        /// exec path, which is inside this frame, so the loop cannot pass the
+        /// frame's end.
+        fn byte(&self, at: usize) -> u8 {
+            // SAFETY: as above; `at` names a byte within this owned frame.
+            unsafe { core::ptr::read(self.0.as_ptr().add(at)) }
+        }
     }
 
     #[test]
@@ -786,16 +808,17 @@ mod tests {
         write_exec_path(physical, virtual_page);
 
         let page = paging::PAGE_SIZE;
-        let pointer = unsafe { core::ptr::read_unaligned((physical + page - 96) as *const u64) };
+        let pointer = frame.word(page - 96);
         assert_eq!(pointer as usize, virtual_page + page - 88);
 
         // The pointer names a NUL-terminated copy of the boot's path, in the
         // program's virtual window rather than the boot's physical frame.
-        let path_at = pointer as usize - virtual_page + physical;
+        // Convert it back to a frame offset to read what the boot wrote.
+        let path_at = pointer as usize - virtual_page;
         let mut bytes = alloc::vec::Vec::new();
         let mut at = 0;
         loop {
-            let byte = unsafe { core::ptr::read((path_at + at) as *const u8) };
+            let byte = frame.byte(path_at + at);
             if byte == 0 {
                 break;
             }
@@ -816,15 +839,15 @@ mod tests {
         hand_over_pipe(process::PIPE_READER, physical, 7, 9);
 
         let page = paging::PAGE_SIZE;
-        let descriptor = unsafe { core::ptr::read_unaligned((physical + page - 32) as *const u64) };
-        let payload = unsafe { core::ptr::read_unaligned((physical + page - 24) as *const u64) };
+        let descriptor = frame.word(page - 32);
+        let payload = frame.word(page - 24);
         assert_eq!(descriptor, 7, "the reader must get the reader end");
         assert_eq!(payload, 0x64_63_62_61, "the payload word changed");
 
         let frame = Frame::new();
         let physical = frame.0.as_ptr() as usize;
         hand_over_pipe(process::PIPE_WRITER, physical, 7, 9);
-        let descriptor = unsafe { core::ptr::read_unaligned((physical + page - 32) as *const u64) };
+        let descriptor = frame.word(page - 32);
         assert_eq!(descriptor, 9, "the writer must get the writer end");
     }
 
@@ -836,7 +859,7 @@ mod tests {
         let physical = frame.0.as_ptr() as usize;
         assert_eq!(hand_over_pipe(1, physical, 7, 9), None);
         let page = paging::PAGE_SIZE;
-        let word = unsafe { core::ptr::read_unaligned((physical + page - 32) as *const u64) };
+        let word = frame.word(page - 32);
         assert_eq!(word, 0, "a non-pipe program's hand-over was written");
     }
 
