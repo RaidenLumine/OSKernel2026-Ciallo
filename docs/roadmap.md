@@ -133,9 +133,10 @@ find . -name '*.rs' -not -path './target/*' -not -path './vendor/*' \
 The tree's size is the third command's answer, which is why none is written
 here: the paragraph above says a hand-maintained count is wrong within a month,
 and this sentence carried one that was.  The crate count is the stable half,
-47, which `check-crate-tests.sh` states and holds still.  Its number and the
-third command's differ because the census walks each crate's directory and so
-counts the three machine crates twice, inside `arch/` and on their own.
+which `check-crate-tests.sh` states and holds still; it is not copied here for
+the same reason.  Its number and the third command's differ because the census
+walks each crate's directory and so counts the three machine crates twice,
+inside `arch/` and on their own.
 
 ### The foundation
 

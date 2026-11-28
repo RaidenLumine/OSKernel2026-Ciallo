@@ -31,10 +31,11 @@ records.
 
 ## The crates
 
-Forty-seven of them, and the grouping is what the list is for: a reader who
-wants to know where a thing lives should find the crate that owns it, not a
-directory tree.  `sh scripts/check-layering.sh` is the census and its baseline
-is the authority on the count.
+Listed below, and the grouping is what the list is for: a reader who wants to
+know where a thing lives should find the crate that owns it, not a directory
+tree.  `sh scripts/check-layering.sh` is the census and its baseline is the
+authority on the count, which is why no number is written here: a count copied
+into prose was already wrong once.
 
 - **`abi`**, the whole wire format, the syscall numbering, and `ELF_MACHINE`,
   the `e_machine` an image for this build's machine must carry.
