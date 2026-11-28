@@ -137,7 +137,7 @@ its status says which of the two happened.
 | [0017](0017-let-the-volume-a-boot-builds-take-a-write.md) | Implemented | Let the volume a boot builds take a write |
 | [0018](0018-let-a-process-have-a-second-thread.md) | Implemented | Let a process have a second thread |
 | [0019](0019-let-btrfs-grow-a-chunk-when-a-group-fills.md) | Implemented | Let Btrfs grow a chunk when a group fills |
-| [0020](0020-mount-a-volume-the-machine-found-after-it-booted.md) | Accepted | Mount a volume the machine found after it booted |
+| [0020](0020-mount-a-volume-the-machine-found-after-it-booted.md) | Implemented | Mount a volume the machine found after it booted |
 | [0021](0021-persist-the-audit-ring-into-a-mounted-file.md) | Implemented | Persist the audit ring into a mounted file |
 <!-- rfcs-table:end -->
 

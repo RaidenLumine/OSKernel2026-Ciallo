@@ -1,6 +1,6 @@
 # RFC 0020: Mount a volume the machine found after it booted
 
-- **Status:** Accepted
+- **Status:** Implemented
 - **Author(s):** Raiden Lumine <2557597107@qq.com>
 - **Date:** 2026-11-26
 - **Supersedes:** none
@@ -50,17 +50,24 @@ option 2 below would reverse that, so it needs an RFC even to be considered.
   removal, the keyboard re-arms its interrupt read, and the re-inserted stick is
   recorded again.
 
-**What does not run.**
+**What did not run when this document was written, and does now.**
 
-- `fs` has no function that answers "what filesystem is on this device".  Every
-  open in the tree is `fs::pyrofs::PyroFs::open(...)` or
-  `fs::iso9660::Iso9660Volume::open(...)` called with a type the boot chose:
-  it built the volume, or it found the disc while mounting.
+- `fs` had no function that answered "what filesystem is on this device".  It
+  now has `fs::identify::identify_device`, and `kernel/src/usb_msd.rs` calls it
+  on the connected device before opening the volume.  The identifier section
+  below records the function; this line records that the connection uses it.
+- Nothing unmounted; `MountTable::unmount` existed and was tested, but no
+  removal path called it.  `kernel/src/xhci.rs` now calls
+  `usb_msd::unmount_what_left` before `release_slot`, in the order the removal
+  section below describes.  Both moves are proved by the mount and unmount
+  lines the proof section names, so they are not claims without a gate.
+
+**What still does not run, and is a decision rather than a gap.**
+
 - `block::set_device_publisher` has no caller, so `publish_device` returns
   `false` on every boot.  That is an absent landing site, recorded in
-  `docs/status.md`, not a dropped device.
-- Nothing unmounts.  `MountTable::unmount` exists and is tested; no removal path
-  calls it.
+  `docs/status.md`, not a dropped device: the kernel mounts from the
+  connection, not from a published device.
 
 **The nine `open` signatures differ, and that is the interface this has to
 cross.**  Six take `Arc<dyn QueuedBlockDevice>` (`ext4`, `fat32`, `exfat`,
