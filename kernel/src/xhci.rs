@@ -426,10 +426,6 @@ pub struct XhciController {
     bulk_out_rings: [Option<TransferRing>; MAX_SLOTS],
     /// Per-slot bulk IN transfer rings.
     bulk_in_rings: [Option<TransferRing>; MAX_SLOTS],
-    /// USB mass storage slot (0 = none).
-    pub msd_slot: u8,
-    /// Mass storage bulk endpoint info.
-    pub msd_endpoints: Option<crate::usb_msd::MsdBulkEndpoints>,
     /// The hubs whose status-change endpoints are watched: one watch each, one
     /// entry per hub found, and no count the machine can outrun.
     ///
@@ -985,8 +981,6 @@ impl XhciController {
                 mouse_report_buf: None,
                 bulk_out_rings: [const { None }; MAX_SLOTS],
                 bulk_in_rings: [const { None }; MAX_SLOTS],
-                msd_slot: 0,
-                msd_endpoints: None,
                 hubs: alloc::vec::Vec::new(),
                 port_change_pending: false,
                 slot_routes: [(0, 0); MAX_SLOTS],
@@ -1903,14 +1897,12 @@ impl XhciController {
             self.control_transfer(slot_id, &setup_cfg, &mut dummy, false)?;
 
             // Register with the MSD driver.
-            self.msd_slot = slot_id;
             let endpoints = MsdBulkEndpoints {
                 slot_id,
                 ep_out_addr,
                 ep_in_addr,
                 max_packet_size: mps,
             };
-            self.msd_endpoints = Some(endpoints);
             // Registration only: the SCSI geometry probe is deferred until
             // the controller is published to the global registry, because
             // bot_transfer reaches it through `with_controller`.
@@ -2090,15 +2082,13 @@ impl XhciController {
     /// The controller must have a mass-storage slot configured, and `ep_addr`
     /// must name one of its bulk OUT endpoints; `data` is copied into the
     /// controller's own transfer buffer and not retained.
-    pub unsafe fn bulk_send(&mut self, ep_addr: u8, data: &[u8]) -> Result<()> {
+    pub unsafe fn bulk_send(&mut self, slot_id: u8, ep_addr: u8, data: &[u8]) -> Result<()> {
         // SAFETY: the bulk endpoint belongs to a slot this controller
         // configured, and the data is a caller slice it does not retain.
         unsafe {
-            let slot_id = if self.msd_slot != 0 {
-                self.msd_slot
-            } else {
+            if slot_id == 0 {
                 return Err(abi::Error::InvalidArgument);
-            };
+            }
             let nframes = data.len().div_ceil(4096);
             let buf = DmaBuffer::allocate(nframes).ok_or(abi::Error::OutOfMemory)?;
             let phys = buf.phys_addr() as u64;
@@ -2117,15 +2107,13 @@ impl XhciController {
     /// As [`Self::bulk_send`] -- the endpoint belongs to a slot this controller
     /// configured, and `buffer` is the caller's own staging space, which the
     /// device writes into.
-    pub unsafe fn bulk_recv(&mut self, ep_addr: u8, buffer: &mut [u8]) -> Result<()> {
+    pub unsafe fn bulk_recv(&mut self, slot_id: u8, ep_addr: u8, buffer: &mut [u8]) -> Result<()> {
         // SAFETY: as `bulk_send` -- the receive buffer is the caller's and
         // outlives the transfer.
         unsafe {
-            let slot_id = if self.msd_slot != 0 {
-                self.msd_slot
-            } else {
+            if slot_id == 0 {
                 return Err(abi::Error::InvalidArgument);
-            };
+            }
             let nframes = buffer.len().div_ceil(4096);
             let buf = DmaBuffer::allocate(nframes).ok_or(abi::Error::OutOfMemory)?;
             let phys = buf.phys_addr() as u64;
@@ -3279,9 +3267,11 @@ impl XhciController {
                 self.mouse_ep = None;
                 self.mouse_report_buf = None;
             }
-            if self.msd_slot == slot_id {
-                self.msd_slot = 0;
-                self.msd_endpoints = None;
+            // The registry is what decides, not a controller field: the
+            // driver holds a record per slot now, so "is this slot a mass
+            // storage device" is a question the registry answers and a
+            // single `msd_slot` field could not once there were two.
+            if crate::usb_msd::has_msd(slot_id) {
                 // The mount goes **first**, and the order is the whole point.
                 //
                 // Between here and the row's removal there is a window in which
@@ -3290,7 +3280,7 @@ impl XhciController {
                 // answer.  Taking the mount out of the table first turns that
                 // path into `NotFound`, which is the truth, instead of a
                 // transfer to a freed endpoint.
-                if let Some(path) = crate::usb_msd::unmount_what_left() {
+                if let Some(path) = crate::usb_msd::unmount_what_left(slot_id) {
                     crate::usb_log!("[usbmsd] the mount at {} went with the slot", path.as_str());
                 }
                 // The row in the list a program asks for goes with the slot.
@@ -3301,8 +3291,15 @@ impl XhciController {
                 // so a later insertion would be refused.  `remove` also
                 // compacts, which keeps a program's index meaning the same
                 // thing across a removal.
-                if crate::block_devices::remove(crate::usb_msd::DEVICE_NAME) {
+                if crate::block_devices::remove(crate::usb_msd::device_name(slot_id)) {
                     crate::usb_log!("[usbmsd] its block device row went with the slot");
+                }
+                // The registry record goes too, and **after** the mount and the
+                // row: a record that outlived its endpoints would answer
+                // `block_count` and then fail every transfer, which is a disk
+                // the machine lists and cannot use.
+                if crate::usb_msd::release_msd(slot_id) {
+                    crate::usb_log!("[usbmsd] its device record went with the slot");
                 }
             }
             // The watch belongs to the slot: releasing the slot releases it.

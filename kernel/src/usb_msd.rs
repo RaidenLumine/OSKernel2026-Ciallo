@@ -117,9 +117,21 @@ pub struct MsdBulkEndpoints {
     pub max_packet_size: u16,
 }
 
-// MSD state (global singleton)
+// MSD state, one entry per xHCI slot that carries a mass-storage device.
 
-static MSD_DEVICE: Mutex<Option<MsdDevice>> = Mutex::new(None);
+/// Every registered mass-storage device, keyed by its xHCI slot.
+///
+/// ## It is a map and not a single entry, and that is a fix
+///
+/// The driver used to hold `Option<MsdDevice>`: one slot, one set of endpoints,
+/// one tag.  A second stick that arrived while the first was mounted therefore
+/// **overwrote** the first -- `register_msd` assigned the whole record -- and
+/// the first stick's mount then pointed at endpoints the controller no longer
+/// had for it.  The map keys by `slot_id`, which is what an xHCI transfer
+/// already names, so each stick's transfers reach its own endpoints and its own
+/// tag counter.
+static MSD_DEVICES: Mutex<alloc::collections::BTreeMap<u8, MsdDevice>> =
+    Mutex::new(alloc::collections::BTreeMap::new());
 
 struct MsdDevice {
     endpoints: MsdBulkEndpoints,
@@ -138,20 +150,62 @@ struct MsdDevice {
 /// away, which is the defect the removal exists to fix.
 pub const DEVICE_NAME: &str = "usb-msd";
 
-/// The USB mass storage block device.
-pub struct UsbMsdBlockDevice;
+/// The names the slots' devices answer to.  Slot `n` is `usb-msd-n`, so the
+/// first stick keeps the name it had before this table existed.
+const DEVICE_NAMES: [&str; 8] = [
+    "usb-msd-0",
+    "usb-msd",
+    "usb-msd-2",
+    "usb-msd-3",
+    "usb-msd-4",
+    "usb-msd-5",
+    "usb-msd-6",
+    "usb-msd-7",
+];
+
+/// The name a slot's device answers to.
+pub fn device_name(slot_id: u8) -> &'static str {
+    DEVICE_NAMES
+        .get(slot_id as usize)
+        .copied()
+        .unwrap_or(DEVICE_NAME)
+}
+
+/// The USB mass storage block device, for one xHCI slot.
+///
+/// The slot is a field rather than a global because a machine can carry more
+/// than one stick: every transfer this device makes names the slot whose
+/// endpoints and tag counter it uses.
+pub struct UsbMsdBlockDevice {
+    slot_id: u8,
+}
+
+impl UsbMsdBlockDevice {
+    /// The device a slot carries, or `None` when nothing is registered there.
+    fn of(slot_id: u8) -> Self {
+        Self { slot_id }
+    }
+
+    fn with<R>(&self, f: impl FnOnce(&MsdDevice) -> R, fallback: R) -> R {
+        match MSD_DEVICES.lock().get(&self.slot_id) {
+            Some(device) => f(device),
+            None => fallback,
+        }
+    }
+}
 
 impl BlockDevice for UsbMsdBlockDevice {
     fn name(&self) -> &str {
-        DEVICE_NAME
+        // The name a program matches on is per slot: two sticks both called
+        // `usb-msd` would make `block_devices::remove` drop whichever row it
+        // found first, and a listing could not tell them apart.  The table is
+        // static because `BlockDevice::name` answers `&str`, and a name built
+        // from the slot would need storage that outlives the call.
+        device_name(self.slot_id)
     }
 
     fn block_size(&self) -> usize {
-        MSD_DEVICE
-            .lock()
-            .as_ref()
-            .map(|d| d.block_size)
-            .unwrap_or(BLOCK_SIZE)
+        self.with(|d| d.block_size, BLOCK_SIZE)
     }
 
     fn is_read_only(&self) -> bool {
@@ -159,11 +213,7 @@ impl BlockDevice for UsbMsdBlockDevice {
     }
 
     fn block_count(&self) -> u64 {
-        MSD_DEVICE
-            .lock()
-            .as_ref()
-            .map(|d| d.block_count)
-            .unwrap_or(0)
+        self.with(|d| d.block_count, 0)
     }
 
     fn read_blocks(&self, lba: u64, buffer: &mut [u8]) -> Result<()> {
@@ -171,14 +221,14 @@ impl BlockDevice for UsbMsdBlockDevice {
         let block_size = self.block_size();
         let nblocks = buffer.len() / block_size;
         let usable = nblocks * block_size;
-        scsi_read_10(lba, &mut buffer[..usable])
+        scsi_read_10(self.slot_id, lba, &mut buffer[..usable])
     }
 
     fn write_blocks(&self, lba: u64, data: &[u8]) -> Result<()> {
         let block_size = self.block_size();
         let nblocks = data.len() / block_size;
         let usable = nblocks * block_size;
-        scsi_write_10(lba, &data[..usable])
+        scsi_write_10(self.slot_id, lba, &data[..usable])
     }
 
     fn flush(&self) -> Result<()> {
@@ -204,18 +254,18 @@ const MAX_BOT_DATA_CHUNK: usize = 0xFF00;
 
 /// The device's real block size (READ CAPACITY result), or the 512-byte
 /// fallback before geometry has been queried.
-fn device_block_size() -> usize {
-    MSD_DEVICE
+fn device_block_size(slot_id: u8) -> usize {
+    MSD_DEVICES
         .lock()
-        .as_ref()
+        .get(&slot_id)
         .map(|d| d.block_size)
         .unwrap_or(BLOCK_SIZE)
 }
 
 // SCSI commands
 
-fn scsi_read_10(lba: u64, buffer: &mut [u8]) -> Result<()> {
-    let block_size = device_block_size();
+fn scsi_read_10(slot_id: u8, lba: u64, buffer: &mut [u8]) -> Result<()> {
+    let block_size = device_block_size(slot_id);
     let total_blocks = buffer.len() / block_size;
     let mut done = 0usize;
     while done < total_blocks {
@@ -235,14 +285,14 @@ fn scsi_read_10(lba: u64, buffer: &mut [u8]) -> Result<()> {
         // transmute to the wire form is the same ten bytes; the compiler checks
         // the sizes agree.
         let cdb_bytes = unsafe { core::mem::transmute::<ScsiRw10Cdb, [u8; 10]>(cdb) };
-        bot_transfer(&cdb_bytes, Some(BotData::In(chunk_buf)))?;
+        bot_transfer(slot_id, &cdb_bytes, Some(BotData::In(chunk_buf)))?;
         done += chunk;
     }
     Ok(())
 }
 
-fn scsi_write_10(lba: u64, data: &[u8]) -> Result<()> {
-    let block_size = device_block_size();
+fn scsi_write_10(slot_id: u8, lba: u64, data: &[u8]) -> Result<()> {
+    let block_size = device_block_size(slot_id);
     let total_blocks = data.len() / block_size;
     let mut done = 0usize;
     while done < total_blocks {
@@ -259,25 +309,25 @@ fn scsi_write_10(lba: u64, data: &[u8]) -> Result<()> {
         };
         // SAFETY: as `scsi_read_10` -- the same ten-byte packed descriptor.
         let cdb_bytes = unsafe { core::mem::transmute::<ScsiRw10Cdb, [u8; 10]>(cdb) };
-        bot_transfer(&cdb_bytes, Some(BotData::Out(chunk_data)))?;
+        bot_transfer(slot_id, &cdb_bytes, Some(BotData::Out(chunk_data)))?;
         done += chunk;
     }
     Ok(())
 }
 
-fn scsi_test_unit_ready() -> Result<()> {
+fn scsi_test_unit_ready(slot_id: u8) -> Result<()> {
     // TEST UNIT READY has no data stage.  Asking for a byte here -- which this
     // did -- leaves the device reporting a residue of one for a transfer that
     // should not exist, and relies on the device tolerating the extra phase.
     // The command status wrapper is the whole answer.
     let cdb = [SCSI_TEST_UNIT_READY, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-    bot_transfer(&cdb, None)
+    bot_transfer(slot_id, &cdb, None)
 }
 
-fn scsi_read_capacity() -> Result<(u64, usize)> {
+fn scsi_read_capacity(slot_id: u8) -> Result<(u64, usize)> {
     let cdb = [SCSI_READ_CAPACITY_10, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     let mut resp = [0u8; 8];
-    bot_transfer(&cdb, Some(BotData::In(&mut resp)))?;
+    bot_transfer(slot_id, &cdb, Some(BotData::In(&mut resp)))?;
     // Response is big-endian.
     // SAFETY: the device wrote the 8 bytes of a READ CAPACITY response into
     // `resp`, the buffer `bot_transfer` filled; the copy is what keeps the read
@@ -292,7 +342,7 @@ fn scsi_read_capacity() -> Result<(u64, usize)> {
 ///
 /// Bytes 8..16 carry the vendor ID, 16..32 the product ID, 32..36 the
 /// product revision.  Used during init for a one-line identity diagnostic.
-fn scsi_inquiry() -> Result<[u8; 36]> {
+fn scsi_inquiry(slot_id: u8) -> Result<[u8; 36]> {
     // The allocation length is the *two* bytes at 3..5 -- byte 3 its high half,
     // byte 4 its low half -- and byte 5 is the control byte.  This array used
     // to carry the 36 one byte too far right, so the device was asked for zero
@@ -300,19 +350,19 @@ fn scsi_inquiry() -> Result<[u8; 36]> {
     // the thirty-six zeros that the identity line printed as an empty vendor.
     let cdb = [SCSI_INQUIRY, 0, 0, 0, 36, 0, 0, 0, 0, 0];
     let mut resp = [0u8; 36];
-    bot_transfer(&cdb, Some(BotData::In(&mut resp)))?;
+    bot_transfer(slot_id, &cdb, Some(BotData::In(&mut resp)))?;
     Ok(resp)
 }
 
 /// SCSI REQUEST SENSE -- return the current sense key (lower 4 bits of
 /// byte 2 in the fixed-format sense data).  Used to diagnose why a
 /// TEST UNIT READY keeps failing.
-fn scsi_request_sense() -> Result<u8> {
+fn scsi_request_sense(slot_id: u8) -> Result<u8> {
     // REQUEST SENSE's allocation length is the single byte 4 -- byte 3 is
     // reserved -- and it had the same one-byte error as INQUIRY above.
     let cdb = [SCSI_REQUEST_SENSE, 0, 0, 0, 18, 0, 0, 0, 0, 0];
     let mut resp = [0u8; 18];
-    bot_transfer(&cdb, Some(BotData::In(&mut resp)))?;
+    bot_transfer(slot_id, &cdb, Some(BotData::In(&mut resp)))?;
     Ok(resp[2] & 0x0F)
 }
 
@@ -328,11 +378,15 @@ pub fn probe_boot_disk() -> Option<Arc<dyn BlockDevice>> {
     // globally reachable.  Idempotent, so this is also the fallback trigger
     // for when probe_xhci's own trigger races ahead of it.
     probe_geometry();
-    if MSD_DEVICE.lock().is_some() {
-        Some(Arc::new(UsbMsdBlockDevice))
-    } else {
-        None
-    }
+    // The lowest-numbered registered slot is the boot disk: an xHCI controller
+    // numbers its slots from one, so a machine with one stick answers slot one
+    // and a machine with two answers the first of them.
+    MSD_DEVICES
+        .lock()
+        .keys()
+        .next()
+        .copied()
+        .map(|slot_id| Arc::new(UsbMsdBlockDevice::of(slot_id)) as Arc<dyn BlockDevice>)
 }
 
 // BOT protocol
@@ -350,9 +404,9 @@ enum BotData<'a> {
     Out(&'a [u8]),
 }
 
-fn bot_transfer(cdb: &[u8], data: Option<BotData<'_>>) -> Result<()> {
-    let mut device = MSD_DEVICE.lock();
-    let dev = device.as_mut().ok_or(Error::InvalidArgument)?;
+fn bot_transfer(slot_id: u8, cdb: &[u8], data: Option<BotData<'_>>) -> Result<()> {
+    let mut devices = MSD_DEVICES.lock();
+    let dev = devices.get_mut(&slot_id).ok_or(Error::InvalidArgument)?;
     let (data_len, direction) = match &data {
         Some(BotData::In(buf)) => (buf.len() as u32, CBW_DIR_IN),
         Some(BotData::Out(buf)) => (buf.len() as u32, CBW_DIR_OUT),
@@ -382,7 +436,7 @@ fn bot_transfer(cdb: &[u8], data: Option<BotData<'_>>) -> Result<()> {
     let ep_out = dev.endpoints.ep_out_addr;
     // SAFETY: the endpoint belongs to a slot this controller configured, and
     // the CBW is a local array `bulk_send` copies into its own buffer.
-    with_controller(|ctrl| unsafe { ctrl.bulk_send(ep_out, &cbw_bytes) })
+    with_controller(|ctrl| unsafe { ctrl.bulk_send(slot_id, ep_out, &cbw_bytes) })
         .ok_or(Error::DeviceError)??;
 
     // Transfer data if any, chunking so no single bulk transfer exceeds the
@@ -393,15 +447,17 @@ fn bot_transfer(cdb: &[u8], data: Option<BotData<'_>>) -> Result<()> {
                 // SAFETY: the endpoint is one this controller's device
                 // configured for bulk IN, and the chunk is part of the caller's
                 // buffer, which outlives the transfer.
-                with_controller(|ctrl| unsafe { ctrl.bulk_recv(dev.endpoints.ep_in_addr, chunk) })
-                    .ok_or(Error::DeviceError)??;
+                with_controller(|ctrl| unsafe {
+                    ctrl.bulk_recv(slot_id, dev.endpoints.ep_in_addr, chunk)
+                })
+                .ok_or(Error::DeviceError)??;
             }
         }
         Some(BotData::Out(buf)) => {
             for chunk in buf.chunks(MAX_BOT_DATA_CHUNK) {
                 // SAFETY: as above, on the OUT endpoint -- `bulk_send` copies
                 // the chunk into its own DMA buffer and keeps no reference.
-                with_controller(|ctrl| unsafe { ctrl.bulk_send(ep_out, chunk) })
+                with_controller(|ctrl| unsafe { ctrl.bulk_send(slot_id, ep_out, chunk) })
                     .ok_or(Error::DeviceError)??;
             }
         }
@@ -412,8 +468,10 @@ fn bot_transfer(cdb: &[u8], data: Option<BotData<'_>>) -> Result<()> {
     let mut csw_bytes = [0u8; 13];
     // SAFETY: as above, on the IN endpoint -- the buffer is this function's own
     // and outlives the transfer.
-    with_controller(|ctrl| unsafe { ctrl.bulk_recv(dev.endpoints.ep_in_addr, &mut csw_bytes) })
-        .ok_or(Error::DeviceError)??;
+    with_controller(|ctrl| unsafe {
+        ctrl.bulk_recv(slot_id, dev.endpoints.ep_in_addr, &mut csw_bytes)
+    })
+    .ok_or(Error::DeviceError)??;
 
     // SAFETY: the device wrote exactly the 13 bytes of a CSW into the buffer
     // `bulk_recv` filled, and the copy is what keeps the read independent of
@@ -463,12 +521,29 @@ fn bot_transfer(cdb: &[u8], data: Option<BotData<'_>>) -> Result<()> {
 /// Called from `probe_xhci` when a MSC BOT device is detected.
 pub unsafe fn register_msd(endpoints: MsdBulkEndpoints) {
     GEOMETRY_PROBED.store(false, Ordering::Release);
-    *MSD_DEVICE.lock() = Some(MsdDevice {
-        endpoints,
-        block_size: BLOCK_SIZE,
-        block_count: 0,
-        tag: 0,
-    });
+    MSD_DEVICES.lock().insert(
+        endpoints.slot_id,
+        MsdDevice {
+            endpoints,
+            block_size: BLOCK_SIZE,
+            block_count: 0,
+            tag: 0,
+        },
+    );
+}
+
+/// Whether a slot carries a registered mass-storage device.
+pub fn has_msd(slot_id: u8) -> bool {
+    MSD_DEVICES.lock().contains_key(&slot_id)
+}
+
+/// Take a slot's device out of the registry, answering whether there was one.
+///
+/// Called from the xHCI slot release, before the slot's endpoints are torn
+/// down: a record that outlived its endpoints would answer `block_count` and
+/// then fail every transfer, which is a disk the machine lists and cannot use.
+pub fn release_msd(slot_id: u8) -> bool {
+    MSD_DEVICES.lock().remove(&slot_id).is_some()
 }
 
 /// Whether [`probe_geometry`] has already run (idempotence guard).
@@ -483,12 +558,22 @@ pub fn probe_geometry() {
     if GEOMETRY_PROBED.swap(true, Ordering::AcqRel) {
         return;
     }
-    if MSD_DEVICE.lock().is_none() {
+    // The probe runs for every registered slot: a machine with two sticks
+    // needs both geometries, and the defaults are a disk that answers zero
+    // blocks.
+    let slots: alloc::vec::Vec<u8> = MSD_DEVICES.lock().keys().copied().collect();
+    if slots.is_empty() {
         return;
     }
+    for slot_id in slots {
+        probe_one_geometry(slot_id);
+    }
+}
 
+/// The geometry probe for one slot.
+fn probe_one_geometry(slot_id: u8) {
     // Query the device identity (INQUIRY) for a one-line diagnostic.
-    if let Ok(inq) = scsi_inquiry() {
+    if let Ok(inq) = scsi_inquiry(slot_id) {
         let vendor = core::str::from_utf8(&inq[8..16]).unwrap_or("").trim();
         let product = core::str::from_utf8(&inq[16..32]).unwrap_or("").trim();
         crate::usb_log!(
@@ -501,11 +586,11 @@ pub fn probe_geometry() {
     // Wait for the device to become ready.
     let mut last_sense: Option<u8> = None;
     for _ in 0..100 {
-        if scsi_test_unit_ready().is_ok() {
+        if scsi_test_unit_ready(slot_id).is_ok() {
             break;
         }
         // Record the sense key for the diagnostic below.
-        last_sense = scsi_request_sense().ok();
+        last_sense = scsi_request_sense(slot_id).ok();
     }
     if let Some(sense) = last_sense {
         crate::usb_log!(
@@ -515,7 +600,7 @@ pub fn probe_geometry() {
     }
 
     // Read capacity.
-    let Ok((block_count, block_size)) = scsi_read_capacity() else {
+    let Ok((block_count, block_size)) = scsi_read_capacity(slot_id) else {
         // Geometry probe failed; keep the 512-byte fallback and the zero
         // block count so the block device stays visible but unusable.
         return;
@@ -531,7 +616,7 @@ pub fn probe_geometry() {
     // filesystem would do next, and it is the only thing in this driver that
     // shows a *block* came back rather than a capacity.
     let mut sector = [0u8; BLOCK_SIZE];
-    match scsi_read_10(0, &mut sector) {
+    match scsi_read_10(slot_id, 0, &mut sector) {
         Ok(()) => {
             crate::usb_log!("[usbmsd] sector 0: {:02x?}", &sector[..16]);
         }
@@ -542,8 +627,8 @@ pub fn probe_geometry() {
 
     // Fill in the real geometry now that READ CAPACITY has completed.
     {
-        let mut device = MSD_DEVICE.lock();
-        if let Some(dev) = device.as_mut() {
+        let mut devices = MSD_DEVICES.lock();
+        if let Some(dev) = devices.get_mut(&slot_id) {
             dev.block_size = block_size;
             dev.block_count = block_count;
         }
@@ -552,14 +637,15 @@ pub fn probe_geometry() {
     // Publish the device through the block layer.  Who consumes it is not this
     // driver's business -- the filesystem owns the device map and installs
     // itself as the sink at boot.
-    let device: alloc::sync::Arc<dyn block::BlockDevice> = alloc::sync::Arc::new(UsbMsdBlockDevice);
+    let device: alloc::sync::Arc<dyn block::BlockDevice> =
+        alloc::sync::Arc::new(UsbMsdBlockDevice::of(slot_id));
     // Recorded in the list a program asks for, the way the boot's other
     // disks are: a disk the list does not name is a disk `ListBlockDevices`
     // cannot answer for.  The publish sink is not installed this boot -- the
     // mount table's volume is virtio's -- and a publish that returns false
     // here is the sink saying so, not a lost disk.
     let listed = crate::block_devices::record(
-        DEVICE_NAME,
+        device_name(slot_id),
         device.block_size(),
         device.block_count(),
         device.is_read_only(),
@@ -570,8 +656,11 @@ pub fn probe_geometry() {
             crate::block_devices::count() - 1
         );
     }
-    if !block::publish_device(DEVICE_NAME, device) {
-        crate::usb_log!("[usbmsd] no block-device sink installed; 'usb-msd' was not published");
+    if !block::publish_device(device_name(slot_id), device) {
+        crate::usb_log!(
+            "[usbmsd] no block-device sink installed; {} was not published",
+            device_name(slot_id)
+        );
     }
 
     // The mount is not attempted here.
@@ -595,20 +684,22 @@ pub fn probe_geometry() {
 /// "hotplug only" design would miss: the device is not new to the machine, but
 /// it is new to the namespace.
 pub fn mount_the_stick_the_boot_found() {
-    if MSD_DEVICE.lock().is_none() {
-        return;
+    let slots: alloc::vec::Vec<u8> = MSD_DEVICES.lock().keys().copied().collect();
+    for slot_id in slots {
+        mount_what_arrived(slot_id);
     }
-    mount_what_arrived();
 }
 
-/// Where a volume this driver found was mounted, and the device it came from.
+/// Where each slot's volume was mounted.
 ///
-/// One entry and not a registry, because the driver handles one stick: its
-/// endpoints, its slot and its tag are all single, so a second mount would be a
-/// second stick this code cannot drive anyway.  The pair is what the removal
-/// needs -- the path to unmount, and the name to tell the mount table what
-/// left.
-static MOUNTED_AT: Mutex<Option<alloc::string::String>> = Mutex::new(None);
+/// Keyed by the xHCI slot, because that is what a removal names: the slot
+/// release knows which stick left, and a single entry would make it unmount
+/// whichever mount it found first.  This used to be one `Option`, with a
+/// comment saying the driver carried one stick -- which was true of
+/// `MSD_DEVICE` at the time and is not true now: the registry holds a record
+/// per slot, each with its own endpoints and tag counter.
+static MOUNTED_AT: Mutex<alloc::collections::BTreeMap<u8, alloc::string::String>> =
+    Mutex::new(alloc::collections::BTreeMap::new());
 
 /// Where a volume that appeared after the boot is mounted.
 ///
@@ -655,7 +746,7 @@ const MEDIA_ROOT: &str = "/dev/media";
 /// mount **this driver** made is a different case: a re-enumeration of the same
 /// stick mounts twice, and the first one is unmounted before the second goes
 /// in, which is measured in `xtask hotplug`'s own header.
-fn mount_what_arrived() {
+fn mount_what_arrived(slot_id: u8) {
     // The namespace the boot installed.  Before the registry takes it there is
     // nothing to mount into, which is the state a stick inserted during the
     // boot's first steps would find.
@@ -668,7 +759,7 @@ fn mount_what_arrived() {
     // `UsbMsdBlockDevice` does one BOT transfer at a time, so a queued device
     // of depth one is what it already is; `SynchronousDevice` is that
     // statement, not a wrapper that changes the timing.
-    let plain: Arc<dyn BlockDevice> = Arc::new(UsbMsdBlockDevice);
+    let plain: Arc<dyn BlockDevice> = Arc::new(UsbMsdBlockDevice::of(slot_id));
     let Some(format) = fs::identify::identify_device(plain.as_ref()) else {
         crate::usb_log!("[usbmsd] the volume carries no filesystem this tree reads");
         return;
@@ -687,18 +778,17 @@ fn mount_what_arrived() {
         }
     };
 
-    // A mount this driver already made is taken out **before** the number is
+    // A mount this **slot** already made is taken out before the number is
     // chosen, not after.
     //
     // Two enumerations of one stick is the recorded case: QEMU's `device_add`
     // produced it once, which is why `xtask hotplug` counts the mount lines
-    // rather than assuming one per insertion.  Overwriting `MOUNTED_AT` would
-    // leave the first mount in the table with nothing holding its name, so the
-    // removal path would unmount the second and the first would outlive its
-    // device.  And taking it out later would still be wrong: the number is
-    // chosen from what the table holds, so the stale mount would push this one
-    // to `/dev/media/1` and the free point would never be reused.
-    if let Some(previous) = MOUNTED_AT.lock().take()
+    // rather than assuming one per insertion.  Taking it out first is what
+    // keeps the number stable -- the free point is chosen from what the table
+    // holds, so a stale mount would push the re-insertion to the next number
+    // and the old one would never be reused.  It is keyed by slot now: another
+    // slot's mount belongs to another stick and stays where it is.
+    if let Some(previous) = MOUNTED_AT.lock().remove(&slot_id)
         && namespace.unmount(&previous).is_ok()
     {
         crate::usb_log!(
@@ -743,7 +833,7 @@ fn mount_what_arrived() {
 
     match namespace.mount(&path, format.name(), DEVICE_NAME, filesystem) {
         Ok(_) => {
-            *MOUNTED_AT.lock() = Some(path.clone());
+            MOUNTED_AT.lock().insert(slot_id, path.clone());
             crate::usb_log!(
                 "[usbmsd] {} volume mounted at {}",
                 format.name(),
@@ -819,8 +909,8 @@ fn read_the_sticks_file(namespace: &fs::MountTable, mount_point: &str) {
 /// Answers whether there was a mount to take out, which the caller logs: a
 /// removal that reported an unmount it did not do would be evidence for a
 /// mechanism that did not run.
-pub fn unmount_what_left() -> Option<alloc::string::String> {
-    let path = MOUNTED_AT.lock().take()?;
+pub fn unmount_what_left(slot_id: u8) -> Option<alloc::string::String> {
+    let path = MOUNTED_AT.lock().remove(&slot_id)?;
     match crate::syscall::table::mounted_table() {
         Some(namespace) => match namespace.unmount(&path) {
             Ok(()) => Some(path),

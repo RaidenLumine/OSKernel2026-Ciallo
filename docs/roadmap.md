@@ -492,14 +492,22 @@ volume appears under `/dev/media` the same way.  The evidence is
 `protofire: the root's listing carries its mounts`, required on all four
 machine builds.
 
-**What is left in this section is one question, and it is about scope rather
-than mechanism.**  `MOUNTED_AT` in `kernel/src/usb_msd.rs` holds **one** mount,
-because the driver carries one stick: one slot, one set of endpoints, one tag.
-A second storage device that appears while the first is mounted is enumerated
-and listed but not mounted, and the header says so.  Whether that is right is
-a product question -- a machine with two sticks, or a stick beside a fixed
-disk that arrives late, would want a set rather than a single entry -- and it
-is not answered here.
+**The scope question is answered: the driver carries more than one stick.**
+`MSD_DEVICE` was a single `Option<MsdDevice>` -- one slot, one set of endpoints,
+one tag -- so a second stick's registration **overwrote** the first and the
+first stick's mount then pointed at endpoints the controller no longer held.
+`MOUNTED_AT` was one entry for the same reason, and its comment said so.  Both
+are maps keyed by the xHCI slot now: `MSD_DEVICES` holds a record per slot,
+`UsbMsdBlockDevice` carries the slot whose endpoints and tag counter its
+transfers name, `bulk_send`/`bulk_recv` are told which slot to submit to
+instead of reading a controller field, and `MOUNTED_AT` maps a slot to the
+path its volume took.  A removal names its slot, so it unmounts the mount that
+belongs to the stick that left rather than whichever it found first.
+
+Three dead things went with it: `msd_slot` and `msd_endpoints` were controller
+fields nothing read once the transfers named their own slot, and a device
+record that outlived its endpoints is a disk a listing shows and no transfer
+reaches -- so the slot release now drops the record too.
 
 ### Open defects
 
