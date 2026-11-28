@@ -106,9 +106,18 @@ async_io = { path = "../async_io" }
 crypto = { path = "../libs/crypto" }
 # The audit record, its layout and its ring.  The kernel owns the instance and
 # the syscalls that read it; the crate owns the format, which a parser outside
-# this tree also reads.  `audit_persist` uses the same record on a host, where
-# its tests write files through a mounted filesystem, so this is not a
-# bare-metal-only dependency.
+# this tree also reads.
+#
+# Split by target rather than left in the section above, and the reason is the
+# one `arch/x86_64`'s manifest gives: the names in here are the machine's.  A
+# boot build reaches `audit::AuditBuffer` from `process/power.rs`, so it is a
+# dependency; a host build reaches the record only from `audit_persist`'s
+# tests, so it is a dev-dependency there; and a host build without tests names
+# it nowhere, which is what `cargo` was warning about on every `verify` run.
+[target.'cfg(target_os = "none")'.dependencies]
+audit = { path = "../libs/audit" }
+
+[target.'cfg(not(target_os = "none"))'.dev-dependencies]
 audit = { path = "../libs/audit" }
 
 [lints]
