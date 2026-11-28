@@ -131,4 +131,31 @@ PROTOFIRE_SQUASHFS_BIG="$big_fold" \
     "squashfs::tests::a_multi_block_file_mksquashfs_wrote_reads_whole" ||
     fail "the driver did not read the volume mksquashfs made"
 
-printf 'squashfs image check passed: read a gzip volume mksquashfs made, its names, a nested file, an empty file, a symlink, a multi-block file and inline and out-of-line xattrs\n'
+# The codec this tree's zstd decoder cannot read, on a volume that names it.
+#
+# `compress zstd` is a decision this tree states in `docs/status.md`: the decoder
+# reads raw and RLE blocks and answers `Unsupported` for a compressed one.  Until
+# this volume existed nothing could check it -- the driver said the sentence and
+# no gate carried a zstd volume -- so a decoder that sliced a compressed block's
+# bytes as raw would have printed the same sentence.
+#
+# `-noI` keeps the **inode table** uncompressed so the volume opens and lists.
+# Without it, `mksquashfs` compresses the metadata too, `open` answers
+# `Unsupported` before any data block is reached, and the test would pass while
+# proving only that a zstd volume cannot be mounted at all.
+zstd_volume="$work/volume-zstd.squashfs"
+if ! mksquashfs "$work/tree" "$zstd_volume" -comp zstd -noI -noappend -quiet \
+    >"$work/mksquashfs-zstd.log" 2>&1; then
+    cat "$work/mksquashfs-zstd.log" >&2
+    fail "mksquashfs could not make the zstd volume"
+fi
+if ! unsquashfs -ll "$zstd_volume" >"$work/unsquashfs-zstd.log" 2>&1; then
+    cat "$work/unsquashfs-zstd.log" >&2
+    fail "unsquashfs could not read the zstd volume mksquashfs made"
+fi
+PROTOFIRE_SQUASHFS_ZSTD_COMPRESSED="$zstd_volume" \
+    "$CARGO" test --offline -p fs --lib -- \
+    --ignored "squashfs::tests::a_compressed_zstd_block_is_unsupported_and_not_decoded" ||
+    fail "the driver decoded a compressed zstd block it should have refused"
+
+printf 'squashfs image check passed: read a gzip volume mksquashfs made, its names, a nested file, an empty file, a symlink, a multi-block file and inline and out-of-line xattrs, and refused the compressed zstd volume it also made\n'

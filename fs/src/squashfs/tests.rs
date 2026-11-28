@@ -1243,3 +1243,57 @@ fn a_multi_block_file_mksquashfs_wrote_reads_whole() {
     let wanted: u64 = expected.parse().expect("the host's fold is a number");
     assert_eq!(folded, wanted, "big.bin's bytes are not the host's pattern");
 }
+
+/// A zstd volume whose data block is **compressed** is refused, and the refusal
+/// is the decoder's rather than the reader's.
+///
+/// This tree's zstd decoder reads raw and RLE blocks and answers `Unsupported`
+/// for a compressed one, because a compressed block needs FSE and Huffman
+/// decoding the decoder does not have.  `mksquashfs -comp zstd` writes
+/// compressed blocks for anything worth compressing, so this is a volume a
+/// machine can meet: without the refusal the reader would feed a compressed
+/// block to a decoder that cannot read it and answer a decode it invented.
+///
+/// Setting: `PROTOFIRE_SQUASHFS_ZSTD_COMPRESSED` is a volume `mksquashfs
+/// -comp zstd` made whose file does not fit in one raw block.
+#[test]
+#[ignore]
+fn a_compressed_zstd_block_is_unsupported_and_not_decoded() {
+    let path = std::env::var("PROTOFIRE_SQUASHFS_ZSTD_COMPRESSED").expect("the volume path");
+    let image = std::fs::read(&path).expect("read the volume");
+    let device: Arc<dyn BlockDevice> = MemoryBlockDevice::new("mksquashfs-zstd", image, true);
+    // The superblock is readable whatever the compressor is: `mksquashfs` names
+    // zstd in the compression id, and `open` accepts the ten formats' ids.  A
+    // test that expected `open` to fail would pass on a reader that refused
+    // every volume.
+    let volume = SquashfsVolume::open(device).expect("the superblock is readable");
+
+    // The control: the listing is metadata and needs no data decoder, so a
+    // volume that failed here would be malformed rather than unsupported.
+    let mut names = Vec::new();
+    let mut index = 0;
+    loop {
+        match volume.read_dir("/", index) {
+            Ok(entry) => {
+                names.push(entry.name.clone());
+                index += 1;
+            }
+            Err(abi::Error::NotFound) => break,
+            Err(error) => panic!("reading the root answered {error:?}"),
+        }
+    }
+    assert!(
+        names.iter().any(|name| name == "big.bin"),
+        "the root listing {names:?} does not carry big.bin, so this volume proves nothing"
+    );
+
+    let big = volume.lookup("/big.bin").expect("big.bin is listed");
+    let mut buffer = std::vec![0u8; big.size()];
+    match big.read(0, &mut buffer) {
+        Err(abi::Error::Unsupported) => {}
+        other => panic!(
+            "a compressed zstd block answered {other:?} where Unsupported is the only \
+             right answer: the decoder reads raw and RLE blocks and nothing else"
+        ),
+    }
+}
