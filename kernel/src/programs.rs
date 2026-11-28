@@ -295,7 +295,7 @@ fn build_task(number: u16, reader_end: usize, writer_end: usize) -> Option<Task>
 /// kernel's, so the virtual address is one this walk does not reach.  The
 /// frame is identity mapped here, so the kernel writes the bytes where they
 /// will be and the program reads them through its own mapping of the same page.
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", test))]
 fn hand_over_pipe(
     number: u16,
     stack: usize,
@@ -327,7 +327,7 @@ fn hand_over_pipe(
 /// unchanged.  The boot names the program the tree builds rather than a
 /// constant the caller guesses at, which is what makes "the boot execs its
 /// own init" a fact about the boot and not an agreement between two arrays.
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", test))]
 const EXEC_PATH_FROM_BOOT: &str = "/system/bin/init";
 
 /// Write the boot's choice of executable into a program's stack: a pointer at
@@ -339,7 +339,7 @@ const EXEC_PATH_FROM_BOOT: &str = "/system/bin/init";
 /// leaves after becoming.  Every program gets it, not just the ones that
 /// currently exec: which program wants to become another is the program's
 /// decision, not the boot's.
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", test))]
 fn write_exec_path(stack: usize, virtual_page: usize) {
     // The value is the **virtual** address, `virtual_page + PAGE_SIZE - 88`:
     // the program reads the pointer through its own mapping, and a physical
@@ -754,4 +754,111 @@ pub fn report_and_finish() -> ! {
 #[cfg(not(target_os = "none"))]
 pub fn report_and_finish() -> ! {
     panic!("report_and_finish called on a host: there is no boot to end")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::process;
+
+    /// A stack frame the boot's byte writers can use on a host.
+    ///
+    /// Aligned to a page so the writers' offsets from `PAGE_SIZE` land exactly
+    /// where they do on a machine, and big enough for the whole page.
+    #[repr(align(4096))]
+    struct Frame([u8; 4096]);
+
+    impl Frame {
+        fn new() -> Self {
+            Self([0u8; 4096])
+        }
+    }
+
+    #[test]
+    fn the_exec_pointer_names_the_path_the_boot_wrote() {
+        // The program reads `[rsp-64]` and passes that pointer to ExecProcess.
+        // The boot writes it at PAGE-96, and the path at PAGE-88.  If either
+        // offset moved, exec would read a pointer to a string it never wrote,
+        // and the failure would be a path check on a machine, not a test.
+        let frame = Frame::new();
+        let physical = frame.0.as_ptr() as usize;
+        let virtual_page = 0x6000_0000usize;
+        write_exec_path(physical, virtual_page);
+
+        let page = paging::PAGE_SIZE;
+        let pointer = unsafe { core::ptr::read_unaligned((physical + page - 96) as *const u64) };
+        assert_eq!(pointer as usize, virtual_page + page - 88);
+
+        // The pointer names a NUL-terminated copy of the boot's path, in the
+        // program's virtual window rather than the boot's physical frame.
+        let path_at = pointer as usize - virtual_page + physical;
+        let mut bytes = alloc::vec::Vec::new();
+        let mut at = 0;
+        loop {
+            let byte = unsafe { core::ptr::read((path_at + at) as *const u8) };
+            if byte == 0 {
+                break;
+            }
+            bytes.push(byte);
+            at += 1;
+        }
+        assert_eq!(bytes, EXEC_PATH_FROM_BOOT.as_bytes());
+    }
+
+    #[test]
+    fn the_hand_over_words_land_where_the_programs_read_them() {
+        // The program starts with rsp at SPT-32; `[rsp]` is its pipe end and
+        // `[rsp+8]` is the payload.  The boot writes both through the frame.
+        // A descriptor written at any other offset is one the program cannot
+        // find, and boot would hang in a reader that never leaves its wait.
+        let frame = Frame::new();
+        let physical = frame.0.as_ptr() as usize;
+        hand_over_pipe(process::PIPE_READER, physical, 7, 9);
+
+        let page = paging::PAGE_SIZE;
+        let descriptor = unsafe { core::ptr::read_unaligned((physical + page - 32) as *const u64) };
+        let payload = unsafe { core::ptr::read_unaligned((physical + page - 24) as *const u64) };
+        assert_eq!(descriptor, 7, "the reader must get the reader end");
+        assert_eq!(payload, 0x64_63_62_61, "the payload word changed");
+
+        let frame = Frame::new();
+        let physical = frame.0.as_ptr() as usize;
+        hand_over_pipe(process::PIPE_WRITER, physical, 7, 9);
+        let descriptor = unsafe { core::ptr::read_unaligned((physical + page - 32) as *const u64) };
+        assert_eq!(descriptor, 9, "the writer must get the writer end");
+    }
+
+    #[test]
+    fn a_program_with_no_pipe_gets_no_hand_over() {
+        // Only the two pipe programs have an end to receive.  Widening the
+        // match to hand one to the announcer would overwrite its exec block.
+        let frame = Frame::new();
+        let physical = frame.0.as_ptr() as usize;
+        assert_eq!(hand_over_pipe(1, physical, 7, 9), None);
+        let page = paging::PAGE_SIZE;
+        let word = unsafe { core::ptr::read_unaligned((physical + page - 32) as *const u64) };
+        assert_eq!(word, 0, "a non-pipe program's hand-over was written");
+    }
+
+    #[test]
+    fn the_exec_block_and_the_pipe_words_do_not_overlap() {
+        // The exec path and its pointer live below the hand-over pointer,
+        // past every machine's push write, while the pipe words live at and
+        // above rsp.  If the two ever share a byte, the pipe payload would
+        // overwrite the path the exec reads.
+        let frame = Frame::new();
+        let physical = frame.0.as_ptr() as usize;
+        let virtual_page = 0x6000_0000usize;
+        write_exec_path(physical, virtual_page);
+        hand_over_pipe(process::PIPE_READER, physical, 7, 9);
+
+        let page = paging::PAGE_SIZE;
+        let exec_bytes = physical + page - 88;
+        let path_len = EXEC_PATH_FROM_BOOT.len() + 1;
+        // The path's last byte must be below the descriptor at rsp (PAGE-32).
+        assert!(
+            exec_bytes + path_len <= physical + page - 32,
+            "the exec path runs into the pipe hand-over word"
+        );
+    }
 }
