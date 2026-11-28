@@ -3713,6 +3713,7 @@ mod tests {
     //! ring, which is the whole of the state a `ReadConsole` call reads.
 
     use super::KeyboardQueue;
+    use super::config_interface_class;
 
     /// The lock the three tests take, because they share one `static`.
     ///
@@ -3763,5 +3764,83 @@ mod tests {
             read += 1;
         }
         assert_eq!(read, 64);
+    }
+
+    // The class an interface-declares device is dispatched by.  Like the HID
+    // walk, this runs only on x86_64, where QEMU gives one interface per
+    // device, so the boot exercises exactly one shape.  These hold the walk
+    // on the layouts the USB specification allows.
+
+    /// A configuration whose descriptors are `body`, prefixed by the 9-byte
+    /// configuration descriptor.  bLength of each descriptor is its own.
+    fn configuration(body: &[u8]) -> alloc::vec::Vec<u8> {
+        let mut v = alloc::vec::Vec::new();
+        // bLength=9, bDescriptorType=2, wTotalLength, bNumInterfaces,
+        // bConfigurationValue, iConfiguration, bmAttributes, bMaxPower.
+        v.extend_from_slice(&[9, 2, 0, 0, 1, 1, 0, 0x80, 0]);
+        v.extend_from_slice(body);
+        let total = v.len() as u16;
+        v[2] = total as u8;
+        v[3] = (total >> 8) as u8;
+        v
+    }
+
+    /// An interface descriptor: bLength=9, type=4, number, alternate,
+    /// endpoint count, class, subclass, protocol, iInterface.
+    fn interface(number: u8, class: u8, subclass: u8, proto: u8) -> [u8; 9] {
+        [9, 4, number, 0, 1, class, subclass, proto, 0]
+    }
+
+    #[test]
+    fn the_first_interface_names_the_device_class() {
+        // A boot keyboard declares class 0 at device level and class 3,
+        // subclass 1, protocol 1 at its interface.  The configuration
+        // descriptor comes before the interface; a walk that read the first
+        // bLength-typed block would mistake it for the interface.
+        let config = configuration(&interface(0, 3, 1, 1));
+        assert_eq!(config_interface_class(&config), Some((3, 1, 1)));
+    }
+
+    #[test]
+    fn an_interface_after_a_hid_descriptor_is_still_found() {
+        // The HID descriptor has a different type (0x21) and its own length;
+        // the walk must step by bLength and not by a fixed stride.
+        let hid = [9, 0x21, 0x11, 0x01, 0, 1, 0x22, 0x3F, 0];
+        let mut body = alloc::vec::Vec::new();
+        body.extend_from_slice(&hid);
+        body.extend_from_slice(&interface(0, 3, 1, 2));
+        let config = configuration(&body);
+        assert_eq!(config_interface_class(&config), Some((3, 1, 2)));
+    }
+
+    #[test]
+    fn a_second_interface_does_not_replace_the_first() {
+        // A composite device's first interface is the one dispatch uses, by
+        // this function's own contract.  Hold that against a change that
+        // would pick the last or an arbitrary interface instead.
+        let mut body = alloc::vec::Vec::new();
+        body.extend_from_slice(&interface(0, 3, 1, 1));
+        body.extend_from_slice(&interface(1, 8, 6, 0x50));
+        let config = configuration(&body);
+        assert_eq!(config_interface_class(&config), Some((3, 1, 1)));
+    }
+
+    #[test]
+    fn no_interface_answers_none() {
+        // A configuration with only its own descriptor has no class to
+        // dispatch on; the caller then falls back to the device class.
+        let config = configuration(&[]);
+        assert_eq!(config_interface_class(&config), None);
+        assert_eq!(config_interface_class(&[]), None);
+    }
+
+    #[test]
+    fn a_truncated_interface_cannot_be_read_past() {
+        // The interface needs bInterfaceProtocol at offset 7.  A buffer that
+        // ends before it must answer None rather than read past the slice.
+        // The leading configuration descriptor is 9 bytes, so an interface
+        // body of seven bytes leaves offset 7 (bInterfaceProtocol) absent.
+        let config = configuration(&[9, 4, 0, 0, 1, 3, 1]);
+        assert_eq!(config_interface_class(&config), None);
     }
 }
