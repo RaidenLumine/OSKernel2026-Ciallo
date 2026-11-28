@@ -106,13 +106,9 @@ async_io = { path = "../async_io" }
 crypto = { path = "../libs/crypto" }
 # The audit record, its layout and its ring.  The kernel owns the instance and
 # the syscalls that read it; the crate owns the format, which a parser outside
-# this tree also reads.
-#
-# Only a bare-metal build names it: every reader is in `process/power.rs`, which
-# is `cfg(target_os = "none")` because a host has no audit syscalls.  The
-# manifest says so rather than leaving `cargo` to warn about a dependency that
-# only one of the two builds uses.
-[target.'cfg(target_os = "none")'.dependencies]
+# this tree also reads.  `audit_persist` uses the same record on a host, where
+# its tests write files through a mounted filesystem, so this is not a
+# bare-metal-only dependency.
 audit = { path = "../libs/audit" }
 
 [lints]

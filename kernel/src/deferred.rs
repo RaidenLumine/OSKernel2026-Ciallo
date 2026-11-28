@@ -100,6 +100,11 @@ pub fn run() {
         // It takes the cache's lock and submits to a device, which is why it is
         // here and not in the interrupt.
         crate::maintenance::run_aged_write_back();
+        // The audit ring's file half, decided by RFC 0021.  It takes a
+        // filesystem lock and writes bytes, so it needs the same program
+        // context as the write-back job and the same reason for not being in
+        // the tick.  Both poll on a period rather than on every pass.
+        crate::audit_persist::run();
         // A re-inserted stick needs its geometry probed, and the probe cannot
         // run inside `xhci::poll`: that holds the controller's lock and every
         // SCSI transfer takes it again.  This is the point after the poll

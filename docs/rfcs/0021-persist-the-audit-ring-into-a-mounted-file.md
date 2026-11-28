@@ -1,6 +1,6 @@
 # RFC 0021: Persist the audit ring into a mounted file
 
-- **Status:** Accepted
+- **Status:** Implemented
 - **Author(s):** Raiden Lumine <2557597107@qq.com>
 - **Date:** 2026-11-28
 - **Supersedes:** none

@@ -255,8 +255,10 @@ mod mount;
 mod mq;
 #[cfg(target_os = "none")]
 mod network;
-#[cfg(target_os = "none")]
-mod power;
+// The audit half of this family is also used by `audit_persist`, whose host
+// tests need the record encoding.  Only the machine's calls inside the file
+// are gated, so the module itself can be built on either host.
+pub(crate) mod power;
 #[cfg(target_os = "none")]
 mod service;
 #[cfg(target_os = "none")]

@@ -27,24 +27,30 @@
 //! `security` already holds per-path.  The three package and service calls are
 //! refused: this tree has no package manager and no service manager.
 
+#[cfg(target_os = "none")]
 use abi::Error;
+#[cfg(target_os = "none")]
 use syscall::SyscallNumber;
 
+#[cfg(target_os = "none")]
 use arch::CallOutcome;
 
 /// The one audit ring, its enable mask, and nothing else.
 ///
 /// Allocated lazily: a machine that never asks for the audit calls never
 /// allocates a ring, and a host test can build one without a boot.
+#[cfg(target_os = "none")]
 static AUDIT: sync::Mutex<Option<AuditState>> = sync::Mutex::new(None);
 
 /// The ring and the mask that says which events are recorded.
+#[cfg(target_os = "none")]
 struct AuditState {
     buffer: audit::AuditBuffer,
     enabled: u64,
 }
 
 /// Serve the power, audit and policy family, or answer `None`.
+#[cfg(target_os = "none")]
 pub(crate) fn serve_power(
     call: arch::CallFrame,
     frame: &mut arch::Context,
@@ -85,6 +91,7 @@ pub(crate) fn serve_power(
 }
 
 /// Serve `CpufreqGet()`: the rate the machine reported, in KHz.
+#[cfg(target_os = "none")]
 fn cpufreq_get() -> CallOutcome {
     #[cfg(target_os = "none")]
     {
@@ -107,6 +114,7 @@ fn cpufreq_get() -> CallOutcome {
 /// this tree changes a CPU's frequency, so the range that is available is one
 /// value wide.  A caller that reads it sees `max == min` and knows scaling is
 /// not something this machine does.
+#[cfg(target_os = "none")]
 fn cpufreq_range() -> CallOutcome {
     #[cfg(target_os = "none")]
     {
@@ -136,6 +144,7 @@ fn cpufreq_range() -> CallOutcome {
 /// The mask is checked against the ABI's known set: a bit nothing defines is a
 /// caller asking for an event type this build cannot record, and storing it
 /// would be a promise the emit path never keeps.
+#[cfg(target_os = "none")]
 fn audit_set_enable(call: arch::CallFrame) -> CallOutcome {
     let mask = call.arguments[0] as u64;
     if mask & !audit::types::AUDIT_ENABLE_ALL != 0 {
@@ -151,11 +160,26 @@ fn audit_set_enable(call: arch::CallFrame) -> CallOutcome {
     CallOutcome::Return(0)
 }
 
+/// Copy the ring's current records without committing the read.
+///
+/// Persistence uses this rather than [`audit_read_log`]: a drain belongs to
+/// the caller that asked for it, and a file write must not steal records from
+/// that caller.  What is new is decided by the caller comparing sequences.
+#[cfg(target_os = "none")]
+pub(crate) fn audit_snapshot(out: &mut [audit::AuditRecord]) -> usize {
+    let slot = AUDIT.lock();
+    let Some(state) = slot.as_ref() else {
+        return 0;
+    };
+    state.buffer.peek_records(out)
+}
+
 /// Serve `AuditReadLog(record, length)`: the records the ring holds.
 ///
 /// The answer is the count written, and the records are **committed** as they
 /// are copied: a read that left them in the ring would answer the same records
 /// again, which is a log a caller cannot make progress through.
+#[cfg(target_os = "none")]
 fn audit_read_log(call: arch::CallFrame) -> CallOutcome {
     let buffer = call.arguments[0];
     let length = call.arguments[1];
@@ -198,7 +222,8 @@ fn audit_read_log(call: arch::CallFrame) -> CallOutcome {
 ///
 /// Field by field, the way every record in this tree is written: the layout is
 /// the ABI's promise and a cast would make it depend on padding.
-fn record_bytes(record: &audit::AuditRecord) -> [u8; 256] {
+#[cfg(any(target_os = "none", test))]
+pub(crate) fn record_bytes(record: &audit::AuditRecord) -> [u8; 256] {
     let mut bytes = [0u8; 256];
     bytes[0..8].copy_from_slice(&record.id.to_le_bytes());
     bytes[8..16].copy_from_slice(&record.sequence.to_le_bytes());
@@ -219,6 +244,7 @@ fn record_bytes(record: &audit::AuditRecord) -> [u8; 256] {
 /// The label is checked against the policy's known types: a number nothing
 /// defines would be a label every check then refused to match, which is worse
 /// than a refusal here where the caller can see it.
+#[cfg(target_os = "none")]
 fn set_path_type(call: arch::CallFrame) -> CallOutcome {
     let address = call.arguments[0];
     let length = call.arguments[1];

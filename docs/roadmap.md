@@ -664,9 +664,11 @@ reason:
   `fs::sync_global_caches_aged` as the drivers and neither existed, so the
   cache's clock never advanced and a dirty cached block stayed in memory for
   the length of the boot.  That is the recurring shape this tree keeps having
-  to correct: code written, wired, and never executed.  The other two jobs are
-  still absent.  Audit persistence is one, and `libs/audit` says in its own
-  header that it is deliberately not there.  The third is the network stack's
+  to correct: code written, wired, and never executed.  Of the other two
+  jobs, audit persistence is here now as `kernel/src/audit_persist.rs`, which
+  RFC 0021 decides and host tests prove; `libs/audit` still holds only the
+  record and the ring, for the reason its own header gives.  The third is the
+  network stack's
   periodic pass, and it is **not** absent: `kernel/src/net/core.rs`'s pump
   calls `retransmit_due` and `renew_lease_if_due` on the path that already
   runs while a program waits, so the clock advances without a thread.  What the
@@ -674,7 +676,7 @@ reason:
   effect from a pump that is already there.  That is why this module is the one
   with no size in the list above: its write-back half landed as
   `kernel/src/maintenance.rs`, its network half was already covered by a
-  different path, and its audit half is still owed.
+  different path, and its audit half landed as `kernel/src/audit_persist.rs`.
 - **NMI handling** and **softirqs** are the two halves of "work that must not
   run in the interrupted context".  This tree has no NMI registry -- vector 2
   reaches the generic path and is reported unhandled -- and it now has the

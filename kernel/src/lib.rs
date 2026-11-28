@@ -58,6 +58,7 @@ extern crate alloc;
 
 pub mod address_space;
 pub mod ahci;
+pub mod audit_persist;
 pub mod block_devices;
 pub mod boot;
 pub mod boot_pages;

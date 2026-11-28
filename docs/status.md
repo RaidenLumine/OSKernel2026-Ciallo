@@ -1147,6 +1147,19 @@ asserts an unknown label is refused.  Required on all four machines:
 protofire: answered the clock, drained the audit ring and labelled a path
 ```
 
+**The audit log.**  RFC 0021 added the half `libs/audit` deliberately left
+out: `kernel/src/audit_persist.rs` polls the ring from `deferred::run`, on
+the program-context path the write-back job uses, and appends records whose
+`sequence` is newer than the last one written to `/btrfs/audit.log`.  It
+peeks rather than drains, so `AuditReadLog` keeps its contract with a caller.
+A failed mount or short write is reported once and retried, never fatal.  The
+file is not created and no boot line is printed on a boot of this tree,
+because the ring starts empty and nothing emits into it: host tests mount a
+filesystem, write records and read the bytes back, which is where the
+mechanism is proved.  The boot volumes are memory-backed, so the file is
+persisted into the mounted filesystem rather than into bytes that survive a
+machine reset.
+
 **The display.**  `GpuDeviceInfo` answers the mode the virtio-gpu device
 gave: width, height, whether the scanout is on, and the format the driver
 paints in.  `GpuSetScanout` paints and presents through the driver, the same
