@@ -79,10 +79,14 @@ extern crate alloc;
 
 pub mod block;
 pub mod completion;
+pub mod driver;
 
+#[cfg(test)]
+mod driver_tests;
 pub mod queue;
 pub mod request;
 pub mod service;
+
 #[cfg(test)]
 mod service_tests;
 

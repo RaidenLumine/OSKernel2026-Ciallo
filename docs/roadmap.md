@@ -158,7 +158,7 @@ counts the three machine crates twice, inside `arch/` and on their own.
 | `irq` | the handler table |
 | `ipc` | the pipe's ring buffer |
 | `power` | a frequency governor |
-| `async_io` | the request/completion model and the trait a service implements; the service table and the block service use it, and the general poll driver is still open, see `docs/async_io.md` |
+| `async_io` | the request/completion model and the trait a service implements; the service table and the block service use it, and the poll driver is `driver::Poller` with the tick as its kernel instance, see `docs/async_io.md` |
 | `user_abi` | the ring-3 side of the ABI: the numbering, one call gate per machine, the wrappers |
 
 ### The machines

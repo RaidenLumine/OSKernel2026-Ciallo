@@ -31,12 +31,19 @@ and past them the task parks on the service's own key until the tick's poll
 produces the completion; the boot's park line names the path when the device
 defers, and the host tests drive a pending ticket without a machine.
 
-What is still missing is the general **poll driver** RFC 0005 names as open:
-the tick drives every installed service, which is enough for one block device
-and is not a scheduler for a service that completes on its own.  The clock
-answers in the call and the block service answers from a device the tick polls;
-a service with an interrupt of its own would need the driver, and nothing in
-the table has one yet.
+**The poll driver is answered, and the answer is the tick.**  RFC 0005 left
+where a pending service's poll runs open, naming the tick as the first
+candidate to measure; the kernel measured it -- `service::poll_all` is the
+tick's poller and the idle loop's -- and `async_io::driver::Poller` is the same
+walk as a layer-2 value a host test drives.  A pass polls each installed
+service exactly once and answers the set with news; the caller decides whether
+a second pass is worth making.
+
+What the tick's poll still is not is a **scheduler**: a service that completes
+on its own interrupt would want its handler to poll it rather than to wait for
+the next tick.  That is a per-driver placement, which is what RFC 0005 says the
+answer is, and the driver that needs it is the one that would decide it.
+Nothing in the table has an interrupt of its own yet.
 
 The section
 [The obligation the trait states and cannot enforce](#the-obligation-the-trait-states-and-cannot-enforce)

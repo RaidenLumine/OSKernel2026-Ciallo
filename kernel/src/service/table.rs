@@ -238,6 +238,18 @@ impl Table {
     /// time and released before the caller wakes anyone, so the lock order
     /// stays one-directional: the table's, then a service's, and never the
     /// reverse.
+    ///
+    /// ## The same loop, twice, and why
+    ///
+    /// `async_io::driver::Poller` is this walk as a layer-2 value: it holds
+    /// services and answers their names.  It cannot be the one this table
+    /// uses -- a `WaitKey` and `sync::Mutex` are the kernel's, and a layer-2
+    /// crate that named either would be a layer-2 crate that names the
+    /// machine.  So the loop is written twice, and what keeps the two from
+    /// drifting is that both are one pass over the installed set, each service
+    /// called exactly once, and the answer is the set with news.  What the
+    /// crate carries that this cannot is a host test: the boot proves the loop
+    /// ran, and the crate's tests prove its shape.
     pub fn poll_ready(&self) -> [Option<crate::scheduler::task::WaitKey>; MAX_SERVICES] {
         let mut ready = [const { None }; MAX_SERVICES];
         for (slot, entry) in ready.iter_mut().zip(self.entries.iter().flatten()) {
