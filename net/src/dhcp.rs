@@ -280,6 +280,49 @@ pub fn write_discover(into: &mut [u8], transaction: Transaction) -> Option<Regio
     write_message(into, transaction, MESSAGE_DISCOVER, None, None)
 }
 
+/// Where a REQUEST that asks again goes, and which server it names.
+///
+/// [RFC 2131] gives a lease three states and two of them ask again: a renewal
+/// is a **unicast** to the server that granted the lease, and a rebinding is a
+/// **broadcast** with no server named, because the server that granted it has
+/// stopped answering.  That difference is the whole of what separates the two
+/// exchanges, and it is a decision about a lease rather than about a frame, so
+/// it belongs here where a host can check it.
+///
+/// The kernel's two paths used to build this choice inline in two functions
+/// that differ nowhere else, which meant the one fact a boot could not observe
+/// -- a renewal's unicast -- was also the one nothing tested: QEMU's server
+/// grants a day, so half a day never passes inside a boot and `Renew` is never
+/// due.
+///
+/// `None` when the lease names no server: a renewal cannot be unicast to
+/// nobody, and the caller's next step is rebinding, which the clocks decide.
+///
+/// [RFC 2131]: https://www.rfc-editor.org/rfc/rfc2131
+pub fn request_destination(lease: &Lease, duty: Duty) -> Option<([u8; 4], Option<[u8; 4]>)> {
+    match duty {
+        // A renewal asks the one server that granted the lease, at its own
+        // address, and names it in the message so no other server applies it.
+        Duty::Renew => {
+            let server = lease.server?;
+            Some((server, Some(server)))
+        }
+        // A rebinding asks the link, names nobody, and lets any server answer.
+        Duty::Rebind => Some((BROADCAST_ADDRESS, None)),
+        // `Bound` and `Expired` ask nothing: one holds a live lease and the
+        // other has lost its address, so a caller that got here is a caller
+        // that ignored the clock.
+        Duty::Bound | Duty::Expired => None,
+    }
+}
+
+/// The address a rebinding's REQUEST is sent to.
+///
+/// A named constant rather than four literals, because the same address is
+/// written into the IP header and the UDP datagram and a drift between them
+/// would be a frame two layers disagree about.
+pub const BROADCAST_ADDRESS: [u8; 4] = [255, 255, 255, 255];
+
 /// Write a REQUEST: the client accepts the address a server offered.
 ///
 /// The server identifier is echoed because a broadcast REQUEST reaches every
@@ -509,6 +552,7 @@ pub fn lease_address(lease: &Lease) -> Address {
 
 #[cfg(test)]
 mod tests {
+    use super::BROADCAST_ADDRESS;
     use super::DEFAULT_LEASE_SECONDS;
     use super::Duty;
     use super::MAGIC_COOKIE;
@@ -520,6 +564,7 @@ mod tests {
     use super::Transaction;
     use super::lease_from;
     use super::parse_reply;
+    use super::request_destination;
     use super::write_discover;
     use super::write_request;
     use alloc::vec;
@@ -844,5 +889,77 @@ mod tests {
         let reply: Reply = parse_reply(&ack(), transaction()).expect("an ack");
         let copy = reply;
         assert_eq!(copy, reply);
+    }
+
+    /// A renewal is a unicast to the server that granted the lease, and that
+    /// is the one thing no boot can show.
+    ///
+    /// The two other states a lease can ask in are on the wire every boot: the
+    /// grant is a broadcast DISCOVER and the probe after it is a broadcast
+    /// REQUEST.  A renewal is due at half the lease's life, QEMU's server
+    /// grants a day, and half a day does not pass inside a boot, so `Renew` is
+    /// never reached by the gate and its address was never checked.  This test
+    /// is where it is checked.
+    #[test]
+    fn a_renewal_is_a_unicast_to_the_granting_server() {
+        let mut reply = parse_reply(&ack(), transaction()).expect("an ack");
+        reply.server = Some([10, 0, 2, 2]);
+        let lease = lease_from(&reply, 1_000, 1).expect("a lease");
+
+        let (destination, named) =
+            request_destination(&lease, Duty::Renew).expect("a renewal has a destination");
+        assert_eq!(
+            destination,
+            [10, 0, 2, 2],
+            "the frame goes to the server's own address, not the broadcast one"
+        );
+        assert_eq!(
+            named,
+            Some([10, 0, 2, 2]),
+            "and the message names it, so another server ignores the request"
+        );
+    }
+
+    /// A rebinding is a broadcast that names nobody, and it is the contrast
+    /// that makes the renewal test above say something.
+    #[test]
+    fn a_rebinding_is_a_broadcast_that_names_nobody() {
+        let mut reply = parse_reply(&ack(), transaction()).expect("an ack");
+        reply.server = Some([10, 0, 2, 2]);
+        let lease = lease_from(&reply, 1_000, 1).expect("a lease");
+
+        let (destination, named) =
+            request_destination(&lease, Duty::Rebind).expect("a rebinding has a destination");
+        assert_eq!(
+            destination, BROADCAST_ADDRESS,
+            "the frame goes to everyone, because the granting server stopped answering"
+        );
+        assert_eq!(named, None, "and no server is named");
+    }
+
+    /// A lease that named no server cannot be renewed by unicast, and the
+    /// caller's next step is the clock's: rebinding, not a guess at an address.
+    #[test]
+    fn a_lease_with_no_server_cannot_be_renewed() {
+        let mut reply = parse_reply(&ack(), transaction()).expect("an ack");
+        reply.server = None;
+        let lease = lease_from(&reply, 1_000, 1).expect("a lease");
+        assert_eq!(
+            request_destination(&lease, Duty::Renew),
+            None,
+            "a unicast to nobody is not a renewal"
+        );
+        // Rebinding still works, because it names no server either way.
+        assert!(request_destination(&lease, Duty::Rebind).is_some());
+    }
+
+    /// The two states that ask nothing answer nothing: a caller that reached
+    /// here with a live lease or an expired one ignored the clock.
+    #[test]
+    fn a_lease_that_should_not_ask_gets_no_destination() {
+        let reply = parse_reply(&ack(), transaction()).expect("an ack");
+        let lease = lease_from(&reply, 1_000, 1).expect("a lease");
+        assert_eq!(request_destination(&lease, Duty::Bound), None);
+        assert_eq!(request_destination(&lease, Duty::Expired), None);
     }
 }

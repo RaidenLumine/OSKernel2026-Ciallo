@@ -300,10 +300,12 @@ fn renew_lease(lease: &net::dhcp::Lease) -> Option<net::dhcp::Lease> {
             interface.gateway,
         )
     };
-    // The renewal asks the server that granted the lease.  A lease that named
-    // none cannot be renewed by unicast, and the caller's next step is
-    // rebinding, which the clocks decide.
-    let server = lease.server?;
+    // Where a renewal goes and which server it names, decided in `net` so a
+    // host can check it: no boot reaches this state, because half of the
+    // lease's day does not pass inside one.  A lease that named no server
+    // cannot be renewed by unicast, and the caller's next step is rebinding,
+    // which the clocks decide.
+    let (server, named) = net::dhcp::request_destination(lease, net::dhcp::Duty::Renew)?;
 
     let mut bytes = [0_u8; 2];
     if crate::random::fill(&mut bytes).is_err() {
@@ -321,7 +323,7 @@ fn renew_lease(lease: &net::dhcp::Lease) -> Option<net::dhcp::Lease> {
     let destination_hardware = arp_hardware_for(server).or_else(|| arp_hardware_for(router))?;
 
     let mut message = [0_u8; 512];
-    let region = net::dhcp::write_request(&mut message, transaction, address, Some(server))?;
+    let region = net::dhcp::write_request(&mut message, transaction, address, named)?;
     let payload = region.as_slice();
     let udp_len = net::udp::datagram_len(payload.len());
     let packet_len = netdev::ETHERNET_HEADER_LEN + net::ipv4::HEADER_LEN + udp_len;
@@ -430,9 +432,11 @@ pub(crate) fn rebind_lease(lease: &net::dhcp::Lease) -> Option<net::dhcp::Lease>
     };
 
     let mut message = [0_u8; 512];
-    // No server named: that absence is what makes this a rebinding rather than
-    // a renewal, and any server that holds a record of this machine may answer.
-    let region = net::dhcp::write_request(&mut message, transaction, lease.address, None)?;
+    // Where a rebinding goes and which server it names, decided in `net` beside
+    // the renewal's answer so the two cannot drift: the broadcast address and
+    // no server named is what makes this a rebinding rather than a renewal.
+    let (broadcast, named) = net::dhcp::request_destination(lease, net::dhcp::Duty::Rebind)?;
+    let region = net::dhcp::write_request(&mut message, transaction, lease.address, named)?;
     let payload = region.as_slice();
     let udp_len = net::udp::datagram_len(payload.len());
     let packet_len = netdev::ETHERNET_HEADER_LEN + net::ipv4::HEADER_LEN + udp_len;
@@ -446,14 +450,14 @@ pub(crate) fn rebind_lease(lease: &net::dhcp::Lease) -> Option<net::dhcp::Lease>
     net::ipv4::write_header(
         &mut frame[netdev::ETHERNET_HEADER_LEN..],
         address,
-        [255, 255, 255, 255],
+        broadcast,
         net::ipv4::PROTOCOL_UDP,
         udp_len,
     );
     net::udp::write_datagram(
         &mut frame[netdev::ETHERNET_HEADER_LEN + net::ipv4::HEADER_LEN..],
         address,
-        [255, 255, 255, 255],
+        broadcast,
         net::dhcp::CLIENT_PORT,
         net::dhcp::SERVER_PORT,
         payload,
