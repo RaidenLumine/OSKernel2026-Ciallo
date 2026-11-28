@@ -95,6 +95,30 @@ PROTOFIRE_F2FS_IMAGE="$under_test" \
     --ignored --exact "f2fs::tests::a_volume_mkfs_f2fs_wrote_is_read" ||
     fail "the driver did not read the volume mkfs.f2fs made"
 
+# The write half: the driver writes on its own copy of the tool's volume and
+# leaves the result for the checker.  The checker must accept it without
+# repairing anything -- a `[FIX]` line is the checker naming something the
+# driver wrote wrong, and a clean exit alone would hide one.
+write_copy="$work/written.f2fs"
+cp "$volume" "$write_copy"
+written="$work/written-result.f2fs"
+
+PROTOFIRE_F2FS_WRITE_IMAGE="$write_copy" \
+PROTOFIRE_F2FS_WRITE_OUT="$written" \
+    "$CARGO" test --offline -p fs --lib -- \
+    --ignored --exact "f2fs::tests::a_volume_mkfs_f2fs_made_takes_a_write" ||
+    fail "the driver did not write on the volume mkfs.f2fs made"
+
+fsck.f2fs -f "$written" >"$work/fsck-written.log" 2>&1 ||
+    fail "fsck.f2fs refuses the volume the driver wrote"
+if grep -qE '\[FIX\]|\[Fail\]' "$work/fsck-written.log"; then
+    grep -E '\[FIX\]|\[Fail\]' "$work/fsck-written.log" >&2
+    fail "fsck.f2fs had to repair the volume the driver wrote"
+fi
+if ! fsck.f2fs "$written" >"$work/fsck-written-plain.log" 2>&1; then
+    fail "fsck.f2fs's own check refuses the volume the driver wrote"
+fi
+
 
 
 # The volume the driver had in hand is still one the tool accepts: `open` must
@@ -104,4 +128,4 @@ if ! fsck.f2fs -f "$under_test" >"$work/fsck-after.log" 2>&1; then
     fail "opening the volume changed it into one fsck.f2fs refuses"
 fi
 
-printf 'f2fs image check passed: read the superblock, checkpoints, SIT, NAT and root directory of a volume mkfs.f2fs made, and the volume is still the one the tool accepts\n'
+printf 'f2fs image check passed: read the superblock, checkpoints, SIT, NAT and root directory of a volume mkfs.f2fs made, wrote a file the checker accepts without repairing, and the volume is still one the tool accepts\n'

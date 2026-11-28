@@ -290,28 +290,41 @@ impl F2fsSitEntry {
         self.seg_type = seg_type;
     }
     /// Whether the block at `offset` within the segment is valid.
+    /// The bit a block's offset occupies in `valid_map`, **most significant
+    /// first**.
+    ///
+    /// This is the order `f2fs-tools` writes and reads -- `f2fs_set_bit` and
+    /// `f2fs_test_bit` in its `lib/libf2fs.c` mask `1 << (7 - (nr & 7))` --
+    /// and it is the order the entry on a `mkfs.f2fs` volume carries.
+    /// Measured: the checker's own repair writes `0x30` for a segment whose
+    /// blocks two and three are live, which is the MSB reading of those two
+    /// offsets; the LSB reading of the same byte is blocks four and five.
+    /// The first version of this driver wrote LSB, so every SIT entry it left
+    /// described the wrong eight blocks and the checker compared a bitmap no
+    /// walk could match.
+    fn bit_mask(offset: u16) -> (usize, u8) {
+        (offset as usize / 8, 1 << (7 - (offset as usize % 8)))
+    }
+
     pub(super) fn is_valid(&self, offset: u16) -> bool {
-        let byte = self.valid_map[offset as usize / 8];
-        (byte >> (offset % 8)) & 1 != 0
+        let (idx, mask) = Self::bit_mask(offset);
+        self.valid_map[idx] & mask != 0
     }
 
     /// Mark the block at `offset` valid.
     pub(super) fn mark_valid(&mut self, offset: u16) {
-        let _ = self.seg_type;
-        let idx = offset as usize / 8;
-        let bit = offset % 8;
-        if (self.valid_map[idx] >> bit) & 1 == 0 {
-            self.valid_map[idx] |= 1 << bit;
+        let (idx, mask) = Self::bit_mask(offset);
+        if self.valid_map[idx] & mask == 0 {
+            self.valid_map[idx] |= mask;
             self.vblocks += 1;
         }
     }
 
     /// Mark the block at `offset` invalid.
     pub(super) fn mark_invalid(&mut self, offset: u16) {
-        let idx = offset as usize / 8;
-        let bit = offset % 8;
-        if (self.valid_map[idx] >> bit) & 1 != 0 {
-            self.valid_map[idx] &= !(1 << bit);
+        let (idx, mask) = Self::bit_mask(offset);
+        if self.valid_map[idx] & mask != 0 {
+            self.valid_map[idx] &= !mask;
             self.vblocks = self.vblocks.saturating_sub(1);
         }
     }

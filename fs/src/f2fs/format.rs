@@ -165,7 +165,7 @@ pub(super) fn format(cache: &BlockCache) -> Result<()> {
             seg_type: F2FS_CURSEG_HOT_NODE,
             valid_map: [0u8; 64],
         };
-        node_entry.valid_map[0] = 0x01; // the root's node block
+        node_entry.valid_map[0] = 0x80; // the root's node block, offset zero, MSB first
         let node_at = meta_segments as usize * F2FS_SIT_ENTRY_SIZE;
         write_sit_entry(
             &node_entry,
@@ -176,7 +176,7 @@ pub(super) fn format(cache: &BlockCache) -> Result<()> {
             seg_type: F2FS_CURSEG_HOT_DATA,
             valid_map: [0u8; 64],
         };
-        data_entry.valid_map[0] = 0x01; // the root's data block
+        data_entry.valid_map[0] = 0x80; // the root's data block, offset zero, MSB first
         let data_at = (meta_segments as usize + 1) * F2FS_SIT_ENTRY_SIZE;
         write_sit_entry(
             &data_entry,

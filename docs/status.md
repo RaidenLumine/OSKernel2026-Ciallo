@@ -4744,11 +4744,9 @@ and mount it, so no test depends on an image nobody rebuilt:
   `scripts/check-ext4-image.sh`.
 - `cargo test -p fs f2fs`, 13 tests, the segment, node and data paths plus
   the two checkpoint copies and the copy the mount hands the next
-  checkpoint to; two more are `#[ignore]`d.  One is driven by
-  `scripts/check-f2fs-image.sh`; the other writes on a volume the tool made,
-  and the checker walks the tree to the file it wrote -- nine of its ten
-  verdicts are `[Ok..]`, and `SIT valid block bitmap checking` is the one
-  that is not, which is [below](#the-f2fs-write-path-is-not-judged-yet).
+  checkpoint to; two more are `#[ignore]`d and driven by
+  `scripts/check-f2fs-image.sh`, one reading a volume the tool made and one
+  writing on it, both judged by `fsck.f2fs`.
 - `cargo test -p fs fat32` and `exfat`, 9 and 6, including FAT12's 12-bit
   packing written into both FAT copies and exFAT's NoFatChain runs.
 - `cargo test -p fs iso9660`, 92, the write path's stages in the order it
@@ -4972,7 +4970,25 @@ roadmap keeps, measured again:
   and the
   SIT cache built entries past the main area's end, each zero reading as a
   free segment.  Measured: a second mount picked "segment 2" of two and
-  wrote one block past the device.  Four mutations pin the fixes.
+  wrote one block past the device.  Six mutations pin the fixes.
+
+  The judge's **write** half then found six more, and they are the ones a
+  read-only check could not: the checkpoint's CRC is a table CRC-32 seeded
+  with the format's magic rather than the zlib one; the pack's last block is
+  the checkpoint's own mirror; the active segment tables are where appending
+  continues, and a mount that ignored them wrote over the root's own node;
+  a NAT entry carries its owner inode and a node block its footer; a data
+  block's summary has two homes, the compact block inside the pack and the
+  SSA block at `ssa + segno`; and a SIT entry is seventy-four bytes, not
+  sixty-six.  The last one is worth naming on its own because it took the
+  longest: **a SIT entry's `valid_map` is most-significant-bit first**.
+  `f2fs-tools` masks `1 << (7 - (nr & 7))` in `lib/libf2fs.c`, so a segment
+  whose blocks two and three are live stores `0x30`, and the same byte read
+  least-significant-first describes blocks four and five.  The driver wrote
+  LSB, every SIT entry it left described the wrong eight blocks, and
+  `fsck.f2fs`'s bitmap comparison -- the one verdict that stayed red through
+  every other fix -- could not match a walk it agreed with block for block.
+  Reverting that one shift turns the judge red again.
 - **SquashFS**: the reader was rebuilt to the format's document.  The kind
   bits had their sense inverted (`1 << 15` and `1 << 24` both mean
   **stored**), the superblock's `bytes_used` was read from `root_inode`'s
@@ -4987,67 +5003,6 @@ roadmap keeps, measured again:
 
 All ten judges run in `verify.sh`'s p3 floor; a host without the tools
 declines them with `VERIFY_NO_JUDGES=1`.
-
-### The F2FS write path is not judged yet
-
-A judge that only reads proves the driver's reading of another tool's volume.
-The write half is the harder claim -- that the volume this driver leaves behind
-is one the format's own tool accepts -- and F2FS does not have it yet.  The
-test that makes the claim exists (`a_volume_mkfs_f2fs_made_takes_a_write`): on
-a volume `mkfs.f2fs` made, it creates a file, writes thirty bytes, syncs, opens
-the volume again and reads the bytes back, then leaves the image for
-`fsck.f2fs`.  The driver passes every step, and the checker walks the tree to
-the file it wrote -- `[__chk_dentries] name[hello.txt] ino[0x4] type[0x1]`,
-then `Dentry Block [0x1601] Dentries:1`.
-
-`fsck.f2fs` gives ten verdicts.  Nine are `[Ok..]`, including the ones that
-matter most: no unreachable NAT entries, the valid block, node and inode
-counts match the checkpoint, the free-segment count matches, and the next
-block offset is free.  The tenth is `SIT valid block bitmap checking`, which
-is a byte-for-byte `memcmp` of two bitmaps: the one the checker builds from
-the SIT area, and the one it sets as it walks the tree.
-
-The measurements that narrowed it, so the next attempt starts here rather
-than at the beginning:
-
-- The SIT area the driver writes names exactly the four blocks the walk
-  reaches -- the two node blocks and the two data blocks -- and the checker's
-  own accounting agrees: `Blocks [0x4 : 4] Free Segs [0x32 : 50]`.
-- Rebuilding the checker's bitmap from the area with the checker's own
-  arithmetic (`SIT_BLOCK_OFFSET = segno / 55`, `SIT_ENTRY_OFFSET = segno % 55`,
-  `BLKOFF_FROM_MAIN = blk - main_blkaddr`) gives the walk's bitmap with **no
-  differing byte**, on a pristine image that no earlier `fsck -f` had touched.
-- The checker still reports the two node blocks and the two data blocks as
-  absent from its bitmap (`SIT bitmap is 0x0. blk_addr[0x1002]`), which means
-  the bitmap it compares is not the one that arithmetic rebuilds.
-- The pack shape is settled and it is the checker's: six separate summary
-  blocks, the three data streams in the pack's first three slots and the
-  three node streams in the next three, the pack length `start_sum + 7`, and
-  `CP_COMPACT_SUM_FLAG` **clear** so the mount reads the six blocks rather
-  than the compact block that packs journals and data summaries together.
-  That change took the driver from writing a pack whose length disagreed with
-  its contents to one whose NAT, counts and slots the checker accepts.
-- What is left is a bit offset.  A single-bit sweep of segment zero's valid
-  map shows the checker's bitmap answering a block at **bit 4** when the walk
-  visits **block 4098**, which is bit 2 -- so the base it subtracts is two
-  below `main_blkaddr`.  Setting all five hundred and twelve bits makes every
-  `SIT bitmap is 0x0` assertion disappear, which is what proves the entry's
-  position is right and the offset is not.
-
-What the write path already does, each measured and each a defect before it
-did: it commits a checkpoint at the right address with a CRC seeded by the
-format's magic, fills the checkpoint's mirror block, carries the active
-segment tables the mount continues from, writes NAT entries with their owner
-inode, stamps node footers, counts `i_blocks` in four-kilobyte units,
-computes the TEA directory hash (`0x5107c3f3` for a nine-byte name, which is
-what the checker expects), writes the data summaries to both homes the two
-readers use, and applies the checkpoint's SIT journal at mount and clears it
-at commit.  Twelve defects, twelve measurements, and the judge is the one
-check short of green.
-
-It is recorded here rather than papered over because the rule for this tree is
-that a red gate means the product is broken: the script does not run the write
-half, and this section is what says so.
 
 ## x86_64
 
