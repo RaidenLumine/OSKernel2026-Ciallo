@@ -16,13 +16,16 @@
 //! against a volume this tree did not build.
 
 //
-// NOTE: The Btrfs driver is a work-in-progress.  This file defines the
-// complete on-disk format, but only a subset of fields are wired through.
+// NOTE: The Btrfs driver is complete: its whole project of RFCs is closed and
+// the roadmap records all ten formats writing.  This table still defines the
+// whole on-disk format, and only a subset of its fields are read by the parser
+// -- measured by removing this allow and counting the dead_code warnings,
+// which name the fields not yet wired through.
 //
-// Why: a field the parser does not read yet is still part of the format's
+// Why: a field the parser does not read is still part of the format's
 // description, and the description is what the parser is written against.
-// When to remove: when every field here is read by the parser, or when the
-// driver's read coverage is declared complete.
+// Driver completeness and full field coverage are different things.
+// When to remove: when every field here is read by the parser.
 #![allow(dead_code)]
 
 use alloc::vec::Vec;

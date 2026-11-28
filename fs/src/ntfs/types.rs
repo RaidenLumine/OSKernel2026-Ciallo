@@ -3,11 +3,15 @@
 //! On-disk data structures for NTFS.
 
 //
-// NOTE: The NTFS driver is a work-in-progress.  This file defines the
-// complete on-disk format, but only a subset of fields are wired through.
+// NOTE: The NTFS driver is complete at the level `docs/roadmap.md` records:
+// it reads and writes the volumes the gate gives it.  This table still defines
+// the whole on-disk format, and only a subset of its fields are read by the
+// parser -- measured by removing this allow and counting the dead_code
+// warnings, which name the fields not yet wired through.
 //
-// Why: a field the parser does not read yet is still part of the format's
+// Why: a field the parser does not read is still part of the format's
 // description, and the description is what the parser is written against.
+// Driver completeness and full field coverage are different things.
 // When to remove: when every field here is read by the parser.
 #![allow(dead_code)]
 use alloc::string::String;
