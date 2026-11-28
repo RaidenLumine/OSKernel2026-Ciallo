@@ -127,8 +127,8 @@ pub fn usb_hid_to_scancode_set1(hid_code: u8) -> u8 {
         0x43 => 0x44, // F10
         0x44 => 0x57, // F11
         0x45 => 0x58, // F12
-        0x4F => 0x4B, // Right Arrow → PS/2 Left Arrow equivalent area
-        0x50 => 0x4D, // Left Arrow  → PS/2 Right Arrow equivalent area
+        0x4F => 0x4D, // Right Arrow
+        0x50 => 0x4B, // Left Arrow
         0x51 => 0x50, // Down Arrow
         0x52 => 0x48, // Up Arrow
         0xE0 => 0x1D, // Left Control
@@ -465,4 +465,159 @@ pub fn classify_hid_device(config: &[u8], fallback_proto: u8) -> Option<HidDevic
         interface_number: interface.interface_number,
         report_len,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    //! The scancode table, checked against the two specifications it crosses.
+    //!
+    //! HID usages come from the HID Usage Tables, page 0x07; PS/2 Set 1 make
+    //! codes from the 8042's controller documentation.  Neither is written
+    //! down in this tree, and a boot can only show the keys it happens to
+    //! type: the gate presses `a`, `b`, `up` and a few others, which is why a
+    //! swapped pair survives every startup.  These tests hold the whole table.
+
+    use super::usb_hid_to_scancode_set1;
+
+    /// The HID usages and PS/2 make codes the table claims to cover.
+    ///
+    /// Written as data rather than as a chain of assertions so a reader can
+    /// compare it against a specification line by line.
+    const TABLE: [(u8, u8, &str); 76] = [
+        (0x04, 0x1E, "a"),
+        (0x05, 0x30, "b"),
+        (0x06, 0x2E, "c"),
+        (0x07, 0x20, "d"),
+        (0x08, 0x12, "e"),
+        (0x09, 0x21, "f"),
+        (0x0A, 0x22, "g"),
+        (0x0B, 0x23, "h"),
+        (0x0C, 0x17, "i"),
+        (0x0D, 0x24, "j"),
+        (0x0E, 0x25, "k"),
+        (0x0F, 0x26, "l"),
+        (0x10, 0x32, "m"),
+        (0x11, 0x31, "n"),
+        (0x12, 0x18, "o"),
+        (0x13, 0x19, "p"),
+        (0x14, 0x10, "q"),
+        (0x15, 0x13, "r"),
+        (0x16, 0x1F, "s"),
+        (0x17, 0x14, "t"),
+        (0x18, 0x16, "u"),
+        (0x19, 0x2F, "v"),
+        (0x1A, 0x11, "w"),
+        (0x1B, 0x2D, "x"),
+        (0x1C, 0x15, "y"),
+        (0x1D, 0x2C, "z"),
+        (0x1E, 0x02, "1"),
+        (0x1F, 0x03, "2"),
+        (0x20, 0x04, "3"),
+        (0x21, 0x05, "4"),
+        (0x22, 0x06, "5"),
+        (0x23, 0x07, "6"),
+        (0x24, 0x08, "7"),
+        (0x25, 0x09, "8"),
+        (0x26, 0x0A, "9"),
+        (0x27, 0x0B, "0"),
+        (0x28, 0x1C, "Enter"),
+        (0x29, 0x01, "Escape"),
+        (0x2A, 0x0E, "Backspace"),
+        (0x2B, 0x0F, "Tab"),
+        (0x2C, 0x39, "Space"),
+        (0x2D, 0x0C, "Minus"),
+        (0x2E, 0x0D, "Equals"),
+        (0x2F, 0x1A, "Left Bracket"),
+        (0x30, 0x1B, "Right Bracket"),
+        (0x31, 0x2B, "Backslash"),
+        (0x33, 0x27, "Semicolon"),
+        (0x34, 0x28, "Apostrophe"),
+        (0x35, 0x29, "Grave"),
+        (0x36, 0x33, "Comma"),
+        (0x37, 0x34, "Period"),
+        (0x38, 0x35, "Slash"),
+        (0x39, 0x3A, "Caps Lock"),
+        (0x3A, 0x3B, "F1"),
+        (0x3B, 0x3C, "F2"),
+        (0x3C, 0x3D, "F3"),
+        (0x3D, 0x3E, "F4"),
+        (0x3E, 0x3F, "F5"),
+        (0x3F, 0x40, "F6"),
+        (0x40, 0x41, "F7"),
+        (0x41, 0x42, "F8"),
+        (0x42, 0x43, "F9"),
+        (0x43, 0x44, "F10"),
+        (0x44, 0x57, "F11"),
+        (0x45, 0x58, "F12"),
+        (0x4F, 0x4D, "Right Arrow"),
+        (0x50, 0x4B, "Left Arrow"),
+        (0x51, 0x50, "Down Arrow"),
+        (0x52, 0x48, "Up Arrow"),
+        (0xE0, 0x1D, "Left Control"),
+        (0xE1, 0x2A, "Left Shift"),
+        (0xE2, 0x38, "Left Alt"),
+        (0xE3, 0x5B, "Left GUI"),
+        (0xE4, 0x1D, "Right Control"),
+        (0xE5, 0x36, "Right Shift"),
+        (0xE6, 0x38, "Right Alt"),
+    ];
+
+    #[test]
+    fn every_listed_usage_maps_to_its_make_code() {
+        for (usage, make, name) in TABLE {
+            assert_eq!(
+                usb_hid_to_scancode_set1(usage),
+                make,
+                "{name} is HID usage {usage:#04x} and PS/2 make code {make:#04x}",
+            );
+        }
+    }
+
+    #[test]
+    fn the_arrows_are_not_swapped() {
+        // The two this table had backwards, named on their own so a reader
+        // who breaks one sees which.  PS/2 Set 1 has left at 0x4B and right
+        // at 0x4D; the table had them the other way round, and a boot cannot
+        // catch it because the gate types `up` and never a horizontal arrow.
+        assert_eq!(usb_hid_to_scancode_set1(0x50), 0x4B, "Left Arrow");
+        assert_eq!(usb_hid_to_scancode_set1(0x4F), 0x4D, "Right Arrow");
+        // Up and down are the pair that was right, kept beside them so the
+        // four read as one statement about the arrow block.
+        assert_eq!(usb_hid_to_scancode_set1(0x52), 0x48, "Up Arrow");
+        assert_eq!(usb_hid_to_scancode_set1(0x51), 0x50, "Down Arrow");
+    }
+
+    #[test]
+    fn a_usage_the_table_does_not_cover_answers_zero() {
+        // Zero is the table's "no mapping", and the caller tests it before
+        // injecting: a usage that answered some other code would inject a
+        // keystroke nobody pressed.
+        for usage in [0x00, 0x01, 0x03, 0x32, 0x46, 0x4E, 0xA5, 0xFF] {
+            assert_eq!(
+                usb_hid_to_scancode_set1(usage),
+                0,
+                "usage {usage:#04x} is not in the table",
+            );
+        }
+    }
+
+    #[test]
+    fn no_two_usages_answer_the_same_make_code_by_accident() {
+        // The three pairs that legitimately share a code are the left and
+        // right members of a modifying key, which PS/2 spells the same in a
+        // report's keycode slot.  Any other duplicate would be a typo that
+        // makes two keys indistinguishable downstream.
+        let mut seen: alloc::vec::Vec<(u8, &str)> = alloc::vec::Vec::new();
+        for (_usage, make, name) in TABLE {
+            if let Some((_, other)) = seen.iter().find(|(code, _)| *code == make) {
+                assert!(
+                    name.contains("Control") && other.contains("Control")
+                        || name.contains("Shift") && other.contains("Shift")
+                        || name.contains("Alt") && other.contains("Alt"),
+                    "{name} and {other} both answer {make:#04x}",
+                );
+            }
+            seen.push((make, name));
+        }
+    }
 }

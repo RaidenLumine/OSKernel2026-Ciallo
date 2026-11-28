@@ -1300,6 +1300,18 @@ half is `drivers/usb/xhci` at layer 0, relocated out of the previous tree's
 drivers, with twenty-four host tests on the TRB layout, the descriptor walk,
 the report parser and the SCSI command blocks.
 
+**The scancode table had two keys swapped, and no boot could catch it.**
+`usb_hid_to_scancode_set1` crossed the HID Usage Tables' page 7 against PS/2
+Set 1 make codes, and the arrow block read `Right Arrow => 0x4B` and
+`Left Arrow => 0x4D`.  PS/2 Set 1 has left at `0x4B` and right at `0x4D`, so the
+two were exchanged -- a horizontal arrow moved the shell's history the wrong
+way, and `Left` and `Right` arrived as each other.  Up and down were right,
+which is why the table looked plausible: the gate types `up` twice and `ret`
+and never a horizontal arrow, so every boot passed.  The whole table is now
+checked on a host against the two specifications it crosses, and the arrow
+block is asserted on its own so a reader who breaks one sees which.
+Mutation-tested: restoring the swapped pair fails two tests by name.
+
 **Hotplug works at the controller and stops at the namespace.**  This is a
 statement about this tree and not a defect, and the boundary is worth naming
 where the lines are.  `handle_port_status_change` reads the port's connect

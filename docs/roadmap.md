@@ -219,8 +219,8 @@ it landed.  The table at the top says every level is complete, and
 [Not in this tree](#not-in-this-tree) is the other answer to a different
 question: what the old tree carried and this one does not, in four groups,
 none of which any level names.  The levels being done is not the same as the
-tree being defect-free: six defects were found by reading the kernel, all
-six are fixed, and [Open defects](#open-defects) is where they are recorded.
+tree being defect-free: seven defects were found by reading the kernel, all
+seven are fixed, and [Open defects](#open-defects) is where they are recorded.
 
 **The one item that was work and no level named is closed.**  The device
 lifecycle -- a stick plugged in after the boot, and what happens to it -- is
@@ -536,8 +536,9 @@ fails two of them by name.
 ### Open defects
 
 **None.**  Four were found by reading the kernel after the synthetic
-filesystems landed, and two more by reading the multi-stick refactor's own
-edges; all six are fixed.  A defect is not a level and not
+filesystems landed, two more by reading the multi-stick refactor's own edges,
+and a seventh in the HID scancode table; all seven are fixed.  A defect is not
+a level and not
 an absence, so it was never work this page scheduled nor a group under
 [Not in this tree](#not-in-this-tree); it is a claim in the tree that was not
 true, and this section existed to say so.  `docs/status.md`'s [The three defects
@@ -546,7 +547,8 @@ paths, the shapes the fixes took, and what each measurement showed, and its
 `/proc/mounts` entry under Fixed carries the fourth.  The fifth and sixth are
 [above](#the-device-lifecycle-which-no-level-names), in the device lifecycle's
 own record, because both are about the names a slot's device answers to rather
-than about a lock or an interrupt.
+than about a lock or an interrupt.  The seventh is under the xHCI section of
+`docs/status.md`, beside the line that proves the keyboard path.
 
 - **The `/proc/mounts` deadlock.**  A synthetic filesystem's node asked the
   registry for the mount table, and the registry's lock was already held.  Fixed
@@ -555,6 +557,10 @@ than about a lock or an interrupt.
   Both after the multi-stick refactor, and both reachable only past the eight
   slots the name table covered.  Fixed by sizing the table from
   `xhci::MAX_SLOTS` and by recording the slot's name in the mount.
+- **Left and right arrow exchanged in the HID to PS/2 table.**  A horizontal
+  arrow moved the shell's history the wrong way; up and down were right, and
+  the gate types no horizontal arrow, so every boot passed.  Fixed by the
+  specification's two codes, and the whole table is now host-tested.
 - **The registry's lock and the scheduler's.**  Fixed by taking the three
   registry calls **before** the scheduler's lock rather than inside it, and by
   writing the order down at both locks.
