@@ -946,3 +946,141 @@ pub fn read_greeting_through_syscall() -> bool {
 
     read_ok && close_ok && crate::syscall::open_descriptors() == 0
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A device big enough for the probe sector and one volume block.
+    fn probe_device_storage() -> alloc::sync::Arc<dyn block::QueuedBlockDevice> {
+        let bytes = alloc::vec![0u8; ((BOOT_DISK_PROBE_SECTOR + 1) * 512) as usize];
+        block::MemoryBlockDevice::new("probe-disk", bytes, false)
+    }
+
+    fn boot_image(seed: u8) -> alloc::vec::Vec<u8> {
+        let text = [b'A' + seed, 0];
+        fs::pyrofs::PyroFs::build_image(
+            "test-volume",
+            &[fs::pyrofs::ImageEntry {
+                path: "/greeting.txt",
+                data: &text,
+            }],
+        )
+        .expect("build a boot image")
+    }
+
+    #[test]
+    fn a_probe_stays_clear_of_the_filesystem_block() {
+        // The probe writes at the disk's far end and the volume is built at
+        // block 0.  If the two ever overlap, every boot corrupts its own
+        // filesystem in a way the mount would blame on the driver.
+        let device = probe_device_storage();
+        let mut first = [0u8; 512];
+        for (i, byte) in first.iter_mut().enumerate() {
+            *byte = i as u8;
+        }
+        device.write_blocks(0, &first).unwrap();
+
+        probe_device(&device);
+
+        // The probe's bytes are where the constant says, and the volume's
+        // first block is still the one the formatter wrote.
+        let mut probed = [0u8; 512];
+        device
+            .read_blocks(BOOT_DISK_PROBE_SECTOR, &mut probed)
+            .unwrap();
+        assert_eq!(&probed[..BOOT_DISK_PROBE.len()], BOOT_DISK_PROBE);
+        let mut after = [0u8; 512];
+        device.read_blocks(0, &mut after).unwrap();
+        assert_eq!(after, first, "the probe overwrote the volume's first block");
+    }
+
+    #[test]
+    fn formatting_an_existing_volume_leaves_its_bytes_alone() {
+        // QEMU's disk is rebuilt on every boot, so p3 only ever sees the
+        // empty-disk path.  This is the other boot, the one where a volume is
+        // already there: writing the image again would destroy its contents.
+        let first = boot_image(0);
+        let second = boot_image(1);
+        assert_ne!(first, second, "the two images must differ to test this");
+        let device: alloc::sync::Arc<dyn block::QueuedBlockDevice> =
+            block::MemoryBlockDevice::new("disk", first.clone(), false);
+
+        let mut before = alloc::vec![0u8; first.len()];
+        {
+            let mut at = 0;
+            while at < first.len() {
+                let end = (at + 512).min(first.len());
+                device
+                    .read_blocks(at as u64 / 512, &mut before[at..end])
+                    .unwrap();
+                at = end;
+            }
+        }
+
+        format_if_empty(&device, &second, SOURCE_VIRTIO);
+
+        let mut after = alloc::vec![0u8; first.len()];
+        for (at, chunk) in after.chunks_mut(512).enumerate() {
+            device.read_blocks(at as u64, chunk).unwrap();
+        }
+        assert_eq!(after, before, "an existing volume was reformatted");
+    }
+
+    #[test]
+    fn an_invalid_memory_device_is_not_written() {
+        // A memory device that does not already hold a volume fails the open
+        // but must not take the virtio-only write path.  The source guard is
+        // the only thing standing between it and an erase.
+        let image = boot_image(0);
+        let blank = alloc::vec![0u8; image.len().max(4096)];
+        let device: alloc::sync::Arc<dyn block::QueuedBlockDevice> =
+            block::MemoryBlockDevice::new("memory", blank, false);
+        format_if_empty(&device, &image, "memory (no virtio-blk on the bus)");
+        let mut after = alloc::vec![0u8; image.len().max(4096)];
+        for (at, chunk) in after.chunks_mut(512).enumerate() {
+            device.read_blocks(at as u64, chunk).unwrap();
+        }
+        assert_eq!(
+            after,
+            alloc::vec![0u8; after.len()],
+            "memory fallback was written"
+        );
+    }
+
+    #[test]
+    fn an_empty_virtio_disk_gets_the_image_written() {
+        // The first-boot path, on the only branch that writes.  Without this
+        // the guard test above could pass by never writing at all.
+        let image = boot_image(2);
+        let blank = alloc::vec![0u8; image.len().max(4096)];
+        let device: alloc::sync::Arc<dyn block::QueuedBlockDevice> =
+            block::MemoryBlockDevice::new("disk", blank, false);
+        format_if_empty(&device, &image, SOURCE_VIRTIO);
+        assert!(
+            fs::pyrofs::PyroFs::open(device).is_ok(),
+            "the disk was not formatted"
+        );
+    }
+
+    #[test]
+    fn btrfs_uuids_are_stable_and_distinct() {
+        let (a, b, c) = btrfs_uuids();
+        assert_ne!(a, [0u8; 16]);
+        assert_ne!(b, [0u8; 16]);
+        assert_ne!(c, [0u8; 16]);
+        assert_ne!(a, b);
+        assert_ne!(b, c);
+        assert_ne!(a, c);
+        assert_eq!(btrfs_uuids(), (a, b, c), "a fold of a label must be stable");
+    }
+
+    #[test]
+    fn the_version_check_uses_the_abis_number() {
+        let mut right = alloc::format!("protofire abi {}\n", abi::system::ABI_VERSION);
+        assert!(is_the_builds_version(right.as_bytes()));
+        right.clear();
+        assert!(!is_the_builds_version(b"not the build's version\n"));
+        assert!(!is_the_builds_version(b""));
+    }
+}
