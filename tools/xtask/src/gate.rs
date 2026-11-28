@@ -1249,6 +1249,18 @@ impl Machine {
                     true,
                 ),
                 ("[usbmsd] recorded as block device 2", true),
+                // The absence of a device-table sink is a decision, not a
+                // missing feature: RFC 0020 mounts from the connection and
+                // deliberately gives set_device_publisher no caller.  Requiring
+                // the line that reports it makes that decision a gate, so a
+                // caller added for symmetry turns the boot red instead of
+                // quietly changing who owns the device.  The exact line holds
+                // the name this machine's stick is given; three boots measured
+                // it at the same row and the same slot.
+                (
+                    "[usbmsd] no block-device sink installed; usb-msd was not published",
+                    true,
+                ),
                 ("[usbmsd] fat32 volume mounted at /dev/media/0", true),
                 (
                     "[usbmsd] /dev/media/0/STICK.TXT reads back from the stick",
