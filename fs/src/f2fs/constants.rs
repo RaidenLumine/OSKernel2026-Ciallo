@@ -169,6 +169,10 @@ pub(super) const F2FS_SUM_JOURNAL_SIZE: usize =
 pub(super) const F2FS_CURSEG_HOT_DATA: u16 = 0;
 pub(super) const F2FS_CURSEG_HOT_NODE: u16 = 3;
 
+/// How many summary blocks a pack carries: one per log type, three data and
+/// three node.
+pub(super) const F2FS_PACK_SUMMARY_BLOCKS: u32 = 6;
+
 /// `SUM_TYPE_DATA` and `SUM_TYPE_NODE`, the footer's two values.
 pub(super) const F2FS_SUM_TYPE_DATA: u8 = 0;
 pub(super) const F2FS_SUM_TYPE_NODE: u8 = 1;

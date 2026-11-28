@@ -5020,12 +5020,19 @@ than at the beginning:
 - The checker still reports the two node blocks and the two data blocks as
   absent from its bitmap (`SIT bitmap is 0x0. blk_addr[0x1002]`), which means
   the bitmap it compares is not the one that arithmetic rebuilds.
-- The one structural difference left is the checkpoint's `cp_pack_total_block_count`:
-  the tool's compact pack says six and the checker rewrites it to eight, and
-  the two place the same summary blocks at different offsets
-  (`start + total - 7` and `start + total - 4`).  A pack the driver writes
-  keeps the tool's six, so the summary the checker reads from its own
-  eight-block layout is not the one the driver stamped.
+- The pack shape is settled and it is the checker's: six separate summary
+  blocks, the three data streams in the pack's first three slots and the
+  three node streams in the next three, the pack length `start_sum + 7`, and
+  `CP_COMPACT_SUM_FLAG` **clear** so the mount reads the six blocks rather
+  than the compact block that packs journals and data summaries together.
+  That change took the driver from writing a pack whose length disagreed with
+  its contents to one whose NAT, counts and slots the checker accepts.
+- What is left is a bit offset.  A single-bit sweep of segment zero's valid
+  map shows the checker's bitmap answering a block at **bit 4** when the walk
+  visits **block 4098**, which is bit 2 -- so the base it subtracts is two
+  below `main_blkaddr`.  Setting all five hundred and twelve bits makes every
+  `SIT bitmap is 0x0` assertion disappear, which is what proves the entry's
+  position is right and the offset is not.
 
 What the write path already does, each measured and each a defect before it
 did: it commits a checkpoint at the right address with a CRC seeded by the

@@ -154,7 +154,16 @@ impl F2fsFs {
         cp.cur_node_blkoff = *self.cur_node_off.lock() as u16;
         cp.cur_data_segno = *self.cur_data_seg.lock();
         cp.cur_data_blkoff = *self.cur_data_off.lock() as u16;
-        cp.ckpt_flags = (cp.ckpt_flags & !(F2FS_CP_NAT_BITS_FLAG | F2FS_CP_LARGE_NAT_BITMAP_FLAG))
+        // The compact-summary flag goes **off**, and that is the change that
+        // makes the pack the driver writes the shape the checker expects:
+        // with it on, the mount reads one block that holds the NAT journal,
+        // the SIT journal and the data summaries packed together; with it
+        // off, it reads six separate summary blocks from their own slots,
+        // which is what this writer stamps.  Measured: the checker's own
+        // repair turns `0x105` into `0x381`, and the difference is exactly
+        // this bit.
+        cp.ckpt_flags = (cp.ckpt_flags
+            & !(F2FS_CP_NAT_BITS_FLAG | F2FS_CP_LARGE_NAT_BITMAP_FLAG | F2FS_CP_COMPACT_SUM_FLAG))
             | F2FS_CP_UMOUNT_FLAG;
 
         // Every slot the active tables name has to carry its own SIT type,
@@ -249,26 +258,42 @@ impl F2fsFs {
         // the format's checker reads them THERE, from the pack it mounted,
         // when it walks the tree's data blocks.  They are the SSA blocks the
         // session maintained, copied under the pack's own CRC.
-        let total = read_word_from(&raw, F2FS_CP_PACK_TOTAL_BLOCK_COUNT_OFF);
+        // The pack this driver writes carries all six summary blocks, so its
+        // length is the checkpoint, those six, and the mirror: `start_sum`
+        // plus seven.  A pack that kept the tool's compact count while
+        // writing the slots separately described a length its contents did
+        // not fill, and the checker read its summaries from the wrong
+        // blocks.  The count is patched here, before anything reads it, and
+        // the CRC is written after the patch.
+        let total = cp.cp_pack_start_sum + 1 + F2FS_PACK_SUMMARY_BLOCKS;
+        raw[F2FS_CP_PACK_TOTAL_BLOCK_COUNT_OFF..F2FS_CP_PACK_TOTAL_BLOCK_COUNT_OFF + 4]
+            .copy_from_slice(&total.to_le_bytes());
         let block_size = self.block_size();
-        // The positions are the format's own arithmetic -- `sum_blk_addr`:
-        // start + total - 7 for the hot data summary and start + total - 4
-        // for the hot node one -- and they hold for the compact pack (total
-        // six, whose hot data slot lands one block before the checkpoint
-        // itself) as well as the full one.  Measured: a tool-made volume
-        // with total six left the stamps unwritten under a `total >= 7`
-        // guard, and the checker's tree walk then read zeroed summaries.
-        if total >= 5 {
+        // Six summary blocks, and the checker reads each stream's from its
+        // own slot: the three data streams occupy the pack's blocks
+        // `start_sum` to `start_sum + 2` and the three node streams the
+        // three after them, which is what `sum_blk_addr(sbi, NR_CURSEG_TYPE,
+        // type)` computes.  Hot data is therefore the first and hot node the
+        // fourth -- measured on the pack `fsck.f2fs` itself rebuilds, where
+        // slot zero holds the data summaries and slot three the node ones.
+        //
+        // The count follows: a pack carrying all six is `start_sum + 6`
+        // blocks before its mirror, which is the eight the checker writes
+        // back.  The tool's compact pack says six and packs the data
+        // summaries into its checkpoint block instead, so a writer that
+        // keeps the tool's count while writing separate slots describes a
+        // pack length its own contents do not fill.
+        if total >= 1 + F2FS_PACK_SUMMARY_BLOCKS {
             let hot_data = self.sb.ssa_blkaddr + *self.cur_data_seg.lock();
             let hot_node = self.sb.ssa_blkaddr + *self.cur_node_seg.lock();
             let mut summary = vec![0u8; block_size];
             self.read_fs_block(hot_data, &mut summary)?;
-            let at = self.block_to_lba(cp_blkaddr + total - 7);
+            let at = self.block_to_lba(cp_blkaddr + cp.cp_pack_start_sum);
             for (i, chunk) in summary.chunks(512).enumerate() {
                 self.cache.write_through(at + i as u64, chunk)?;
             }
             self.read_fs_block(hot_node, &mut summary)?;
-            let at = self.block_to_lba(cp_blkaddr + total - 4);
+            let at = self.block_to_lba(cp_blkaddr + cp.cp_pack_start_sum + 3);
             for (i, chunk) in summary.chunks(512).enumerate() {
                 self.cache.write_through(at + i as u64, chunk)?;
             }
