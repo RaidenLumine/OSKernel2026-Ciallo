@@ -19,6 +19,7 @@ use core::sync::atomic::Ordering;
 
 use alloc::sync::Arc;
 
+use crate::xhci::MAX_SLOTS;
 use crate::xhci::with_controller;
 use abi::Error;
 use abi::Result;
@@ -152,7 +153,18 @@ pub const DEVICE_NAME: &str = "usb-msd";
 
 /// The names the slots' devices answer to.  Slot `n` is `usb-msd-n`, so the
 /// first stick keeps the name it had before this table existed.
-const DEVICE_NAMES: [&str; 8] = [
+///
+/// One entry per slot the controller can hand out, not a short list with a
+/// fallback: a fallback answers the same name for every slot past the table,
+/// and `block_devices::remove` matches by name, so a removal on such a slot
+/// would take another stick's row.  `xhci::MAX_SLOTS` is the ceiling the
+/// controller itself enforces, so a table of that size and one entry more (slot
+/// zero, which the controller never assigns) leaves no slot unnamed.
+///
+/// Slot one is spelled without its number because a machine with one stick
+/// answered `usb-msd` before slots had names, and a boot line or a program that
+/// matches on it should not change for a reason this table is not about.
+const DEVICE_NAMES: [&str; MAX_SLOTS + 1] = [
     "usb-msd-0",
     "usb-msd",
     "usb-msd-2",
@@ -161,9 +173,72 @@ const DEVICE_NAMES: [&str; 8] = [
     "usb-msd-5",
     "usb-msd-6",
     "usb-msd-7",
+    "usb-msd-8",
+    "usb-msd-9",
+    "usb-msd-10",
+    "usb-msd-11",
+    "usb-msd-12",
+    "usb-msd-13",
+    "usb-msd-14",
+    "usb-msd-15",
+    "usb-msd-16",
+    "usb-msd-17",
+    "usb-msd-18",
+    "usb-msd-19",
+    "usb-msd-20",
+    "usb-msd-21",
+    "usb-msd-22",
+    "usb-msd-23",
+    "usb-msd-24",
+    "usb-msd-25",
+    "usb-msd-26",
+    "usb-msd-27",
+    "usb-msd-28",
+    "usb-msd-29",
+    "usb-msd-30",
+    "usb-msd-31",
+    "usb-msd-32",
+    "usb-msd-33",
+    "usb-msd-34",
+    "usb-msd-35",
+    "usb-msd-36",
+    "usb-msd-37",
+    "usb-msd-38",
+    "usb-msd-39",
+    "usb-msd-40",
+    "usb-msd-41",
+    "usb-msd-42",
+    "usb-msd-43",
+    "usb-msd-44",
+    "usb-msd-45",
+    "usb-msd-46",
+    "usb-msd-47",
+    "usb-msd-48",
+    "usb-msd-49",
+    "usb-msd-50",
+    "usb-msd-51",
+    "usb-msd-52",
+    "usb-msd-53",
+    "usb-msd-54",
+    "usb-msd-55",
+    "usb-msd-56",
+    "usb-msd-57",
+    "usb-msd-58",
+    "usb-msd-59",
+    "usb-msd-60",
+    "usb-msd-61",
+    "usb-msd-62",
+    "usb-msd-63",
+    "usb-msd-64",
 ];
 
 /// The name a slot's device answers to.
+///
+/// Every slot the controller can assign has its own entry, so this cannot
+/// answer `None` for a slot that a live device holds.  The `unwrap_or` is for a
+/// number the controller would have refused before a device existed, and it
+/// answers slot one's name rather than an empty string so the result is still a
+/// name a listing can carry.
 pub fn device_name(slot_id: u8) -> &'static str {
     DEVICE_NAMES
         .get(slot_id as usize)
@@ -739,13 +814,15 @@ const MEDIA_ROOT: &str = "/dev/media";
 /// matched and a body that is corrupt, is a stick the machine leaves alone and
 /// says so once.
 ///
-/// It does not replace a mount that is already there with this driver's,
-/// except its own.  A second stick while the first is mounted is not a device
-/// this driver can carry -- one slot, one set of endpoints -- so the mount
-/// point is taken from the table and the first mount is left where it is.  A
-/// mount **this driver** made is a different case: a re-enumeration of the same
-/// stick mounts twice, and the first one is unmounted before the second goes
-/// in, which is measured in `xtask hotplug`'s own header.
+/// It does not replace another stick's mount.  The registry holds a record per
+/// slot and `MOUNTED_AT` maps a slot to the path its volume took, so a second
+/// stick is mounted at the next free point and the first stick's mount is left
+/// where it is: neither occupies a resource the other needs, and moving the
+/// first would change a path a program may already hold.  A mount **this
+/// slot** already made is the different case, and the one the code below
+/// handles: a re-enumeration of the same stick mounts twice, and the first one
+/// is unmounted before the second goes in, which is measured in `xtask
+/// hotplug`'s own header.
 fn mount_what_arrived(slot_id: u8) {
     // The namespace the boot installed.  Before the registry takes it there is
     // nothing to mount into, which is the state a stick inserted during the
@@ -831,7 +908,11 @@ fn mount_what_arrived(slot_id: u8) {
         return;
     }
 
-    match namespace.mount(&path, format.name(), DEVICE_NAME, filesystem) {
+    // The mount records the name **this slot** gives its device, not the
+    // constant: `ListMounts` answers this field, and two sticks both recorded
+    // as `usb-msd` would be two mounts a reader cannot tell apart by the device
+    // they came from.
+    match namespace.mount(&path, format.name(), device_name(slot_id), filesystem) {
         Ok(_) => {
             MOUNTED_AT.lock().insert(slot_id, path.clone());
             crate::usb_log!(
@@ -919,5 +1000,64 @@ pub fn unmount_what_left(slot_id: u8) -> Option<alloc::string::String> {
         // No namespace means the mount could not still be there; the record is
         // dropped rather than kept for a table that will never exist.
         None => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! What a host can check of the naming, which is the part of this driver
+    //! that reaches another module without a device behind it.
+    //!
+    //! `block_devices::remove` matches a row **by name**, so two slots that
+    //! answered the same string would make one stick's removal take the other
+    //! stick's row.  A boot cannot show that: it carries one stick, and the
+    //! collision needs a second slot to exist.  These tests hold the property
+    //! the removal depends on, and they run with no controller.
+
+    use super::DEVICE_NAME;
+    use super::DEVICE_NAMES;
+    use super::MAX_SLOTS;
+    use super::device_name;
+
+    #[test]
+    fn every_slot_the_controller_assigns_has_its_own_name() {
+        // Slot zero is the one the controller refuses (`enable_slot` answers
+        // `InvalidArgument` for it), so the assigned range starts at one.
+        let mut seen: alloc::vec::Vec<&str> = alloc::vec::Vec::new();
+        for slot_id in 1..=MAX_SLOTS {
+            let name = device_name(slot_id as u8);
+            assert!(
+                !seen.contains(&name),
+                "slot {slot_id} answers {name}, which another slot already answered",
+            );
+            seen.push(name);
+        }
+    }
+
+    #[test]
+    fn the_first_slot_keeps_the_name_it_had_before_slots_had_names() {
+        // A boot line and a program match on this string, and it predates the
+        // per-slot table.  A table indexed cleanly from zero would name slot
+        // one `usb-msd-1`, which would be a rename for a reason the table is
+        // not about.
+        assert_eq!(device_name(1), DEVICE_NAME);
+    }
+
+    #[test]
+    fn the_table_is_long_enough_for_the_last_slot_the_controller_assigns() {
+        // The bound that makes the property above hold: `enable_slot` refuses a
+        // number above `MAX_SLOTS`, so a table of `MAX_SLOTS + 1` entries
+        // leaves no assignable slot falling back to a shared name.
+        assert_eq!(DEVICE_NAMES.len(), MAX_SLOTS + 1);
+        assert_eq!(device_name(MAX_SLOTS as u8), "usb-msd-64");
+    }
+
+    #[test]
+    fn a_number_no_slot_can_hold_still_answers_a_name() {
+        // `device_name` is public and takes a `u8`, so a number past the table
+        // is reachable from outside.  The answer must be a name rather than an
+        // empty string: a listing that carried `""` would be a device a program
+        // cannot match on at all.
+        assert_eq!(device_name(u8::MAX), DEVICE_NAME);
     }
 }

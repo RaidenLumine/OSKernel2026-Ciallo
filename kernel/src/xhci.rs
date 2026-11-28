@@ -296,7 +296,12 @@ impl KeyboardQueue {
     }
 }
 
-const MAX_SLOTS: usize = 64;
+/// The most device slots this controller's structures carry.
+///
+/// `pub(crate)` because it is also the ceiling on a slot number, and
+/// `usb_msd`'s per-slot name table is sized from it: a table shorter than this
+/// would answer the same name for two slots, and a removal matches by name.
+pub(crate) const MAX_SLOTS: usize = 64;
 
 /// How many PORTSC reads to wait for a port's connection to stabilise.
 const PORT_CONNECT_SETTLE_SPINS: usize = 100_000;
