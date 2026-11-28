@@ -477,7 +477,15 @@ mod tests {
     //! type: the gate presses `a`, `b`, `up` and a few others, which is why a
     //! swapped pair survives every startup.  These tests hold the whole table.
 
+    use super::HidDeviceKind;
+    use super::USB_CLASS_HID;
+    use super::classify_hid_device;
+    use super::interface_interrupt_in;
     use super::usb_hid_to_scancode_set1;
+
+    /// Hub is class 9 in the USB spec; the constant lives in `xhci` because
+    /// that is where hubs are configured, so the test names the number here.
+    const USB_CLASS_HUB: u8 = 0x09;
 
     /// The HID usages and PS/2 make codes the table claims to cover.
     ///
@@ -619,5 +627,176 @@ mod tests {
             }
             seen.push((make, name));
         }
+    }
+
+    // Descriptor walking, checked against the USB 2.0 descriptor layouts
+    // rather than against a boot.  Only x86_64 carries a USB controller, and
+    // QEMU hands it one configuration shape per device class, so a boot can
+    // exercise exactly one layout.  These build the bytes the way the
+    // specification lays them out, independently of the offsets the walker
+    // reads, so a wrong offset in the walker fails here instead of on a
+    // machine the tree does not boot.
+
+    /// A configuration descriptor whose one interface has `class`, `proto`
+    /// and `num_eps` endpoints built by `eps`, with `between` inserted between
+    /// the interface and its endpoints (a HID descriptor sits there on real
+    /// keyboards).  Every descriptor's first byte is its own length.
+    fn configuration(
+        class: u8,
+        subclass: u8,
+        proto: u8,
+        num_eps: u8,
+        between: &[u8],
+        eps: &[u8],
+    ) -> alloc::vec::Vec<u8> {
+        let mut v = alloc::vec::Vec::new();
+        // Configuration: bLength, bDescriptorType=2, wTotalLength (filled
+        // last), bNumInterfaces=1, bConfigurationValue=1, iConfiguration=0,
+        // bmAttributes=0x80, bMaxPower=0.
+        v.extend_from_slice(&[9, 2, 0, 0, 1, 1, 0, 0x80, 0]);
+        // Interface: bLength=9, bDescriptorType=4, bInterfaceNumber=0,
+        // bAlternateSetting=0, bNumEndpoints, bInterfaceClass, SubClass,
+        // Protocol, iInterface=0.
+        v.extend_from_slice(&[9, 4, 0, 0, num_eps, class, subclass, proto, 0]);
+        v.extend_from_slice(between);
+        v.extend_from_slice(eps);
+        let total = v.len() as u16;
+        v[2] = total as u8;
+        v[3] = (total >> 8) as u8;
+        v
+    }
+
+    /// An interrupt-IN endpoint: bLength=7, bDescriptorType=5, address,
+    /// bmAttributes=3 (interrupt), wMaxPacketSize little-endian, bInterval.
+    fn interrupt_in(address: u8, max_packet: u16, interval: u8) -> [u8; 7] {
+        [
+            7,
+            5,
+            address,
+            3,
+            max_packet as u8,
+            (max_packet >> 8) as u8,
+            interval,
+        ]
+    }
+
+    /// A HID descriptor of the length real boot keyboards place between the
+    /// interface and the endpoint.
+    fn hid_descriptor() -> [u8; 9] {
+        [9, 0x21, 0x11, 0x01, 0, 1, 0x22, 0x3F, 0]
+    }
+
+    #[test]
+    fn a_boot_keyboard_is_classified_with_its_real_endpoint() {
+        let ep = interrupt_in(0x81, 8, 10);
+        let config = configuration(USB_CLASS_HID, 1, 1, 1, &hid_descriptor(), &ep);
+        let info = classify_hid_device(&config, 0).expect("a boot keyboard is discovered");
+        assert_eq!(info.kind, HidDeviceKind::Keyboard);
+        assert_eq!(info.interface_number, 0);
+        assert_eq!(info.endpoint_address, 0x81);
+        assert_eq!(info.max_packet_size, 8);
+        assert_eq!(info.interval, 10);
+        // The boot report is eight bytes regardless of a larger endpoint.
+        assert_eq!(info.report_len, 8);
+    }
+
+    #[test]
+    fn a_boot_mouse_floors_its_report_length_to_four() {
+        let ep = interrupt_in(0x82, 4, 8);
+        let config = configuration(USB_CLASS_HID, 1, 2, 1, &hid_descriptor(), &ep);
+        let info = classify_hid_device(&config, 0).expect("a boot mouse is discovered");
+        assert_eq!(info.kind, HidDeviceKind::Mouse);
+        assert_eq!(info.report_len, 4);
+    }
+
+    #[test]
+    fn report_length_never_below_the_kind_minimum() {
+        // Some devices declare a max packet smaller than the boot report; the
+        // walker must floor it rather than hand the driver a short buffer.
+        let ep = interrupt_in(0x81, 2, 10);
+        let config = configuration(USB_CLASS_HID, 1, 1, 1, &hid_descriptor(), &ep);
+        let info = classify_hid_device(&config, 0).unwrap();
+        assert_eq!(info.max_packet_size, 2);
+        assert_eq!(info.report_len, 8);
+    }
+
+    #[test]
+    fn interface_protocol_zero_falls_back_to_the_device_protocol() {
+        let ep = interrupt_in(0x81, 8, 10);
+        let config = configuration(USB_CLASS_HID, 1, 0, 1, &hid_descriptor(), &ep);
+        // A mouse that leaves the interface protocol unset is named by its
+        // device-level boot protocol; the fallback is not always a keyboard.
+        let mouse = classify_hid_device(&config, 2).unwrap();
+        assert_eq!(mouse.kind, HidDeviceKind::Mouse);
+        let keyboard = classify_hid_device(&config, 1).unwrap();
+        assert_eq!(keyboard.kind, HidDeviceKind::Keyboard);
+    }
+
+    #[test]
+    fn an_endpoint_descriptor_may_follow_a_hid_descriptor() {
+        // The endpoint is the second subordinate descriptor.  If the walker
+        // stepped one descriptor at a time it would read the HID descriptor's
+        // bytes as an endpoint and miss the real one.
+        let ep = interrupt_in(0x81, 8, 10);
+        let config = configuration(USB_CLASS_HID, 1, 1, 1, &hid_descriptor(), &ep);
+        let found = interface_interrupt_in(&config, USB_CLASS_HID).unwrap();
+        assert_eq!(found.endpoint_address, 0x81);
+        assert_eq!(found.max_packet_size, 8);
+    }
+
+    #[test]
+    fn a_bulk_endpoint_is_not_taken_as_interrupt_in() {
+        // bmAttributes=2 is bulk, not interrupt.  A device whose only
+        // endpoint is bulk has no interrupt IN and must be rejected, not
+        // configured with a ring that will never complete.
+        let bulk_out = [7, 5, 0x01, 2, 0x40, 0x00, 0];
+        let config = configuration(USB_CLASS_HID, 1, 1, 1, &[], &bulk_out);
+        assert!(interface_interrupt_in(&config, USB_CLASS_HID).is_none());
+    }
+
+    #[test]
+    fn an_out_endpoint_is_not_taken_as_interrupt_in() {
+        // Interrupt transfers but address without bit 7: an OUT endpoint.
+        let interrupt_out = [7, 5, 0x01, 3, 0x08, 0x00, 10];
+        let config = configuration(USB_CLASS_HID, 1, 1, 1, &[], &interrupt_out);
+        assert!(interface_interrupt_in(&config, USB_CLASS_HID).is_none());
+    }
+
+    #[test]
+    fn a_hub_status_endpoint_is_found_by_class() {
+        // The same walk serves hubs, whose status-change endpoint is an
+        // interrupt IN on a class-9 interface.  QEMU's usb-hub has no HID
+        // descriptor between the two.
+        let ep = interrupt_in(0x81, 1, 12);
+        let config = configuration(USB_CLASS_HUB, 0, 0, 1, &[], &ep);
+        let found = interface_interrupt_in(&config, USB_CLASS_HUB).unwrap();
+        assert_eq!(found.endpoint_address, 0x81);
+        assert_eq!(found.interval, 12);
+        // A hub's interface is not HID, so the HID walk must not claim it.
+        assert!(interface_interrupt_in(&config, USB_CLASS_HID).is_none());
+    }
+
+    #[test]
+    fn dci_is_odd_and_names_the_endpoint_number() {
+        // xHCI maps endpoint N to DCI 2N+1.  The address carries the direction
+        // in bit 7, which must not leak into the number.
+        let ep = interrupt_in(0x81, 8, 10);
+        let config = configuration(USB_CLASS_HID, 1, 1, 1, &[], &ep);
+        let info = classify_hid_device(&config, 0).unwrap();
+        assert_eq!(info.dci(), 3); // endpoint 1
+        let ep = interrupt_in(0x83, 8, 10);
+        let config = configuration(USB_CLASS_HID, 1, 1, 1, &[], &ep);
+        let info = classify_hid_device(&config, 0).unwrap();
+        assert_eq!(info.dci(), 7); // endpoint 3
+    }
+
+    #[test]
+    fn a_truncated_endpoint_cannot_be_read_past() {
+        // A configuration that ends mid-endpoint must answer None rather than
+        // read bytes past the buffer.  Host tests run with a bounds-checked
+        // slice, so an over-read here is a panic, not a silent wrong answer.
+        let mut config = configuration(USB_CLASS_HID, 1, 1, 1, &[], &[]);
+        config.extend_from_slice(&[7, 5, 0x81, 3]); // no wMaxPacketSize
+        assert!(interface_interrupt_in(&config, USB_CLASS_HID).is_none());
     }
 }
