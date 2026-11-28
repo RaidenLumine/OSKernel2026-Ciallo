@@ -1334,9 +1334,9 @@ from `MountTable::free_mount_point`, which picks the lowest number the
 namespace has no mount at.  The line is
 
 ```
-[usbmsd] fat32 volume mounted at /media/0
-[usbmsd] /media/0/STICK.TXT reads back from the stick
-[usbmsd] the mount at /media/0 went with the slot
+[usbmsd] fat32 volume mounted at /dev/media/0
+[usbmsd] /dev/media/0/STICK.TXT reads back from the stick
+[usbmsd] the mount at /dev/media/0 went with the slot
 ```
 
 and the three are required in that order by `xtask hotplug`, with the first two
@@ -1358,9 +1358,9 @@ round.  Dropping the unmount fails it; dropping the boot-time mount fails
 
 **The parent directory is made in the root volume, not merely mounted under.**
 `MountTable::read_dir` merges a mount into its **parent's** listing, so a mount
-at `/media/0` whose parent does not exist is a mount no listing shows: the
+at `/dev/media/0` whose parent does not exist is a mount no listing shows: the
 defect commit `5e153af8` fixed one level up, at the level below it.  The mount
-path creates `/media` in the root filesystem when it is absent, and a volume
+path creates `/dev/media` in the root filesystem when it is absent, and a volume
 that could not be given one says so rather than mounting invisibly.
 
 `MountTable::read_dir` merges the mounts under a path into that path's listing,
