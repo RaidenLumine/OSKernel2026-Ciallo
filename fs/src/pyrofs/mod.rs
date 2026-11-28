@@ -26,7 +26,6 @@ pub(crate) mod format_io;
 pub(crate) mod free_fns;
 pub(crate) mod fs;
 pub mod image_staging;
-pub(crate) mod inode_dirent;
 pub(crate) mod path;
 pub(crate) mod superblock;
 #[cfg(test)]
