@@ -1,4 +1,4 @@
-//! libs/inflate/tests.rs
+//! libs/inflate/src/tests.rs
 //!
 //! The crate's tests, on vectors another deflater produced: zlib, the
 //! reference implementation, at three compression levels, so the three block
