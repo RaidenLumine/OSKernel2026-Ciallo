@@ -50,8 +50,14 @@ pub(super) fn format(cache: &BlockCache) -> Result<()> {
     let ssa_blkaddr: u32 = nat_blkaddr + 2 * blocks_per_seg;
     let main_blkaddr: u32 = ssa_blkaddr + blocks_per_seg;
     let segment0_blkaddr: u32 = cp0_blkaddr;
+    // The node stream and the data stream never share a segment: the
+    // checkpoint keeps a table for each, and a tool-made volume gives the
+    // node stream its own segments and the data stream theirs.  The root's
+    // node is the node stream's first block and its data block the data
+    // stream's first -- one segment apart here, the smallest layout that
+    // keeps the two cursors from ever writing the same block.
     let root_inode_block = main_blkaddr;
-    let root_data_block = main_blkaddr + 1;
+    let root_data_block = main_blkaddr + blocks_per_seg;
     let total_blocks: u64 = main_blkaddr as u64 + blocks_per_seg as u64 * SEGMENTS as u64;
 
     let put_block = |cache: &BlockCache, blkaddr: u32, data: &[u8]| -> Result<()> {
@@ -116,6 +122,10 @@ pub(super) fn format(cache: &BlockCache) -> Result<()> {
 
     // the checkpoints
 
+    // The active segments name what the fresh volume already spent: the
+    // root's node is main segment 0's first block and its data block the
+    // second, so the node cursor continues at offset 1 and the data cursor
+    // at 2 -- the same fact a `mkfs.f2fs` volume's checkpoint carries.
     let cp_winner = F2fsCheckpoint {
         check_ver: 1,
         ckpt_flags: F2FS_CP_UMOUNT_FLAG,
@@ -123,6 +133,11 @@ pub(super) fn format(cache: &BlockCache) -> Result<()> {
         valid_node_count: 1,
         valid_inode_count: 1,
         next_free_nid: F2FS_NID_ROOT + 1,
+        cp_pack_start_sum: 1,
+        cur_node_segno: 0,
+        cur_node_blkoff: 1,
+        cur_data_segno: 1,
+        cur_data_blkoff: 1,
         cp_copy: 0,
     };
     {
@@ -137,22 +152,61 @@ pub(super) fn format(cache: &BlockCache) -> Result<()> {
         put_block(cache, cp1_blkaddr, &block)?;
     }
 
-    // the SIT: segment zero holds the root's two blocks
+    // the SIT: one valid block per stream's own segment, each at the entry
+    // index the format numbers from `segment0_blkaddr` -- the main area's
+    // segment zero is entry `(main - seg0) / blocks_per_seg` here, and the
+    // entries the meta segments own stay zeroed.
 
     {
+        let meta_segments = (main_blkaddr - segment0_blkaddr) / blocks_per_seg;
         let mut block = vec![0u8; block_size];
-        let mut seg0 = F2fsSitEntry {
-            vblocks: 2,
+        let mut node_entry = F2fsSitEntry {
+            vblocks: 1,
+            seg_type: F2FS_CURSEG_HOT_NODE,
             valid_map: [0u8; 64],
         };
-        seg0.valid_map[0] = 0x03; // the root inode and its data block
-        write_sit_entry(&seg0, &mut block[0..66]);
-        let seg1 = F2fsSitEntry {
-            vblocks: 0,
+        node_entry.valid_map[0] = 0x01; // the root's node block
+        let node_at = meta_segments as usize * F2FS_SIT_ENTRY_SIZE;
+        write_sit_entry(
+            &node_entry,
+            &mut block[node_at..node_at + F2FS_SIT_ENTRY_SIZE],
+        );
+        let mut data_entry = F2fsSitEntry {
+            vblocks: 1,
+            seg_type: F2FS_CURSEG_HOT_DATA,
             valid_map: [0u8; 64],
         };
-        write_sit_entry(&seg1, &mut block[66..132]);
+        data_entry.valid_map[0] = 0x01; // the root's data block
+        let data_at = (meta_segments as usize + 1) * F2FS_SIT_ENTRY_SIZE;
+        write_sit_entry(
+            &data_entry,
+            &mut block[data_at..data_at + F2FS_SIT_ENTRY_SIZE],
+        );
         put_block(cache, sit_blkaddr, &block)?;
+    }
+
+    // The SSA's summary blocks for the two active segments, at the fixed
+    // positions the checkpoint's slot zero reads them from: the hot data
+    // summary at ssa + 0 and the hot node summary at ssa + 3.  A summary
+    // entry is seven bytes -- the owner's NID, a version, and the block's
+    // index in that owner's pointer list -- and the footer's one byte names
+    // the stream.  `fsck.f2fs` walks every data block a tree reaches through
+    // this table, so a writer that skips it writes blocks no foreign reader
+    // can attribute.
+    {
+        let ssa_data = vec![0u8; block_size];
+        let mut data_summary = ssa_data;
+        // The root's data block: segment one, offset zero, owned by the root.
+        data_summary[0..4].copy_from_slice(&F2FS_NID_ROOT.to_le_bytes());
+        data_summary[5..7].copy_from_slice(&0u16.to_le_bytes());
+        data_summary[block_size - 5] = 0; // SUM_TYPE_DATA
+        put_block(cache, ssa_blkaddr, &data_summary)?;
+
+        let mut node_summary = vec![0u8; block_size];
+        node_summary[0..4].copy_from_slice(&F2FS_NID_ROOT.to_le_bytes());
+        node_summary[5..7].copy_from_slice(&0u16.to_le_bytes());
+        node_summary[block_size - 5] = 1; // SUM_TYPE_NODE
+        put_block(cache, ssa_blkaddr + 3, &node_summary)?;
     }
 
     // the NAT: the root's NID names its block
@@ -219,7 +273,7 @@ fn empty_root_inode() -> F2fsInode {
         i_gid: 0,
         i_links: 2,
         i_size: F2FS_DEFAULT_BLOCK_SIZE as u64,
-        i_blocks: (F2FS_DEFAULT_BLOCK_SIZE as u64).div_ceil(512),
+        i_blocks: 2, // the node's own block, plus the one the root maps
         i_atime: 0,
         i_ctime: 0,
         i_mtime: 0,

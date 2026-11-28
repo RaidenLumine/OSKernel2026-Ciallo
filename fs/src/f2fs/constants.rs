@@ -141,14 +141,63 @@ pub(super) const F2FS_SUPER_OFFSET: usize = 1024;
 // block at all: they live in the pack's summary blocks.
 
 pub(super) const F2FS_CP_CHECK_VER_OFF: usize = 0;
+/// The active node segments' table: eight u32 segment numbers at 36 and
+/// eight u16 block offsets at 68; the data segments' at 84 and 116.  The
+/// mount continues appending where the last session left off, which is what
+/// these tables exist to say -- the first version read none of them and
+/// started its allocator at "the SIT's first free segment", which on a
+/// `mkfs.f2fs` volume is the segment the root's own node lives in, because
+/// the tool leaves the SIT zeroed.
+pub(super) const F2FS_CP_CUR_NODE_SEGNO_OFF: usize = 36;
+pub(super) const F2FS_CP_CUR_NODE_BLKOFF_OFF: usize = 68;
+pub(super) const F2FS_CP_CUR_DATA_SEGNO_OFF: usize = 84;
+pub(super) const F2FS_CP_CUR_DATA_BLKOFF_OFF: usize = 116;
+/// A summary entry is seven bytes: the owner's NID (4), a version (1), and
+/// the block's index in that owner's pointer list (2).
+pub(super) const F2FS_SUMMARY_ENTRY_SIZE: usize = 7;
+/// The summary block's footer is its last five bytes: a type byte -- zero
+/// for data, one for node -- and a checksum the mount path here does not
+/// verify.
+pub(super) const F2FS_SUM_FOOTER_SIZE: usize = 5;
+/// The summary block's journal region: block size, minus the footer, minus
+/// the 512 seven-byte entries the region before it holds.
+pub(super) const F2FS_SUM_JOURNAL_SIZE: usize =
+    F2FS_DEFAULT_BLOCK_SIZE - F2FS_SUM_FOOTER_SIZE - 512 * F2FS_SUMMARY_ENTRY_SIZE;
+/// `enum CURSEG_*`: the order the format numbers its log types, and what a
+/// SIT entry's type bits carry.  Hot data is zero and hot node is three --
+/// the two this driver's streams append to.
+pub(super) const F2FS_CURSEG_HOT_DATA: u16 = 0;
+pub(super) const F2FS_CURSEG_HOT_NODE: u16 = 3;
+
+/// `SUM_TYPE_DATA` and `SUM_TYPE_NODE`, the footer's two values.
+pub(super) const F2FS_SUM_TYPE_DATA: u8 = 0;
+pub(super) const F2FS_SUM_TYPE_NODE: u8 = 1;
+
+/// The node footer's fields, from the end of a node block backwards:
+/// `struct node_footer` is the last 24 bytes -- `nid`@-24, `ino`@-20,
+/// `flag`@-16, `cp_ver`@-12 (u64), `next_blkaddr`@-4.
+pub(super) const F2FS_NODE_FOOTER_NID_OFF: usize = 4072;
+pub(super) const F2FS_NODE_FOOTER_INO_OFF: usize = 4076;
+pub(super) const F2FS_NODE_FOOTER_CP_VER_OFF: usize = 4084;
+pub(super) const F2FS_NODE_FOOTER_NEXT_OFF: usize = 4092;
 pub(super) const F2FS_CP_VALID_BLOCK_COUNT_OFF: usize = 16;
 pub(super) const F2FS_CP_CKPT_FLAGS_OFF: usize = 132;
+pub(super) const F2FS_CP_PACK_TOTAL_BLOCK_COUNT_OFF: usize = 136;
+pub(super) const F2FS_CP_PACK_START_SUM_OFF: usize = 140;
 pub(super) const F2FS_CP_VALID_NODE_COUNT_OFF: usize = 144;
 pub(super) const F2FS_CP_VALID_INODE_COUNT_OFF: usize = 148;
 pub(super) const F2FS_CP_NEXT_FREE_NID_OFF: usize = 152;
+/// `checksum_offset` at 164: where in the block the CRC word sits, and the
+/// length the CRC covers.  A `mkfs.f2fs` volume puts it at 4092, the block's
+/// last word.
+pub(super) const F2FS_CP_CHECKSUM_OFFSET_OFF: usize = 164;
 
 /// The checkpoint flags the format defines, as `CP_*_FLAG` in the header.
+/// The compact one changes where the pack's NAT journal sits -- the block's
+/// own byte zero instead of after the summary entries -- which is why the
+/// writer reads it before writing a journal.
 pub(super) const F2FS_CP_UMOUNT_FLAG: u32 = 0x0000_0001;
+pub(super) const F2FS_CP_COMPACT_SUM_FLAG: u32 = 0x0000_0004;
 pub(super) const F2FS_CP_NAT_BITS_FLAG: u32 = 0x0000_0080;
 pub(super) const F2FS_CP_LARGE_NAT_BITMAP_FLAG: u32 = 0x0000_0400;
 
@@ -168,9 +217,24 @@ pub(super) const F2FS_ADDRS_PER_INODE: usize = 923;
 /// nid 1's entry is `00 01000000 01000000` and nid 3's is
 /// `00 03000000 00100000`, which is version, inode and block in that order.
 pub(super) const F2FS_NAT_ENTRY_SIZE: usize = 9;
-/// A SIT entry: `vblocks`(2) `valid_map[64]`, which is the format's 66 bytes.
-pub(super) const F2FS_SIT_ENTRY_SIZE: usize = 66;
+/// A SIT entry, as `struct f2fs_sit_entry` packs it: `vblocks`(2)
+/// `valid_map[64]` `mtime`(8) -- **74 bytes**, not the 66 the first version
+/// read.  The eight bytes of mtime at the end are easy to drop because the
+/// driver never reads one, and the cost is silent: a SIT area written at
+/// 66-byte strides misaligns every entry past the first, and `fsck.f2fs`
+/// then reads the volume's own table as an entry whose count says zero
+/// while its bitmap holds three bits -- measured, its self-consistency
+/// assert on the very volume this driver had written.
+pub(super) const F2FS_SIT_ENTRY_SIZE: usize = 74;
 /// NAT entries one block holds.
+/// A checkpoint's NAT journal entry: the NID (4), the node version (1), and
+/// the nine-byte entry the NAT area carries -- thirteen bytes, the stride
+/// both journal forms step.
+pub(super) const F2FS_NAT_JOURNAL_ENTRY_SIZE: usize = 13;
+/// A checkpoint's SIT journal entry: the segment number (4) and the
+/// seventy-four-byte SIT entry -- seventy-eight bytes, `sizeof(struct
+/// sit_journal_entry)`.
+pub(super) const F2FS_SIT_JOURNAL_ENTRY_SIZE: usize = 4 + F2FS_SIT_ENTRY_SIZE;
 pub(super) const F2FS_NAT_ENTRIES_PER_BLOCK: usize = F2FS_DEFAULT_BLOCK_SIZE / F2FS_NAT_ENTRY_SIZE;
 /// The bytes one directory name slot covers, `F2FS_SLOT_LEN`.
 pub(super) const F2FS_SLOT_LEN: usize = 8;

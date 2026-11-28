@@ -32,6 +32,7 @@ use crate::types::NodeKind;
 use crate::types::SecurityDescriptor;
 
 use super::constants::*;
+use super::segment::AllocKind;
 use super::types::*;
 
 /// The volume's internal state, shared between the [`super::F2fsVolume`]
@@ -46,8 +47,15 @@ pub(super) struct F2fsFs {
     pub(super) cp_raw: Mutex<Vec<u8>>,
     pub(super) nat_cache: Mutex<F2fsNatCache>,
     pub(super) sit_cache: Mutex<F2fsSitCache>,
-    pub(super) cur_seg: Mutex<u32>,
-    pub(super) cur_seg_off: Mutex<usize>,
+    /// The active node segment and the next offset in it, then the data
+    /// segment's pair: where the next node block and the next data or
+    /// directory block land.  Both come from the checkpoint's own tables at
+    /// mount -- the format's answer to "where does appending continue" -- and
+    /// go back into the checkpoint at commit.
+    pub(super) cur_node_seg: Mutex<u32>,
+    pub(super) cur_node_off: Mutex<u32>,
+    pub(super) cur_data_seg: Mutex<u32>,
+    pub(super) cur_data_off: Mutex<u32>,
     pub(super) block_buf: Mutex<Vec<u8>>,
     /// Whether the device refused writes to begin with.
     pub(super) read_only: bool,
@@ -55,6 +63,21 @@ pub(super) struct F2fsFs {
     pub(super) dirty_nat: Mutex<alloc::collections::BTreeMap<u32, F2fsNatEntry>>,
     /// Segment numbers changed since the last checkpoint.
     pub(super) dirty_sit: Mutex<Vec<u32>>,
+    /// The compact summary block's data half, as the session builds it: one
+    /// seven-byte entry per block the data stream writes, dense from the
+    /// segment's first block.  A volume made with the compact summary flag
+    /// carries this **inside the checkpoint pack** -- the checker's tree walk
+    /// reads it there -- and the first version wrote the entries to the SSA's
+    /// per-segment position instead, where nothing on a compact volume looks,
+    /// so every data block the tree reached answered a zeroed summary and the
+    /// walk dropped it.
+    pub(super) compact_summaries: Mutex<Vec<u8>>,
+    /// The segments the checkpoint's own active tables name, both streams'
+    /// eight slots each.  A stream that outgrows its segment picks a free one
+    /// that is not here: those segments belong to the format's other logs,
+    /// and writing one without maintaining its slot is a lie the checkpoint
+    /// would carry.
+    pub(super) reserved_segments: Vec<u32>,
     /// The allocator's hint for where to scan next.
     pub(super) next_nid: Mutex<u32>,
 }
@@ -69,9 +92,39 @@ impl F2fsFs {
         let sb = Self::read_superblock(&cache)?;
         let (checkpoint, cp_raw) = Self::read_checkpoint(&cache, &sb)?;
         let nat_cache = Self::init_nat_cache(&cache, &sb)?;
-        let sit_cache = Self::init_sit_cache(&cache, &sb)?;
-        let (cur_seg, cur_off) = Self::find_first_free_segment(&sit_cache);
-        let cur_seg_off = cur_off as usize;
+        let sit_cache = Self::init_sit_cache(&cache, &sb, &checkpoint, &cp_raw)?;
+        let from_journal = sit_cache.from_journal.clone();
+        // The active segments are the checkpoint's own facts, not something
+        // to derive from the SIT: measured on a `mkfs.f2fs` volume, the
+        // checkpoint names node segment 0 with one block spent and data
+        // segment 3 with one spent -- the root's node and its data -- while
+        // the SIT's entries are all zero.  An allocator that asked the SIT
+        // where to append started at the root's own node block and
+        // overwrote it.
+        let cur_node_seg = Mutex::new(checkpoint.cur_node_segno);
+        let cur_node_off = Mutex::new(checkpoint.cur_node_blkoff as u32);
+        let cur_data_seg = Mutex::new(checkpoint.cur_data_segno);
+        let cur_data_off = Mutex::new(checkpoint.cur_data_blkoff as u32);
+        // Both tables, every slot: measured on a `mkfs.f2fs` volume, the
+        // node slots name segments 0, 1 and 2 and the data slots 3, 27 and
+        // 13, and a stream that outgrew its segment and took one of those
+        // would be writing another log's segment without maintaining its
+        // place in the table that names it.
+        let table = |at: usize| -> Vec<u32> {
+            (0..8)
+                .map(|slot| {
+                    let mut word = [0u8; 4];
+                    word.copy_from_slice(&cp_raw[at + slot * 4..at + slot * 4 + 4]);
+                    u32::from_le_bytes(word)
+                })
+                .filter(|segno| *segno != 0xFFFF_FFFF)
+                .collect()
+        };
+        let mut reserved_segments = table(F2FS_CP_CUR_NODE_SEGNO_OFF);
+        reserved_segments.extend(table(F2FS_CP_CUR_DATA_SEGNO_OFF));
+        reserved_segments.sort_unstable();
+        reserved_segments.dedup();
+        let reserved_segments = reserved_segments;
 
         let block_size = sb.block_size();
         let block_buf = Mutex::new(vec![0u8; block_size]);
@@ -85,12 +138,20 @@ impl F2fsFs {
             cp_raw: Mutex::new(cp_raw),
             nat_cache: Mutex::new(nat_cache),
             sit_cache: Mutex::new(sit_cache),
-            cur_seg: Mutex::new(cur_seg),
-            cur_seg_off: Mutex::new(cur_seg_off),
+            cur_node_seg,
+            cur_node_off,
+            cur_data_seg,
+            cur_data_off,
             block_buf,
             read_only,
             dirty_nat: Mutex::new(alloc::collections::BTreeMap::new()),
-            dirty_sit: Mutex::new(Vec::new()),
+            // The segments the journal covered go straight onto the dirty
+            // list: their entries are the journal's, not the area's, and the
+            // first checkpoint has to land them in the area before the
+            // journal it writes stops carrying them.
+            dirty_sit: Mutex::new(from_journal),
+            compact_summaries: Mutex::new(vec![0u8; block_size]),
+            reserved_segments,
             next_nid,
         })
     }
@@ -181,15 +242,29 @@ impl F2fsFs {
         Ok(parse_f2fs_inode(&buf))
     }
 
-    /// Write an inode: append a fresh block to the active segment and move
-    /// the NAT entry, the log-structured way an inode is updated.
+    /// Write an inode: append a fresh node block to the active node segment
+    /// and move the NAT entry, the log-structured way an inode is updated.
+    ///
+    /// The block carries the node footer the format puts at every node
+    /// block's end -- its own NID, the inode that owns it, the checkpoint
+    /// version current at the write -- because a node block without a footer
+    /// is a block no foreign reader can attribute.
     pub(super) fn write_inode(&self, nid: u32, inode: &F2fsInode) -> Result<()> {
         let block_size = self.block_size();
         let mut buf = vec![0u8; block_size];
         write_f2fs_inode(inode, &mut buf);
+        let cp_ver = self.checkpoint.lock().check_ver;
+        buf[F2FS_NODE_FOOTER_NID_OFF..F2FS_NODE_FOOTER_NID_OFF + 4]
+            .copy_from_slice(&nid.to_le_bytes());
+        buf[F2FS_NODE_FOOTER_INO_OFF..F2FS_NODE_FOOTER_INO_OFF + 4]
+            .copy_from_slice(&nid.to_le_bytes());
+        buf[F2FS_NODE_FOOTER_CP_VER_OFF..F2FS_NODE_FOOTER_CP_VER_OFF + 8]
+            .copy_from_slice(&cp_ver.to_le_bytes());
+        buf[F2FS_NODE_FOOTER_NEXT_OFF..F2FS_NODE_FOOTER_NEXT_OFF + 4]
+            .copy_from_slice(&F2FS_NULL_ADDR.to_le_bytes());
 
-        let phys = self.segment_alloc_block(&buf)?;
-        self.nat_update(nid, phys)?;
+        let phys = self.segment_alloc_block(&buf, AllocKind::Node, (nid, 0))?;
+        self.nat_update(nid, phys, nid)?;
 
         Ok(())
     }
@@ -293,7 +368,15 @@ impl F2fsFs {
                     write_f2fs_dir_block(&mut rebuilt, &refs);
                     // The log-structured append: the block's new content goes
                     // to a fresh block, and the inode points at it.
-                    let new_phys = self.segment_alloc_block(&rebuilt)?;
+                    let new_phys = self.segment_alloc_block(
+                        &rebuilt,
+                        AllocKind::Data,
+                        (dir_nid, last_blk_idx as u16),
+                    )?;
+                    // The block this pointer let go of is a data block the
+                    // SIT still counts: invalidate it the way the node moves
+                    // invalidate theirs.
+                    self.invalidate_mapped_block(old_phys);
                     dir_inode.i_addr[last_blk_idx] = new_phys;
                     self.write_inode(dir_nid, &dir_inode)?;
                     return Ok(());
@@ -308,7 +391,8 @@ impl F2fsFs {
         // A fresh block holding the one entry.
         let mut new_block = vec![0u8; block_size];
         write_f2fs_dir_block(&mut new_block, &[(child_nid, name, file_type)]);
-        let new_phys = self.segment_alloc_block(&new_block)?;
+        let new_phys =
+            self.segment_alloc_block(&new_block, AllocKind::Data, (dir_nid, num_blocks as u16))?;
 
         dir_inode.i_addr[num_blocks] = new_phys;
         dir_inode.i_size += block_size as u64;
@@ -352,7 +436,9 @@ impl F2fsFs {
 
             let mut rebuilt = vec![0u8; block_size];
             write_f2fs_dir_block(&mut rebuilt, &kept);
-            let new_phys = self.segment_alloc_block(&rebuilt)?;
+            let new_phys =
+                self.segment_alloc_block(&rebuilt, AllocKind::Data, (dir_nid, blk_idx as u16))?;
+            self.invalidate_mapped_block(old_phys);
             dir_inode.i_addr[blk_idx] = new_phys;
             self.write_inode(dir_nid, &dir_inode)?;
             return Ok(());

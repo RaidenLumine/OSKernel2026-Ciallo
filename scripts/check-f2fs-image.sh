@@ -77,8 +77,11 @@ fi
 
 # The tool's own check of the volume it just made, taken here so a tool that
 # stopped writing the shapes this check needs is reported as that rather than as
-# a driver failure one step later.
-if ! fsck.f2fs -f "$volume" >"$work/fsck-before.log" 2>&1; then
+# a driver failure one step later.  A plain check, not `-f`: the fix pass
+# **rewrites** the volume it walks -- it mirrors the checkpoint and writes the
+# nat_bits table even on a clean one -- and the driver's write half has to run
+# on the volume as the tool left it, not as a checker's repair left it.
+if ! fsck.f2fs "$volume" >"$work/fsck-before.log" 2>&1; then
     cat "$work/fsck-before.log" >&2
     fail "fsck.f2fs does not accept the volume mkfs.f2fs just made"
 fi
@@ -91,6 +94,8 @@ PROTOFIRE_F2FS_IMAGE="$under_test" \
     "$CARGO" test --offline -p fs --lib -- \
     --ignored --exact "f2fs::tests::a_volume_mkfs_f2fs_wrote_is_read" ||
     fail "the driver did not read the volume mkfs.f2fs made"
+
+
 
 # The volume the driver had in hand is still one the tool accepts: `open` must
 # not write.  The driver mounts a copy, so this is the copy it was given.

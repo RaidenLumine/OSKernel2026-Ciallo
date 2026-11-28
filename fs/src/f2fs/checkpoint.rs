@@ -61,14 +61,27 @@ impl F2fsFs {
         };
 
         let buf0 = read_pack(sb.cp_blkaddr)?;
-        let ver0 = read_cp_version(&buf0);
         let buf1 = read_pack(cp2_blkaddr)?;
+        // A pack whose CRC does not verify is not a candidate, which is the
+        // format's own mount rule and the reason a patch without a fresh CRC
+        // cannot sneak through: both copies of a volume this driver wrote
+        // with a stale checksum read as "Can't find valid checkpoint" to
+        // `fsck.f2fs`.
+        let candidate0 = pack_crc_valid(&buf0);
+        let candidate1 = pack_crc_valid(&buf1);
+        let ver0 = read_cp_version(&buf0);
         let ver1 = read_cp_version(&buf1);
 
-        if ver0 >= ver1 {
-            Ok((parse_f2fs_checkpoint(&buf0, 0), buf0))
-        } else {
-            Ok((parse_f2fs_checkpoint(&buf1, 1), buf1))
+        match (candidate0, candidate1) {
+            (true, false) => Ok((parse_f2fs_checkpoint(&buf0, 0), buf0)),
+            (false, true) => Ok((parse_f2fs_checkpoint(&buf1, 1), buf1)),
+            _ => {
+                if ver0 >= ver1 {
+                    Ok((parse_f2fs_checkpoint(&buf0, 0), buf0))
+                } else {
+                    Ok((parse_f2fs_checkpoint(&buf1, 1), buf1))
+                }
+            }
         }
     }
 
@@ -96,25 +109,65 @@ impl F2fsFs {
         let mut cp = self.checkpoint.lock().clone();
         let mut raw = self.cp_raw.lock().clone();
 
-        self.flush_dirty_nat()?;
+        // The entries this checkpoint commits, captured before the flush
+        // moves them into the NAT area: they are also the checkpoint's own
+        // NAT journal, which the next mount reads **before** the area.
+        let journal = self.flush_dirty_nat()?;
         self.flush_dirty_sit()?;
 
         cp.check_ver += 1;
 
         {
+            // The counts the format's checker cross-checks are the ones its
+            // own walk would produce: nodes are the NAT entries whose block
+            // lives in the main area -- the meta nodes a tool points at
+            // block 1 are outside it and not counted, measured against
+            // `fsck.f2fs`'s own nat lookup -- and inodes are those whose
+            // owner is the node itself.
+            let main_blocks =
+                self.sb.main_blkaddr + self.sb.segment_count_main * self.sb.blocks_per_seg();
             let nat = self.nat_cache.lock();
-            let sit = self.sit_cache.lock();
-            cp.valid_node_count = nat
+            let live: Vec<(u32, &F2fsNatEntry)> = nat
                 .entries
                 .iter()
-                .filter(|e| e.block_addr != F2FS_NULL_ADDR)
-                .count() as u32;
+                .enumerate()
+                .filter(|(nid, e)| {
+                    let _ = nid;
+                    e.block_addr != F2FS_NULL_ADDR
+                        && e.block_addr != F2FS_NEW_ADDR
+                        && e.block_addr >= self.sb.main_blkaddr
+                        && e.block_addr < main_blocks
+                })
+                .map(|(nid, e)| (nid as u32, e))
+                .collect();
+            cp.valid_node_count = live.len() as u32;
+            cp.valid_inode_count = live.iter().filter(|(nid, e)| e.ino == *nid).count() as u32;
+            let sit = self.sit_cache.lock();
             cp.valid_block_count = sit.entries.iter().map(|e| e.vblocks as u64).sum();
-            cp.valid_inode_count = cp.valid_node_count;
         }
         cp.next_free_nid = *self.next_nid.lock();
+        // The active segments are the allocator's own position, which is the
+        // checkpoint's to carry: a mount that read none of this started its
+        // allocator where the SIT said, and the SIT on a tool-made volume
+        // says nothing at all.
+        cp.cur_node_segno = *self.cur_node_seg.lock();
+        cp.cur_node_blkoff = *self.cur_node_off.lock() as u16;
+        cp.cur_data_segno = *self.cur_data_seg.lock();
+        cp.cur_data_blkoff = *self.cur_data_off.lock() as u16;
         cp.ckpt_flags = (cp.ckpt_flags & !(F2FS_CP_NAT_BITS_FLAG | F2FS_CP_LARGE_NAT_BITMAP_FLAG))
             | F2FS_CP_UMOUNT_FLAG;
+
+        // Every slot the active tables name has to carry its own SIT type,
+        // because the format's checker validates each one against the slot's
+        // role -- slot one of the data table is warm data (type 1), slot two
+        // cold data (2), and the node table's slots one and two are warm and
+        // cold node (4 and 5).  A `mkfs.f2fs` volume leaves them typed hot
+        // (its entries read `count | type << 10` with type zero), so a mount
+        // that inherits them and writes a checkpoint keeps a table the
+        // checker calls "Incorrect curseg", and it answers that by never
+        // building its SIT bitmap -- measured, every later check then failed
+        // with "SIT bitmap is 0x0".
+        self.type_active_segments();
 
         patch_checkpoint(&cp, &mut raw);
 
@@ -130,6 +183,110 @@ impl F2fsFs {
         for (i, chunk) in raw.chunks(512).enumerate() {
             let lba = self.block_to_lba(cp_blkaddr) + i as u64;
             self.cache.write_through(lba, chunk)?;
+        }
+
+        // The pack's summary blocks carry the checkpoint's **NAT journal** --
+        // the hot entries a mount reads before the NAT area -- and the
+        // journal's home is the first summary block, at
+        // `start + cp_pack_start_sum`.  Its form depends on the summary
+        // layout the volume was made with: compact (`CP_COMPACT_SUM_FLAG`)
+        // keeps the journal at the block's own byte zero, the regular one
+        // after the block's 512 seven-byte summary entries.  The first
+        // version wrote neither, and a mount then read the tool's original
+        // journal -- measured, `nid 3 -> block 4096` out of a journal entry
+        // the tool had written at format time -- and walked a directory
+        // tree that no longer held what the NAT named.
+        // The compact summary block: the NAT journal at its byte zero, the
+        // SIT journal after it, and the data stream's summary entries after
+        // that -- the layout `read_compacted_summaries` walks.  The journal
+        // carries this checkpoint's own hot entries (what a mount reads
+        // before the NAT area), and the data entries are the session's, with
+        // the footer naming the stream.
+        let journal_blk = cp_blkaddr + cp.cp_pack_start_sum;
+        let block_size = self.block_size();
+        let mut journal_buf = vec![0u8; block_size];
+        self.read_fs_block(journal_blk, &mut journal_buf)?;
+        let compact = cp.ckpt_flags & F2FS_CP_COMPACT_SUM_FLAG != 0;
+        let count_at = if compact {
+            0
+        } else {
+            512 * F2FS_SUMMARY_ENTRY_SIZE
+        };
+        journal_buf[count_at..count_at + 2].copy_from_slice(&(journal.len() as u16).to_le_bytes());
+        let mut at = count_at + 2;
+        for (nid, entry) in &journal {
+            journal_buf[at..at + 4].copy_from_slice(&nid.to_le_bytes());
+            journal_buf[at + 4] = 0; // the node version, as the NAT carries
+            journal_buf[at + 5..at + 9].copy_from_slice(&entry.ino.to_le_bytes());
+            journal_buf[at + 9..at + 13].copy_from_slice(&entry.block_addr.to_le_bytes());
+            at += F2FS_NAT_JOURNAL_ENTRY_SIZE;
+        }
+        if compact {
+            // The SIT journal's count goes to zero: every entry it carried has
+            // been written into the SIT area above, and a journal that still
+            // named the old values would override the area it no longer
+            // agrees with.  This is the format's own clean-checkpoint shape.
+            journal_buf[F2FS_SUM_JOURNAL_SIZE..F2FS_SUM_JOURNAL_SIZE + 2]
+                .copy_from_slice(&0u16.to_le_bytes());
+            let entries_at = 2 * F2FS_SUM_JOURNAL_SIZE;
+            journal_buf[entries_at..entries_at + block_size - entries_at - F2FS_SUM_FOOTER_SIZE]
+                .copy_from_slice(
+                    &self.compact_summaries.lock()
+                        [..block_size - entries_at - F2FS_SUM_FOOTER_SIZE],
+                );
+            journal_buf[block_size - F2FS_SUM_FOOTER_SIZE] = F2FS_SUM_TYPE_DATA;
+        }
+        {
+            let lba = self.block_to_lba(journal_blk);
+            for (i, chunk) in journal_buf.chunks(512).enumerate() {
+                self.cache.write_through(lba + i as u64, chunk)?;
+            }
+        }
+
+        // The pack carries the active segments' summary blocks at positions
+        // `sum_blk_addr` names -- the hot data summary at the pack's
+        // `total - 7`th block and the hot node summary three later -- and
+        // the format's checker reads them THERE, from the pack it mounted,
+        // when it walks the tree's data blocks.  They are the SSA blocks the
+        // session maintained, copied under the pack's own CRC.
+        let total = read_word_from(&raw, F2FS_CP_PACK_TOTAL_BLOCK_COUNT_OFF);
+        let block_size = self.block_size();
+        // The positions are the format's own arithmetic -- `sum_blk_addr`:
+        // start + total - 7 for the hot data summary and start + total - 4
+        // for the hot node one -- and they hold for the compact pack (total
+        // six, whose hot data slot lands one block before the checkpoint
+        // itself) as well as the full one.  Measured: a tool-made volume
+        // with total six left the stamps unwritten under a `total >= 7`
+        // guard, and the checker's tree walk then read zeroed summaries.
+        if total >= 5 {
+            let hot_data = self.sb.ssa_blkaddr + *self.cur_data_seg.lock();
+            let hot_node = self.sb.ssa_blkaddr + *self.cur_node_seg.lock();
+            let mut summary = vec![0u8; block_size];
+            self.read_fs_block(hot_data, &mut summary)?;
+            let at = self.block_to_lba(cp_blkaddr + total - 7);
+            for (i, chunk) in summary.chunks(512).enumerate() {
+                self.cache.write_through(at + i as u64, chunk)?;
+            }
+            self.read_fs_block(hot_node, &mut summary)?;
+            let at = self.block_to_lba(cp_blkaddr + total - 4);
+            for (i, chunk) in summary.chunks(512).enumerate() {
+                self.cache.write_through(at + i as u64, chunk)?;
+            }
+        }
+
+        // The pack's last block is the checkpoint's own mirror: the same
+        // bytes, and `fsck.f2fs` refuses a pack whose mirror's checkpoint
+        // version disagrees with the head's.  Measured on a volume the tool
+        // made: the pack ends with a copy of the block it began with, and a
+        // writer that replaced only the head left a mirror carrying the
+        // previous session's version, which reads as "Can't find valid
+        // checkpoint" no matter how sound the head's bytes are.
+        let pack_blocks = read_word_from(&raw, F2FS_CP_PACK_TOTAL_BLOCK_COUNT_OFF) as u64;
+        if pack_blocks > 1 {
+            let mirror = self.block_to_lba(cp_blkaddr + pack_blocks as u32 - 1);
+            for (i, chunk) in raw.chunks(512).enumerate() {
+                self.cache.write_through(mirror + i as u64, chunk)?;
+            }
         }
 
         *self.checkpoint.lock() = cp;
@@ -170,11 +327,14 @@ impl F2fsFs {
         let mut buf = vec![0u8; block_size];
 
         for segno in dirty {
-            let sit_block_idx = segno as usize / entries_per_block;
+            // The SIT entry's index counts from `segment0_blkaddr`, the
+            // reason `main_seg_to_sit_index` exists.
+            let sit_index = self.sb.main_seg_to_sit_index(segno) as usize;
+            let sit_block_idx = sit_index / entries_per_block;
             let sit_block = self.sb.sit_blkaddr + sit_block_idx as u32;
             self.read_fs_block(sit_block, &mut buf)?;
 
-            let entry_off = (segno as usize % entries_per_block) * F2FS_SIT_ENTRY_SIZE;
+            let entry_off = (sit_index % entries_per_block) * F2FS_SIT_ENTRY_SIZE;
             {
                 let sit = self.sit_cache.lock();
                 if let Some(entry) = sit.entries.get(segno as usize) {
@@ -187,7 +347,7 @@ impl F2fsFs {
         Ok(())
     }
 
-    fn flush_dirty_nat(&self) -> Result<()> {
+    fn flush_dirty_nat(&self) -> Result<Vec<(u32, F2fsNatEntry)>> {
         let dirty: Vec<(u32, F2fsNatEntry)> = {
             let mut guard = self.dirty_nat.lock();
             let entries: Vec<_> = guard.iter().map(|(k, v)| (*k, *v)).collect();
@@ -196,7 +356,7 @@ impl F2fsFs {
         };
 
         if dirty.is_empty() {
-            return Ok(());
+            return Ok(dirty);
         }
 
         let block_size = self.block_size();
@@ -214,7 +374,7 @@ impl F2fsFs {
             self.write_fs_block(nat_block, &buf)?;
         }
 
-        Ok(())
+        Ok(dirty)
     }
 
     /// Build the NAT cache from the NAT area, and nothing else.
@@ -268,7 +428,12 @@ impl F2fsFs {
     /// picked "segment 2" of two and wrote at an LBA one block past the
     /// device's end.  The allocator's segment-zero fallback is for a main
     /// area that is genuinely full, not for a table longer than its area.
-    pub(super) fn init_sit_cache(cache: &BlockCache, sb: &F2fsSuperblock) -> Result<F2fsSitCache> {
+    pub(super) fn init_sit_cache(
+        cache: &BlockCache,
+        sb: &F2fsSuperblock,
+        cp: &F2fsCheckpoint,
+        cp_raw: &[u8],
+    ) -> Result<F2fsSitCache> {
         let block_size = sb.block_size();
         let sector_count = block_size / 512;
 
@@ -276,7 +441,12 @@ impl F2fsFs {
         let entries_per_block = block_size / F2FS_SIT_ENTRY_SIZE;
         let sit_blocks = sb.sit_blocks() as usize;
 
-        let total_entries = sb.segment_count_main as usize;
+        // The SIT's entries number every segment counted from
+        // `segment0_blkaddr` -- the meta segments' entries come first and the
+        // main area's start at `(main - seg0) / blocks_per_seg` -- and the
+        // cache holds all of them, because the journal and the checker index
+        // the whole table.
+        let total_entries = sb.sit_total_entries() as usize;
         let mut entries = Vec::with_capacity(total_entries);
 
         for blk in 0..sit_blocks {
@@ -300,6 +470,15 @@ impl F2fsFs {
 
         entries.truncate(total_entries);
 
+        // The checkpoint's SIT journal is applied over the area, and on a
+        // volume `mkfs.f2fs` made it is where the truth lives: measured, the
+        // tool leaves the SIT **area** entirely zeroed and records the root's
+        // node and data blocks in its journal -- six entries at the compact
+        // summary block's byte 507, seventy-eight bytes each.  A mount that
+        // read only the area built an empty cache, and the first flush then
+        // wrote zeroes over the tool's own record of what is live.
+        let from_journal = apply_sit_journal(sb, cp, cp_raw, &mut entries);
+
         let mut free_segments = Vec::new();
         for (i, entry) in entries.iter().enumerate() {
             if entry.vblocks == 0 {
@@ -310,18 +489,8 @@ impl F2fsFs {
         Ok(F2fsSitCache {
             entries,
             free_segments,
+            from_journal,
         })
-    }
-
-    /// The first free segment, for the append writes to land in.
-    pub(super) fn find_first_free_segment(sit_cache: &F2fsSitCache) -> (u32, u16) {
-        if let Some(&segno) = sit_cache.free_segments.first() {
-            (segno, 0)
-        } else {
-            // No fully free segment: fall back to segment zero's start,
-            // whose write fails the way a full volume should.
-            (0, 0)
-        }
     }
 
     /// Write the superblock back to block zero.
@@ -372,8 +541,79 @@ fn read_cp_version(raw: &[u8]) -> u64 {
     ])
 }
 
+/// The checkpoint block's CRC, as `f2fs-tools` computes it: a table-driven
+/// CRC-32, polynomial `0xEDB88320`, **seeded with the format's magic** rather
+/// than the usual all-ones, over the block's first `checksum_offset` bytes,
+/// stored little-endian at that offset.  Measured against a volume
+/// `mkfs.f2fs` wrote: the tool's own stored word is this function's answer,
+/// and the first version left the tool's old word standing after a patch,
+/// so `fsck.f2fs` refused the volume with `Invalid CP CRC` before it read
+/// anything the write had put there.
+fn f2fs_crc32(crc: u32, data: &[u8]) -> u32 {
+    let mut table = [0u32; 256];
+    let mut index = 0usize;
+    while index < 256 {
+        let mut c = index as u32;
+        for _ in 0..8 {
+            c = if c & 1 != 0 {
+                0xEDB8_8320 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
+        }
+        table[index] = c;
+        index += 1;
+    }
+    let mut crc = crc;
+    for &byte in data {
+        crc = table[((crc ^ byte as u32) & 0xFF) as usize] ^ (crc >> 8);
+    }
+    crc
+}
+
+/// The magic the checkpoint's CRC is seeded with, `F2FS_SUPER_MAGIC`.
+const F2FS_CRC_SEED: u32 = 0xF2F5_2010;
+
+/// A pack's own CRC word, read from `checksum_offset`, or the CRC the pack
+/// should carry.
+fn pack_checksum(raw: &[u8]) -> Option<u32> {
+    let offset = read_word_from(raw, F2FS_CP_CHECKSUM_OFFSET_OFF) as usize;
+    if offset == 0 || offset + 4 > raw.len() {
+        return None;
+    }
+    Some(u32::from_le_bytes([
+        raw[offset],
+        raw[offset + 1],
+        raw[offset + 2],
+        raw[offset + 3],
+    ]))
+}
+
+fn read_word_from(raw: &[u8], off: usize) -> u32 {
+    u32::from_le_bytes([raw[off], raw[off + 1], raw[off + 2], raw[off + 3]])
+}
+
+/// Whether a pack's stored CRC is the one its bytes compute to.
+fn pack_crc_valid(raw: &[u8]) -> bool {
+    match (pack_checksum(raw), pack_checksum_offset(raw)) {
+        (Some(stored), Some(offset)) => f2fs_crc32(F2FS_CRC_SEED, &raw[..offset]) == stored,
+        _ => false,
+    }
+}
+
+fn pack_checksum_offset(raw: &[u8]) -> Option<usize> {
+    let offset = read_word_from(raw, F2FS_CP_CHECKSUM_OFFSET_OFF) as usize;
+    if offset == 0 || offset + 4 > raw.len() {
+        None
+    } else {
+        Some(offset)
+    }
+}
+
 /// Patch the driver's own checkpoint fields into a pack's raw bytes, leaving
-/// every byte the driver does not own exactly as it was.
+/// every byte the driver does not own exactly as it was -- and the CRC the
+/// patched bytes now compute to, because the old word is the previous
+/// content's.
 fn patch_checkpoint(cp: &F2fsCheckpoint, raw: &mut [u8]) {
     raw[F2FS_CP_CHECK_VER_OFF..F2FS_CP_CHECK_VER_OFF + 8]
         .copy_from_slice(&cp.check_ver.to_le_bytes());
@@ -385,8 +625,114 @@ fn patch_checkpoint(cp: &F2fsCheckpoint, raw: &mut [u8]) {
         (F2FS_CP_VALID_NODE_COUNT_OFF, cp.valid_node_count),
         (F2FS_CP_VALID_INODE_COUNT_OFF, cp.valid_inode_count),
         (F2FS_CP_NEXT_FREE_NID_OFF, cp.next_free_nid),
+        (F2FS_CP_CUR_NODE_SEGNO_OFF, cp.cur_node_segno),
+        (F2FS_CP_CUR_DATA_SEGNO_OFF, cp.cur_data_segno),
+        (F2FS_CP_PACK_START_SUM_OFF, cp.cp_pack_start_sum),
     ];
     for (off, value) in words {
         raw[off..off + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    raw[F2FS_CP_CUR_NODE_BLKOFF_OFF..F2FS_CP_CUR_NODE_BLKOFF_OFF + 2]
+        .copy_from_slice(&cp.cur_node_blkoff.to_le_bytes());
+    raw[F2FS_CP_CUR_DATA_BLKOFF_OFF..F2FS_CP_CUR_DATA_BLKOFF_OFF + 2]
+        .copy_from_slice(&cp.cur_data_blkoff.to_le_bytes());
+
+    // The checksum covers everything before it, so it is the last word the
+    // patch writes.
+    if let Some(offset) = pack_checksum_offset(raw) {
+        let crc = f2fs_crc32(F2FS_CRC_SEED, &raw[..offset]);
+        raw[offset..offset + 4].copy_from_slice(&crc.to_le_bytes());
+    }
+}
+
+/// Apply the checkpoint's SIT journal over the cache the area filled.
+///
+/// The journal lives in the pack's first summary block: its count at the
+/// block's byte zero on a compact volume (after the 512 seven-byte summary
+/// entries otherwise), and its entries -- segment number, then the whole
+/// seventy-four-byte SIT entry -- stepping seventy-eight bytes from there.
+/// Each entry is the newer fact than the area's, which is why it wins.
+fn apply_sit_journal(
+    sb: &F2fsSuperblock,
+    _cp: &F2fsCheckpoint,
+    cp_raw: &[u8],
+    entries: &mut [F2fsSitEntry],
+) -> alloc::vec::Vec<u32> {
+    let block_size = sb.block_size();
+    let mut covered = alloc::vec::Vec::new();
+    let start = (read_word_from(cp_raw, F2FS_CP_PACK_START_SUM_OFF) as usize) * block_size;
+    if start >= cp_raw.len() {
+        return covered;
+    }
+    let compact = read_word_from(cp_raw, F2FS_CP_CKPT_FLAGS_OFF) & F2FS_CP_COMPACT_SUM_FLAG != 0;
+    let count_at = start
+        + if compact {
+            0
+        } else {
+            512 * F2FS_SUMMARY_ENTRY_SIZE
+        };
+    if count_at + 2 > cp_raw.len() {
+        return covered;
+    }
+    let count = read_half_from(cp_raw, count_at) as usize;
+    let mut at = count_at + 2;
+    for _ in 0..count {
+        if at + F2FS_SIT_JOURNAL_ENTRY_SIZE > cp_raw.len() {
+            return covered;
+        }
+        let segno = read_word_from(cp_raw, at) as usize;
+        if segno < entries.len() {
+            entries[segno] = parse_sit_entry(&cp_raw[at + 4..at + F2FS_SIT_JOURNAL_ENTRY_SIZE]);
+            covered.push(segno as u32);
+        }
+        at += F2FS_SIT_JOURNAL_ENTRY_SIZE;
+    }
+    covered
+}
+
+fn read_half_from(raw: &[u8], off: usize) -> u16 {
+    u16::from_le_bytes([raw[off], raw[off + 1]])
+}
+
+impl F2fsFs {
+    /// Stamp each slot the checkpoint's active tables name with its SIT type,
+    /// and mark every one of them dirty so the checkpoint writes it.
+    ///
+    /// The slots are the format's six log roles in their own order: the data
+    /// table's three are hot(0), warm(1) and cold(2) data, and the node
+    /// table's are hot(3), warm(4) and cold(5) node.  A slot pointing at no
+    /// segment is skipped.
+    fn type_active_segments(&self) {
+        let mut targets: alloc::vec::Vec<(u32, u16)> = alloc::vec::Vec::new();
+        // The three data slots then the three node slots, read from the pack
+        // the session mounted; each slot's type is its index in the format's
+        // own enum.
+        let raw = self.cp_raw.lock();
+        for (i, base) in [
+            (0usize, F2FS_CP_CUR_DATA_SEGNO_OFF),
+            (1, F2FS_CP_CUR_DATA_SEGNO_OFF + 4),
+            (2, F2FS_CP_CUR_DATA_SEGNO_OFF + 8),
+            (3, F2FS_CP_CUR_NODE_SEGNO_OFF),
+            (4, F2FS_CP_CUR_NODE_SEGNO_OFF + 4),
+            (5, F2FS_CP_CUR_NODE_SEGNO_OFF + 8),
+        ] {
+            let segno = read_word_from(&raw, base);
+            if segno == 0xFFFF_FFFF {
+                continue;
+            }
+            targets.push((segno, i as u16));
+        }
+        drop(raw);
+        let mut sit = self.sit_cache.lock();
+        let mut dirty = self.dirty_sit.lock();
+        for (segno, seg_type) in targets {
+            let idx = self.sb.main_seg_to_sit_index(segno) as usize;
+            if idx < sit.entries.len() {
+                sit.entries[idx].set_type(seg_type);
+                if !dirty.contains(&segno) {
+                    dirty.push(segno);
+                }
+            }
+        }
     }
 }

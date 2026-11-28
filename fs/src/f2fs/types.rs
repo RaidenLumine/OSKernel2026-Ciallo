@@ -108,6 +108,22 @@ impl F2fsSuperblock {
     pub(super) fn sit_blocks(&self) -> u32 {
         (self.segment_count_sit >> 1) * self.blocks_per_seg()
     }
+
+    /// The SIT entry index of a **main-area** segment: the table is indexed
+    /// by the segment's own number in the main area, which is what the
+    /// checkpoint's SIT journal names and what `fsck.f2fs` compares against.
+    /// Measured: the journal on a `mkfs.f2fs` volume names segments 0, 1, 2,
+    /// 3, 27 and 13 for a volume whose root's node is the main area's block
+    /// zero and whose root's data block sits in its segment 3.
+    pub(super) fn main_seg_to_sit_index(&self, segno: u32) -> u32 {
+        segno
+    }
+
+    /// The total SIT entries the volume's table covers: one per main-area
+    /// segment.
+    pub(super) fn sit_total_entries(&self) -> u32 {
+        self.segment_count_main
+    }
 }
 
 /// A little-endian word read from `raw` at `off`.
@@ -250,13 +266,29 @@ pub(super) fn write_nat_entry(entry: &F2fsNatEntry, raw: &mut [u8]) {
 /// hold valid data.
 #[derive(Debug, Clone)]
 pub(super) struct F2fsSitEntry {
-    /// How many blocks of this segment are valid.
+    /// How many blocks of this segment are valid -- the word's low ten bits.
+    /// The high six carry the segment type (`GET_SIT_TYPE`): a tool-made
+    /// volume's words name their segments hot node, warm data and the rest,
+    /// and a writer that read the whole word as a count and wrote it back
+    /// whole also **rewrote the type to hot node** on a data segment.
     pub(super) vblocks: u16,
+    /// The segment type, the word's high six bits, preserved on write-back.
+    pub(super) seg_type: u16,
     /// One bit per block, sixty-four bytes for a 512-block segment.
     pub(super) valid_map: [u8; 64],
 }
 
+/// The mask the format puts on the SIT word's low bits: ten of them, enough
+/// to count a full segment's blocks.
+pub(super) const F2FS_SIT_VBLOCKS_MASK: u16 = 0x03FF;
+
 impl F2fsSitEntry {
+    /// The segment type the SIT word's high bits carry, as the format's
+    /// `CURSEG_*` numbers it: hot node 0, warm node 1, cold node 2, hot data
+    /// 3, warm data 4, cold data 5.
+    pub(super) fn set_type(&mut self, seg_type: u16) {
+        self.seg_type = seg_type;
+    }
     /// Whether the block at `offset` within the segment is valid.
     pub(super) fn is_valid(&self, offset: u16) -> bool {
         let byte = self.valid_map[offset as usize / 8];
@@ -265,6 +297,7 @@ impl F2fsSitEntry {
 
     /// Mark the block at `offset` valid.
     pub(super) fn mark_valid(&mut self, offset: u16) {
+        let _ = self.seg_type;
         let idx = offset as usize / 8;
         let bit = offset % 8;
         if (self.valid_map[idx] >> bit) & 1 == 0 {
@@ -284,17 +317,26 @@ impl F2fsSitEntry {
     }
 }
 
-/// Parse a SIT entry from sixty-six raw bytes.
+/// Parse a SIT entry from the seventy-four raw bytes the format packs it
+/// in -- `vblocks`, the valid map, and eight bytes of mtime the driver does
+/// not carry.
 pub(super) fn parse_sit_entry(raw: &[u8]) -> F2fsSitEntry {
-    let vblocks = u16::from_le_bytes([raw[0], raw[1]]);
+    let word = u16::from_le_bytes([raw[0], raw[1]]);
     let mut valid_map = [0u8; 64];
     valid_map.copy_from_slice(&raw[2..66]);
-    F2fsSitEntry { vblocks, valid_map }
+    F2fsSitEntry {
+        vblocks: word & F2FS_SIT_VBLOCKS_MASK,
+        seg_type: word >> 10,
+        valid_map,
+    }
 }
 
-/// Serialise a SIT entry into sixty-six bytes.
+/// Serialise a SIT entry's own two fields into the seventy-four-byte slot;
+/// the mtime bytes at the end belong to the volume and stay as the caller
+/// read them.
 pub(super) fn write_sit_entry(entry: &F2fsSitEntry, raw: &mut [u8]) {
-    raw[0..2].copy_from_slice(&entry.vblocks.to_le_bytes());
+    let word = (entry.seg_type << 10) | (entry.vblocks & F2FS_SIT_VBLOCKS_MASK);
+    raw[0..2].copy_from_slice(&word.to_le_bytes());
     raw[2..66].copy_from_slice(&entry.valid_map);
 }
 
@@ -327,6 +369,16 @@ pub(super) struct F2fsCheckpoint {
     pub(super) valid_inode_count: u32,
     /// The allocator's hint for the next free NID.
     pub(super) next_free_nid: u32,
+    /// The active node segment and how far into it the last session wrote,
+    /// then the data segment's pair.  The mount continues from here; the
+    /// checkpoint commits it.
+    pub(super) cur_node_segno: u32,
+    pub(super) cur_node_blkoff: u16,
+    pub(super) cur_data_segno: u32,
+    pub(super) cur_data_blkoff: u16,
+    /// Where the pack's summary blocks start, in blocks from the pack's
+    /// head -- the NAT journal's home.
+    pub(super) cp_pack_start_sum: u32,
     /// Which checkpoint copy (0 or 1) won.
     pub(super) cp_copy: u8,
 }
@@ -342,6 +394,11 @@ pub(super) fn parse_f2fs_checkpoint(raw: &[u8], cp_copy: u8) -> F2fsCheckpoint {
         valid_node_count: read_word(raw, F2FS_CP_VALID_NODE_COUNT_OFF),
         valid_inode_count: read_word(raw, F2FS_CP_VALID_INODE_COUNT_OFF),
         next_free_nid: read_word(raw, F2FS_CP_NEXT_FREE_NID_OFF),
+        cp_pack_start_sum: read_word(raw, F2FS_CP_PACK_START_SUM_OFF),
+        cur_node_segno: read_word(raw, F2FS_CP_CUR_NODE_SEGNO_OFF),
+        cur_node_blkoff: read_half(raw, F2FS_CP_CUR_NODE_BLKOFF_OFF),
+        cur_data_segno: read_word(raw, F2FS_CP_CUR_DATA_SEGNO_OFF),
+        cur_data_blkoff: read_half(raw, F2FS_CP_CUR_DATA_BLKOFF_OFF),
         cp_copy,
     }
 }
@@ -361,6 +418,11 @@ pub(super) fn write_f2fs_checkpoint(cp: &F2fsCheckpoint, raw: &mut [u8]) {
     write_word(raw, F2FS_CP_VALID_NODE_COUNT_OFF, cp.valid_node_count);
     write_word(raw, F2FS_CP_VALID_INODE_COUNT_OFF, cp.valid_inode_count);
     write_word(raw, F2FS_CP_NEXT_FREE_NID_OFF, cp.next_free_nid);
+    write_word(raw, F2FS_CP_PACK_START_SUM_OFF, cp.cp_pack_start_sum);
+    write_word(raw, F2FS_CP_CUR_NODE_SEGNO_OFF, cp.cur_node_segno);
+    write_half(raw, F2FS_CP_CUR_NODE_BLKOFF_OFF, cp.cur_node_blkoff);
+    write_word(raw, F2FS_CP_CUR_DATA_SEGNO_OFF, cp.cur_data_segno);
+    write_half(raw, F2FS_CP_CUR_DATA_BLKOFF_OFF, cp.cur_data_blkoff);
 }
 
 // the inode
@@ -606,6 +668,89 @@ pub(super) fn parse_f2fs_dir_entries(data: &[u8]) -> Vec<F2fsDirEntry> {
     entries
 }
 
+/// The directory hash the format stores with every entry, as the kernel's
+/// `f2fs_dentry_hash` computes it: a TEA round over four-byte runs of the
+/// name, seeded `0x67452301..`, the low word answering.  The dot entries
+/// carry zero -- `F2FS_DOT_HASH` -- and a real name carries this: measured
+/// against `fsck.f2fs`, which named `0x5107c3f3` for a nine-byte name this
+/// driver had stored with a zero.
+pub(super) fn dentry_hash(name: &[u8]) -> u32 {
+    const DELTA: u32 = 0x9E37_79B9;
+
+    fn str2hashbuf(msg: &[u8], len: usize, num: usize) -> [u32; 4] {
+        let mut pad = (len as u32) | ((len as u32) << 8);
+        pad |= pad << 16;
+        let mut buf = [pad; 4];
+        let mut val = pad;
+        let mut at = 0usize;
+        let mut filled = 0usize;
+        // The reference decrements its slot count as it fills and again
+        // after, so the tail's fill runs in signed arithmetic: a name that
+        // fills every slot exactly leaves the count at zero and the two
+        // post-loop writes do not run.
+        let mut remaining = num as i64;
+        let take = len.min(num * 4);
+        while at < take {
+            if at % 4 == 0 {
+                val = pad;
+            }
+            val = (msg[at] as u32).wrapping_add(val << 8);
+            if at % 4 == 3 {
+                buf[filled] = val;
+                filled += 1;
+                remaining -= 1;
+                val = pad;
+            }
+            at += 1;
+        }
+        remaining -= 1;
+        if remaining >= 0 {
+            buf[filled] = val;
+            filled += 1;
+        }
+        while {
+            remaining -= 1;
+            remaining >= 0
+        } {
+            buf[filled] = pad;
+            filled += 1;
+        }
+        buf
+    }
+
+    fn tea_transform(buf: &mut [u32; 4], inp: &[u32; 4]) {
+        let mut sum = 0u32;
+        let (mut b0, mut b1) = (buf[0], buf[1]);
+        let (a, b, c, d) = (inp[0], inp[1], inp[2], inp[3]);
+        for _ in 0..16 {
+            sum = sum.wrapping_add(DELTA);
+            b0 = b0.wrapping_add(
+                ((b1 << 4).wrapping_add(a)) ^ b1.wrapping_add(sum) ^ ((b1 >> 5).wrapping_add(b)),
+            );
+            b1 = b1.wrapping_add(
+                ((b0 << 4).wrapping_add(c)) ^ b0.wrapping_add(sum) ^ ((b0 >> 5).wrapping_add(d)),
+            );
+        }
+        buf[0] = buf[0].wrapping_add(b0);
+        buf[1] = buf[1].wrapping_add(b1);
+    }
+
+    let mut buf = [0x6745_2301u32, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476];
+    let full = name;
+    let mut at = 0usize;
+    let mut len = full.len();
+    loop {
+        let inp = str2hashbuf(&full[at..], len, 4);
+        tea_transform(&mut buf, &inp);
+        at += 16;
+        if len <= 16 {
+            break;
+        }
+        len -= 16;
+    }
+    buf[0]
+}
+
 /// Serialise a whole directory block holding `entries`, answering the bytes.
 ///
 /// The block is written from scratch rather than appended to: the format's slot
@@ -628,6 +773,14 @@ pub(super) fn write_f2fs_dir_block(data: &mut [u8], entries: &[(u32, &str, u8)])
         }
         data[slot / 8] |= 1 << (slot % 8);
         let at = geometry.entries_offset + slot * 11;
+        // The hash the format stores with the entry: zero for the dot
+        // entries, the TEA hash of the name for everything else.
+        let hash = if *name == "." || *name == ".." {
+            0u32
+        } else {
+            dentry_hash(&name_bytes[..name_len])
+        };
+        data[at..at + 4].copy_from_slice(&hash.to_le_bytes());
         data[at + 4..at + 8].copy_from_slice(&ino.to_le_bytes());
         data[at + 8..at + 10].copy_from_slice(&(name_len as u16).to_le_bytes());
         data[at + 10] = *file_type;
@@ -657,4 +810,10 @@ pub(super) struct F2fsNatCache {
 pub(super) struct F2fsSitCache {
     pub(super) entries: Vec<F2fsSitEntry>,
     pub(super) free_segments: Vec<u32>,
+    /// The segments the checkpoint's SIT journal covered at mount.  Their
+    /// entries live in the journal rather than in the area, so the first
+    /// checkpoint this session commits has to write them into the area --
+    /// otherwise the area keeps whatever stale bytes it had and the journal
+    /// it no longer carries loses the only copy.
+    pub(super) from_journal: Vec<u32>,
 }

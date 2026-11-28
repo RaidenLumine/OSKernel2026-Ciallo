@@ -9,6 +9,7 @@ use abi::Result;
 
 use super::constants::*;
 use super::fs::F2fsFs;
+use super::segment::AllocKind;
 
 impl F2fsFs {
     /// Write data to a file at `offset`.
@@ -66,7 +67,8 @@ impl F2fsFs {
                     .copy_from_slice(&data[data_pos..data_pos + copy_len]);
             }
 
-            let new_phys = self.segment_alloc_block(&buf[..])?;
+            let new_phys =
+                self.segment_alloc_block(&buf[..], AllocKind::Data, (nid, blk_idx as u16))?;
             *addr_slot = new_phys;
 
             data_pos += seg_len;
@@ -76,7 +78,16 @@ impl F2fsFs {
             inode.i_size = end_pos;
         }
 
-        inode.i_blocks = inode.i_size.div_ceil(512);
+        // The block count is the node's own block plus every data block the
+        // pointer array maps, in 4 KiB units -- the format counts the node
+        // itself, measured on a `mkfs.f2fs` volume whose one-block file
+        // carries two.
+        let mapped = inode
+            .i_addr
+            .iter()
+            .filter(|addr| **addr != F2FS_NULL_ADDR && **addr != F2FS_NEW_ADDR)
+            .count() as u64;
+        inode.i_blocks = 1 + mapped;
 
         self.write_inode(nid, &inode)?;
 

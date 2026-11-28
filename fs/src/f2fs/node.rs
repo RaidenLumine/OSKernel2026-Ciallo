@@ -32,7 +32,7 @@ impl F2fsFs {
                 && entry.block_addr == F2FS_NULL_ADDR
             {
                 drop(nat);
-                self.nat_update(nid, F2FS_NEW_ADDR)?;
+                self.nat_update(nid, F2FS_NEW_ADDR, 0)?;
                 return Ok(nid);
             }
 
@@ -48,7 +48,7 @@ impl F2fsFs {
     /// Free a NID, and point the allocator's hint at it so it is reused
     /// soon.
     pub(super) fn nat_free_nid(&self, nid: u32) -> Result<()> {
-        self.nat_update(nid, F2FS_NULL_ADDR)?;
+        self.nat_update(nid, F2FS_NULL_ADDR, 0)?;
         let mut next = self.next_nid.lock();
         if nid < *next {
             *next = nid;
@@ -56,13 +56,30 @@ impl F2fsFs {
         Ok(())
     }
 
-    /// Point `nid`'s NAT entry at `block_addr`, in the cache now and in the
-    /// dirty set for the checkpoint that will land it.
-    pub(super) fn nat_update(&self, nid: u32, block_addr: u32) -> Result<()> {
+    /// Point `nid`'s NAT entry at `block_addr`, owned by `ino`, in the cache
+    /// now and in the dirty set for the checkpoint that will land it.
+    ///
+    /// The format's NAT entry carries the owning inode next to the address,
+    /// and a foreign reader checks the pair -- the first version wrote zero
+    /// for every entry it moved, which on a `mkfs.f2fs` volume is a NAT that
+    /// claims the root's node belongs to no inode.
+    ///
+    /// The block the entry moves **from** is invalidated here: a
+    /// log-structured write replaces the node block, and the SIT's valid bits
+    /// for the old one have to fall, or the volume's own table counts a block
+    /// the tree no longer reaches -- measured, `fsck.f2fs` read the root's
+    /// first node as valid after the write had moved it.
+    pub(super) fn nat_update(&self, nid: u32, block_addr: u32, ino: u32) -> Result<()> {
         {
             let mut nat = self.nat_cache.lock();
             if (nid as usize) < nat.entries.len() {
+                let old = nat.entries[nid as usize].block_addr;
                 nat.entries[nid as usize].block_addr = block_addr;
+                nat.entries[nid as usize].ino = ino;
+                drop(nat);
+                if old != block_addr {
+                    self.invalidate_mapped_block(old);
+                }
             } else {
                 return Err(Error::NotFound);
             }
@@ -70,7 +87,7 @@ impl F2fsFs {
 
         {
             let mut dirty = self.dirty_nat.lock();
-            dirty.insert(nid, F2fsNatEntry { block_addr, ino: 0 });
+            dirty.insert(nid, F2fsNatEntry { block_addr, ino });
         }
 
         Ok(())

@@ -228,12 +228,16 @@ impl crate::filesystem::FileSystem for F2fsVolume {
             &[(dir_nid, ".", F2FS_FT_DIR), (parent_nid, "..", F2FS_FT_DIR)],
         );
 
-        let data_phys = self.fs.segment_alloc_block(&data_block)?;
+        let data_phys = self.fs.segment_alloc_block(
+            &data_block,
+            crate::f2fs::segment::AllocKind::Data,
+            (dir_nid, 0),
+        )?;
 
         let mut dir_inode = empty_inode(F2FS_S_IFDIR | 0o755);
         dir_inode.i_links = 2;
         dir_inode.i_size = block_size as u64;
-        dir_inode.i_blocks = (block_size as u64).div_ceil(512);
+        dir_inode.i_blocks = 2; // the node's own block, plus the one it maps
         dir_inode.i_addr[0] = data_phys;
 
         self.fs.write_inode(dir_nid, &dir_inode)?;
@@ -440,7 +444,7 @@ impl VNode for F2VNode {
         }
 
         inode.i_size = length;
-        inode.i_blocks = length.div_ceil(512);
+        inode.i_blocks = 1 + length.div_ceil(self.fs.block_size() as u64);
         self.fs.write_inode(self.nid, &inode)?;
         *self.inode.lock() = inode;
         Ok(())
@@ -481,7 +485,9 @@ fn empty_inode(mode: u16) -> F2fsInode {
         i_gid: 0,
         i_links: 1,
         i_size: 0,
-        i_blocks: 0,
+        // The node's own block: an inode always holds one, even with no
+        // data mapped yet.
+        i_blocks: 1,
         i_atime: 0,
         i_ctime: 0,
         i_mtime: 0,

@@ -493,3 +493,58 @@ fn a_volume_mkfs_f2fs_wrote_is_read() {
         assert_eq!(namelen, expected.len(), "slot {slot}'s name length");
     }
 }
+
+/// Write on a volume `mkfs.f2fs` made, and read the bytes back after a
+/// remount.
+///
+/// The test above is the judge's read-only half: a volume the tool made,
+/// mounted, and answered about.  This one is the write half, and it is the
+/// one the tool's own checker can end: the driver creates a file, syncs, and
+/// the script hands the result to `fsck.f2fs`, which walks the node blocks,
+/// the NAT, the SIT and the checkpoint the way the kernel would.  What the
+/// driver writes has to be a volume the format's own tool accepts, not one
+/// this driver can read back -- reading its own writing is the round trip
+/// the fixture tests already prove.
+#[ignore = "needs a volume mkfs.f2fs wrote; scripts/check-f2fs-image.sh drives it"]
+#[test]
+fn a_volume_mkfs_f2fs_made_takes_a_write() {
+    let path = std::env::var("PROTOFIRE_F2FS_WRITE_IMAGE").expect("the volume path");
+    let out = std::env::var("PROTOFIRE_F2FS_WRITE_OUT").expect("where the result goes");
+    let image = std::fs::read(&path).expect("read the volume");
+    // The volume's own size, not the fixture's: the tool's volume is as
+    // large as its superblock says, and a dump that stopped at the fixture's
+    // block count handed the checker a truncated volume.
+    let volume_sectors = image.len() / 512;
+    let device = MemoryBlockDevice::new("mkfs-f2fs-write", image, false);
+    let volume = F2fsVolume::open(device.clone()).expect("open a volume mkfs.f2fs wrote");
+
+    {
+        let node = volume.create_file("/hello.txt").expect("a create");
+        let written = node
+            .write(0, b"hello from the f2fs write path")
+            .expect("a write");
+        assert_eq!(written, 30);
+        volume.sync().expect("a flush");
+    }
+
+    // A fresh open over the same device: new caches, the bytes on the
+    // device, the round trip a boot runs after a sync.
+    let remounted = F2fsVolume::open(device.clone()).expect("remount");
+    let node = remounted
+        .lookup("/hello.txt")
+        .expect("the file, after remount");
+    let mut buffer = [0u8; 64];
+    let read = node.read(0, &mut buffer).expect("a read");
+    assert_eq!(&buffer[..read], b"hello from the f2fs write path");
+
+    // Leave the volume where the checker that owns the format will walk it.
+    let sector = 512usize;
+    let sectors = volume_sectors;
+    let mut whole = alloc::vec![0u8; sectors * sector];
+    for lba in 0..sectors as u64 {
+        let at = lba as usize * sector;
+        block::BlockDevice::read_blocks(device.as_ref(), lba, &mut whole[at..at + sector])
+            .expect("read the written volume back");
+    }
+    std::fs::write(&out, &whole).expect("leave the volume for fsck.f2fs");
+}
