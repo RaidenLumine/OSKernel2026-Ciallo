@@ -531,8 +531,9 @@ pub const PIPE_WRITER: u16 = 2;
 /// and touches nothing else, so the close needs its number and nothing
 /// more.
 ///
-/// `[rsp]` holds the write end's descriptor and `[rsp + 16]` is the four bytes
-/// it sends.
+/// `[rsp]` holds the write end's descriptor and `[rsp + 8]` is the four bytes
+/// it sends, as on the other two machines: the boot leaves the payload in the
+/// word above the descriptor.
 const PIPE_WRITER_PROGRAM: [u8; 91] = [
     0x41, 0xB8, 0x40, 0x00, 0x00, 0x00, // mov r8d, 0x40
     0x41, 0xB9, 0x00, 0x10, 0x00, 0x00, // mov r9d, 0x1000
@@ -550,7 +551,7 @@ const PIPE_WRITER_PROGRAM: [u8; 91] = [
     0xB8, 0x06, 0x00, 0x00, 0x00, // mov eax, 6
     0xCD, 0x80, // int 0x80
     0x8B, 0x3C, 0x24, // mov edi, [rsp]      (the write end)
-    0x48, 0x8D, 0x74, 0x24, 0x10, // lea rsi, [rsp + 16] (the bytes)
+    0x48, 0x8D, 0x74, 0x24, 0x08, // lea rsi, [rsp + 8] (the bytes)
     0xBA, 0x04, 0x00, 0x00, 0x00, // mov edx, 4
     0xB8, 0x06, 0x00, 0x00, 0x00, // mov eax, 6          (Write to the pipe)
     0xCD, 0x80, // int 0x80

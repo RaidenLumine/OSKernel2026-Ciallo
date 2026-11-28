@@ -15,6 +15,49 @@ use super::stat_kind_name;
 use super::through_registry;
 use super::through_registry_with;
 
+/// Show the bytes the boot's pipe reader read back, on the console and in the
+/// serial log.
+///
+/// The gate used only to assert the wake, so a writer that sent the wrong
+/// bytes passed it: x86 read its payload from `[rsp+16]` while the boot left
+/// it at `[rsp+8]`, and sent four zero bytes on every boot.  Reporting what
+/// the reader actually got makes that a named line rather than a wake with
+/// no evidence of what woke it.
+///
+/// Only the boot's own demonstration pipe is reported.  `is_boot_demonstration`
+/// stays true after the reader parks, unlike `needs_parked_reader`, so the
+/// line survives the wake; every other pipe, including a shell's `echo | cat`,
+/// keeps its bytes private.  Bytes outside printable ASCII are drawn as `.`
+/// so a zero payload shows up as `....` instead of four invisible NULs.
+fn report_boot_pipe_read(pipe: &crate::pipe::Pipe, bytes: &[u8]) {
+    if bytes.is_empty() || !pipe.is_boot_demonstration() {
+        return;
+    }
+    // One `write_str`, not a `write_str` prefix followed by `write_byte`s:
+    // `write_str` buffers a line per CPU and flushes it at the newline, while
+    // `write_byte` goes straight to the port.  Mixing them put this line's
+    // bytes ahead of its prefix and spliced the next program's announcement
+    // into the middle.  Assemble the whole line first and write it once.
+    let prefix = b"protofire: the pipe reader read back ";
+    let mut line = [0u8; 64];
+    let mut at = 0;
+    line[..prefix.len()].copy_from_slice(prefix);
+    at += prefix.len();
+    for &byte in bytes.iter().take(line.len() - at - 1) {
+        line[at] = if (0x20..=0x7e).contains(&byte) {
+            byte
+        } else {
+            b'.'
+        };
+        at += 1;
+    }
+    line[at] = b'\n';
+    at += 1;
+    if let Ok(text) = core::str::from_utf8(&line[..at]) {
+        arch::serial::write_str(text);
+    }
+}
+
 pub(crate) fn serve_io(
     call: arch::CallFrame,
     frame: &mut arch::Context,
@@ -898,7 +941,10 @@ pub(crate) fn serve_io(
             Err(error) => return Some(CallOutcome::Return(abi::syscall::encode_error(error))),
         };
         return Some(match progress {
-            crate::pipe::Progress::Done(count) => CallOutcome::Return(count),
+            crate::pipe::Progress::Done(count) => {
+                report_boot_pipe_read(&pipe, &destination[..count]);
+                CallOutcome::Return(count)
+            }
             crate::pipe::Progress::Block => {
                 // Park, but let the park ask the question once more under
                 // the scheduler's own lock.  Between the `Block` above and
@@ -911,7 +957,10 @@ pub(crate) fn serve_io(
                 // or the task first, and the wake ends the wait.
                 match crate::scheduler::block_unless(frame, || {
                     match end.try_read(&pipe, destination) {
-                        Ok(crate::pipe::Progress::Done(count)) => Some(count),
+                        Ok(crate::pipe::Progress::Done(count)) => {
+                            report_boot_pipe_read(&pipe, &destination[..count]);
+                            Some(count)
+                        }
                         Ok(crate::pipe::Progress::Block) => None,
                         Err(error) => Some(abi::syscall::encode_error(error)),
                     }

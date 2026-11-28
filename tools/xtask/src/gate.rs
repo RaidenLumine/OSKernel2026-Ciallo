@@ -1514,6 +1514,12 @@ impl Machine {
                 // never woke fails: the sleeping program's first `Write` is
                 // there, and its second never is.
                 ("program 1 says hello", true),
+                // The payload, not just the wake.  The boot leaves "abcd" on
+                // each pipe program's stack and the reader reports the bytes
+                // it got back.  This line was what x86 failed: its writer read
+                // [rsp+16] instead of [rsp+8] and sent four zero bytes, which
+                // the wake-only gate could not see.
+                ("protofire: the pipe reader read back abcd", true),
                 // The pipe's reader waited for a process to end, and the
                 // kernel answered, the same claim the other machines carry,
                 // and the line rather than an exit status because
@@ -1919,6 +1925,8 @@ impl Machine {
                     // from a kernel counter.
                     ("program 1 says hello", true),
                     ("program 2 says hello", true),
+                    // The payload the pipe reader got back, not just the wake.
+                    ("protofire: the pipe reader read back abcd", true),
                     // And the switch happened once and every exit was counted.
                     // Deleting the `TTBR0_EL1` write leaves program 2's entry
                     // unmapped and the boot stops at an instruction abort;
@@ -3275,6 +3283,8 @@ impl Machine {
                 ("protofire: a program blocks on a pipe", true),
                 ("protofire: a write woke ", false),
                 ("program 1 says hello", true),
+                // The payload the pipe reader got back, not just the wake.
+                ("protofire: the pipe reader read back abcd", true),
                 // The pipe's reader waited for a process to end, and the
                 // kernel answered, the same claim the other machines carry,
                 // and the line rather than an exit status because

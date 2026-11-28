@@ -125,6 +125,18 @@ impl Pipe {
                 .load(core::sync::atomic::Ordering::Acquire)
     }
 
+    /// Whether this is the boot's own demonstration pipe.
+    ///
+    /// `require_parked_reader` is called once, by `make_pipe`, and never
+    /// cleared, so this stays true for the whole boot even after the reader
+    /// has parked and `needs_parked_reader` has gone false.  Unlike that
+    /// transient flag this one names the pipe, which is what a caller needs
+    /// when it wants to report this pipe's bytes and no shell pipe's.
+    pub fn is_boot_demonstration(&self) -> bool {
+        self.await_first_reader
+            .load(core::sync::atomic::Ordering::Acquire)
+    }
+
     /// Record that a reader has parked; answers `true` on the transition that
     /// satisfies `await_first_reader`.
     pub fn note_reader_parked(&self) -> bool {
