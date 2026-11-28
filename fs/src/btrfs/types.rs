@@ -18,14 +18,19 @@
 //
 // NOTE: The Btrfs driver is complete: its whole project of RFCs is closed and
 // the roadmap records all ten formats writing.  This table still defines the
-// whole on-disk format, and only a subset of its fields are read by the parser
-// -- measured by removing this allow and counting the dead_code warnings,
-// which name the fields not yet wired through.
+// whole on-disk format, and only a subset of its fields are read by the
+// parser.
 //
 // Why: a field the parser does not read is still part of the format's
 // description, and the description is what the parser is written against.
 // Driver completeness and full field coverage are different things.
 // When to remove: when every field here is read by the parser.
+//
+// To count what is left, delete the `allow` below and run
+// `cargo build -p fs --all-targets 2>&1 | grep -c never`, which is the
+// configuration `scripts/verify.sh` builds.  The count is deliberately not
+// written down, for the reason the NTFS table's note gives: it depends on
+// which targets are built, and a number here would go stale.
 #![allow(dead_code)]
 
 use alloc::vec::Vec;
