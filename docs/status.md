@@ -4973,6 +4973,15 @@ roadmap keeps, measured again:
   `the_map_header_carries_its_algorithm_and_only_lz4_is_decoded` is what
   does, and removing the guard leaves the judge green.
 
+  A later judge run found the inode form the first volume did not carry:
+  `mkfs.erofs` writes 64-byte extended inodes when a file has sub-second
+  timestamps.  The NID still names a 32-byte slot -- an extended inode takes
+  two -- but its inline data and compression map begin after 64 bytes, not
+  32.  Reading them at the compact offset returned a root listing of NULs
+  and lost every file; the judge now pins timestamps with nanoseconds so
+  both the reader and the volume agree on the extended form every run.
+  A volume whose extended `i_size` needs the high word is refused rather
+  than truncated to the driver's u32-facing API.
 - **F2FS**: seven defects, the checkpoint the largest.  The format's second
   checkpoint copy sits one **segment** on -- `cp_blkaddr +
   blocks_per_seg`, measured at 1024 on a volume whose first copy is at 512,

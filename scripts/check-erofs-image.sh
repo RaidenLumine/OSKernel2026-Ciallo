@@ -72,6 +72,27 @@ print(sum(byte * (at % 251 + 1) for at, byte in enumerate(data)))
 PY
 )"
 
+# Pin every timestamp to the same sub-second value.  `mkfs.erofs` writes
+# 32-byte compact inodes for whole-second mtimes and 64-byte extended inodes
+# when nanoseconds are present; leaving the host's clock in charge made this
+# judge flip between two on-disk forms.  The fixed value makes the extended
+# form the one this check exercises on every machine.
+python3 - "$work/tree" <<'PY'
+import os
+import sys
+root = sys.argv[1]
+stamp = 1_700_000_000_123_456_789
+for path in (
+    root,
+    os.path.join(root, 'sub'),
+    os.path.join(root, 'hello.txt'),
+    os.path.join(root, 'big.bin'),
+    os.path.join(root, 'link.txt'),
+    os.path.join(root, 'sub', 'deep.txt'),
+):
+    os.utime(path, ns=(stamp, stamp), follow_symlinks=False)
+PY
+
 volume="$work/volume.erofs"
 if ! mkfs.erofs -z lz4 "$volume" "$work/tree" >"$work/mkfs.log" 2>&1; then
     cat "$work/mkfs.log" >&2
@@ -93,4 +114,4 @@ PROTOFIRE_EROFS_BIG="$big_fold" \
     "erofs::tests::a_multi_block_file_mkfs_erofs_wrote_reads_whole" ||
     fail "the driver did not read the volume mkfs.erofs made"
 
-printf 'erofs image check passed: read an lz4 volume mkfs.erofs made, its names, a nested file, a symlink and a multi-block file\n'
+printf 'erofs image check passed: read an lz4 volume mkfs.erofs made with 64-byte inodes, its names, a nested file, a symlink and a multi-block file\n'

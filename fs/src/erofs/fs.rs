@@ -146,18 +146,23 @@ impl EroFs {
 
     /// Read `length` bytes of an inode's inline data.
     ///
-    /// `FLAT_INLINE` puts the data **immediately after** the 32-byte inode, in
-    /// the same metadata block, and `i_size` says how long it is.  This is the
-    /// layout `mkfs.erofs` writes for every inode that fits, so a driver that
-    /// only knew the block-pointer form read a real volume's root directory as
-    /// empty.
+    /// `FLAT_INLINE` puts the data **immediately after** the inode, in the
+    /// same metadata block, and `i_size` says how long it is.  An extended
+    /// inode's data starts after 64 bytes, not 32: `mkfs.erofs` switches to
+    /// that form whenever a file carries sub-second timestamps, so reading
+    /// both forms at the compact offset returned a directory of NULs.
     ///
-    /// The read is one metadata block: the inode's own position plus its size,
+    /// The read is one metadata run: the inode's own position plus its size,
     /// which is why the block is fetched through `read_inode`'s arithmetic
     /// rather than a device offset of its own.
-    fn read_inline_data(&self, nid: u32, length: usize) -> Result<Vec<u8>> {
+    fn read_inline_data(
+        &self,
+        inode: &super::types::ErofsInodeCompact,
+        nid: u32,
+        length: usize,
+    ) -> Result<Vec<u8>> {
         let (blkaddr, offset) = self.sb().nid_to_location(nid);
-        let start = offset + EROFS_COMPACT_INODE_SIZE;
+        let start = offset + inode.inode_size();
         let block_size = self.block_size();
         // Inline data can run past one block into the next metadata block, and
         // `mkfs.erofs` does that for a directory of any size.  Reading it as
@@ -212,7 +217,7 @@ impl EroFs {
         // eight bytes.  `i_xattr_icount` is at offset 2 and this driver keeps
         // no xattr, so a volume with any inode xattr lands at a different place
         // and is refused rather than misread.
-        let inode_end = inode_off + EROFS_COMPACT_INODE_SIZE;
+        let inode_end = inode_off + inode.inode_size();
         let ebase = (inode_end + 7) & !7;
 
         let mut header_raw = [0u8; 8];
@@ -412,12 +417,34 @@ impl EroFs {
             return Err(Error::InvalidArgument);
         }
 
-        let (blkaddr, offset) = self.sb().nid_to_location(nid);
-        let inode_size = self.sb().inode_size();
+        // The NID names a 32-byte slot, but the inode itself may be the
+        // 64-byte extended form.  Read the version bit first, then the whole
+        // record: every inline-data and compression offset downstream is
+        // measured from the inode's own end, not from the slot's end.
+        let mut header = [0u8; 2];
+        self.read_fs_block_offset(blkaddr, offset, &mut header)?;
+        let i_format = u16::from_le_bytes(header);
+        let extended = i_format & super::types::EROFS_I_VERSION_EXTENDED != 0;
+        let inode_size = if extended {
+            super::types::EROFS_EXTENDED_INODE_SIZE
+        } else {
+            EROFS_COMPACT_INODE_SIZE
+        };
+        if offset + inode_size > self.block_size() {
+            return Err(Error::Unsupported);
+        }
 
         let mut raw = vec![0u8; inode_size];
-        self.read_fs_block_offset(blkaddr, offset, &mut raw)?;
-
+        let read = self.read_fs_block_offset(blkaddr, offset, &mut raw)?;
+        if read < inode_size {
+            return Err(Error::InvalidArgument);
+        }
+        // The extended form's `i_size` is the low half of a u64 at offset 8;
+        // a volume whose high half is non-zero is larger than this driver's
+        // u32-facing API can name, so refuse rather than silently truncate.
+        if extended && u32::from_le_bytes([raw[12], raw[13], raw[14], raw[15]]) != 0 {
+            return Err(Error::Unsupported);
+        }
         Ok(ErofsInodeCompact::parse(&raw))
     }
 
@@ -436,7 +463,7 @@ impl EroFs {
         // branch below is the one a hand-built fixture used to be the only
         // answer to.
         if inode.is_inline() {
-            let data = self.read_inline_data(dir_nid, inode.i_size as usize)?;
+            let data = self.read_inline_data(&inode, dir_nid, inode.i_size as usize)?;
             return Ok(parse_erofs_dir_entries(&data, data.len()));
         }
 
@@ -529,7 +556,7 @@ impl EroFs {
         // The inline branch: the file's whole body follows its inode, so a
         // read is a slice of that run and there is no block pointer to follow.
         if inode.is_inline() {
-            let data = self.read_inline_data(file_nid, file_size as usize)?;
+            let data = self.read_inline_data(&inode, file_nid, file_size as usize)?;
             let start = offset as usize;
             let copied = max_read.min(data.len().saturating_sub(start));
             buffer[..copied].copy_from_slice(&data[start..start + copied]);
@@ -623,8 +650,11 @@ impl EroFs {
     pub fn write_inode(&self, nid: u32, inode: &ErofsInodeCompact) -> Result<()> {
         // The same bound `read_inode` uses, and for the same reason: a NID
         // names a place in the metadata area, not an index below the count.
-        if self.read_inode(nid).is_err() {
-            return Err(Error::InvalidArgument);
+        let existing = self.read_inode(nid)?;
+        // Writing 32 bytes over an extended inode would leave its second
+        // slot as stale metadata, so the in-place path refuses that form.
+        if existing.extended || inode.extended {
+            return Err(Error::Unsupported);
         }
         let (blkaddr, offset) = self.sb().nid_to_location(nid);
         let block_size = self.block_size();
@@ -873,6 +903,7 @@ impl EroFs {
         // pointer slot the write path fills.
         let inode = ErofsInodeCompact {
             i_format: super::types::EROFS_INODE_LAYOUT_FLAT_PLAIN,
+            extended: false,
             i_mode: mode,
             i_size: 0,
             i_u: [0; 4],

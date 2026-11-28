@@ -26,6 +26,15 @@ pub const EROFS_SUPERBLOCK_SIZE: usize = 128;
 /// Size of a compact inode (32 bytes).
 pub const EROFS_COMPACT_INODE_SIZE: usize = 32;
 
+/// Size of an extended inode (64 bytes).
+///
+/// The NID still names a 32-byte slot: an extended inode occupies two slots.
+/// `i_format`'s low bit, not the slot arithmetic, says which form an inode is.
+pub const EROFS_EXTENDED_INODE_SIZE: usize = 64;
+
+/// `i_format` bit 0 selects the 64-byte extended form.
+pub const EROFS_I_VERSION_EXTENDED: u16 = 1;
+
 // Inode format field masks:
 //   i_format[15]: inline, data is stored inside the inode itself
 //   i_format[14]: extent, data uses an extent list
@@ -229,6 +238,8 @@ impl ErofsSuperblock {
 pub(crate) struct ErofsInodeCompact {
     /// `i_format`: bit 0 is the inode version, bits 1..=3 the data layout.
     pub i_format: u16,
+    /// Whether `i_format`'s version bit names the 64-byte extended form.
+    pub extended: bool,
     /// `i_mode` at offset 4: the POSIX mode, `S_IFMT` in its top four bits.
     pub i_mode: u16,
     pub i_size: u32,
@@ -246,9 +257,11 @@ pub(crate) const EROFS_INODE_LAYOUT_COMPRESSION: u16 = 3 << 1;
 impl ErofsInodeCompact {
     /// Parse a compact inode from 32 bytes at `offset` within `block`.
     pub fn parse(data: &[u8]) -> Self {
+        let i_format = u16::from_le_bytes([data[0x00], data[0x01]]);
         ErofsInodeCompact {
-            i_format: u16::from_le_bytes([data[0x00], data[0x01]]),
-            // `i_mode` at 4, not `i_format` at 0.
+            i_format,
+            extended: i_format & EROFS_I_VERSION_EXTENDED != 0,
+            // `i_mode` at 4 in both forms, not `i_format` at 0.
             i_mode: u16::from_le_bytes([data[0x04], data[0x05]]),
             i_size: u32::from_le_bytes([data[0x08], data[0x09], data[0x0A], data[0x0B]]),
             i_u: [
@@ -263,6 +276,17 @@ impl ErofsInodeCompact {
     /// The POSIX mode, which is `i_mode`'s own field.
     pub fn mode(&self) -> u16 {
         self.i_mode
+    }
+
+    /// This inode's own on-disk size, which decides where its inline data
+    /// and compression index begin.  The NID's 32-byte slot size is a
+    /// different question and stays compact in both forms.
+    pub fn inode_size(&self) -> usize {
+        if self.extended {
+            EROFS_EXTENDED_INODE_SIZE
+        } else {
+            EROFS_COMPACT_INODE_SIZE
+        }
     }
 
     /// The data layout this inode names.
@@ -331,15 +355,12 @@ pub(crate) fn erofs_mode_to_kind(mode: u16) -> crate::types::NodeKind {
 }
 
 impl ErofsSuperblock {
-    /// Derive the inode size from the superblock.
-    /// EROFS uses compact (32 B) inodes when `blkszbits == 12` and
-    /// extended (64 B) inodes otherwise; this can be overridden by
-    /// `feature_incompat` bits but for simplicity we derive it from
-    /// block-size.
+    /// The NID slot size, which is always the compact inode's 32 bytes.
+    ///
+    /// An extended inode is 64 bytes and therefore occupies two slots, but
+    /// the NID arithmetic still advances in 32-byte steps.  Which form a
+    /// particular inode uses comes from its own `i_format`, not from here.
     pub fn inode_size(&self) -> usize {
-        // The upstream EROFS inode size is typically 32 for 4K blocks.
-        // We hard-code 32 bytes here; extend later if 64-byte inodes
-        // are needed.
         EROFS_COMPACT_INODE_SIZE
     }
 
