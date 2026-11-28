@@ -681,3 +681,89 @@ fn the_map_header_carries_its_algorithm_and_deflate_is_a_decoder() {
     let two = super::types::ZErofsMapHeader::parse(&raw).expect("a header");
     assert_eq!(two.algorithm_head1(), 0);
 }
+
+/// A volume naming a compressor this reader has no decoder for is refused, and
+/// the refusal is the whole answer rather than a wrong decode.
+///
+/// `mkfs.erofs` writes lzma and zstd volumes as readily as lz4 ones, so this is
+/// a volume a machine can meet rather than a hypothetical: the argument for
+/// answering `Unsupported` is that the four compressors share EROFS's container
+/// and none of the encodings, which means the wrong decoder produces plausible
+/// garbage instead of an error.  Nothing in the tree could show that until the
+/// judge started handing this driver a volume it must refuse.
+///
+/// Setting: `PROTOFIRE_EROFS_UNSUPPORTED` is a volume `mkfs.erofs -z <codec>`
+/// made whose codec this reader does not decode.
+#[test]
+#[ignore]
+fn a_volume_naming_a_codec_with_no_decoder_is_refused() {
+    let path = std::env::var("PROTOFIRE_EROFS_UNSUPPORTED").expect("the volume path");
+    let image = std::fs::read(&path).expect("read the volume");
+    let device: Arc<dyn block::QueuedBlockDevice> =
+        MemoryBlockDevice::new("mkfs-erofs-unsupported", image, true);
+    // Opening succeeds: the superblock is a superblock whatever the files'
+    // compressor is, and the refusal belongs to the read that would need a
+    // decoder.  A test that expected `open` to fail would pass on a driver
+    // that refused every volume.
+    let volume = EroFsVolume::open(device).expect("the superblock is readable");
+
+    // The root listing is metadata and needs no codec, so it is the control:
+    // this volume is well formed and would be readable if its files were
+    // stored in a codec this tree has.
+    let names: Vec<String> = (0..)
+        .map_while(|index| volume.read_dir("/", index).ok())
+        .map(|entry| entry.name.clone())
+        .collect();
+    assert!(
+        names.iter().any(|name| name == "hello.txt"),
+        "the root listing {names:?} does not carry hello.txt, so this is not a \
+         well-formed volume and the test would prove nothing"
+    );
+
+    // And the read that needs the decoder this tree does not have is refused,
+    // which is the claim the section of `docs/status.md` about codecs makes.
+    // A test that stopped at the listing would pass on a driver that decoded
+    // zstd bytes with the lz4 walk and answered garbage.
+    let big = volume.lookup("/big.bin").expect("big.bin is listed");
+    let mut buffer = vec![0u8; big.size()];
+    match big.read(0, &mut buffer) {
+        Err(abi::Error::Unsupported) => {}
+        other => panic!(
+            "a volume naming a codec with no decoder answered {other:?} \
+             where Unsupported is the only right answer"
+        ),
+    }
+}
+
+/// The refusal is which compressor the volume's own map header names, so the
+/// header's nibble decides and not the inode's size or its flags.
+///
+/// Measured against a real volume rather than a synthesised header: a reader
+/// that refused on some other signal would pass a header test and still feed
+/// lzma bytes to the lz4 walk.
+#[test]
+#[ignore]
+fn a_lzma_volume_is_refused_by_its_map_header() {
+    let path = std::env::var("PROTOFIRE_EROFS_LZMA").expect("the lzma volume path");
+    let image = std::fs::read(&path).expect("read the volume");
+    let device: Arc<dyn block::QueuedBlockDevice> =
+        MemoryBlockDevice::new("mkfs-erofs-lzma", image, true);
+    let volume = EroFsVolume::open(device).expect("the superblock is readable");
+
+    // The file is stored compressed, so a read has to pick a decoder.  It must
+    // answer `Unsupported`, and answering a decoded byte or any other error
+    // would be a different bug: the first says the walk works and the codec is
+    // the limit, the second says the walk itself broke.
+    // The file that has to be **decompressed**, and not one small enough to be
+    // stored inline: measured, a twenty-one byte file in a lzma volume reads
+    // straight out of the inode and answers `Ok`, because a codec this reader
+    // does not have is only reached by a read that needs one.
+    let big = volume.lookup("/big.bin").expect("big.bin is listed");
+    let mut buffer = vec![0u8; big.size()];
+    match big.read(0, &mut buffer) {
+        Err(abi::Error::Unsupported) => {}
+        other => {
+            panic!("a lzma volume answered {other:?} where Unsupported is the only right answer")
+        }
+    }
+}

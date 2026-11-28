@@ -135,4 +135,44 @@ PROTOFIRE_EROFS_BIG="$big_fold" \
     "erofs::tests::a_multi_block_file_mkfs_erofs_wrote_reads_whole" ||
     fail "the driver did not read the deflate volume mkfs.erofs made"
 
-printf 'erofs image check passed: read lz4 and deflate volumes mkfs.erofs made with 64-byte inodes, their names, a nested file, a symlink and a multi-block file\n'
+# The codecs this reader does not decode, named by the volumes that use them.
+#
+# `Unsupported` was a statement nothing could check: the driver said it answered
+# that for lzma and zstd, and no volume in the gate carried either, so a driver
+# that fed lzma bytes to the lz4 walk would have printed the same sentence.  The
+# two volumes below are made by the same tool from the same tree, so the only
+# thing that differs is the compressor the map header names.
+#
+# zstd is built but not required.  `mkfs.erofs` writes it only when the build
+# has zstd support, and a host whose erofs-utils lacks it would make this check
+# fail for a reason the tree cannot fix.  lzma is required: `mkfs.erofs` has
+# carried it since before the version this tree's judge was written against.
+lzma_volume="$work/volume-lzma.erofs"
+if ! mkfs.erofs -z lzma "$lzma_volume" "$work/tree" >"$work/mkfs-lzma.log" 2>&1; then
+    cat "$work/mkfs-lzma.log" >&2
+    fail "mkfs.erofs could not make the lzma volume"
+fi
+if ! dump.erofs -s "$lzma_volume" >"$work/dump-lzma.log" 2>&1; then
+    cat "$work/dump-lzma.log" >&2
+    fail "dump.erofs could not read the lzma volume mkfs.erofs made"
+fi
+PROTOFIRE_EROFS_LZMA="$lzma_volume" \
+    "$CARGO" test --offline -p fs --lib -- \
+    --ignored "erofs::tests::a_lzma_volume_is_refused_by_its_map_header" ||
+    fail "the driver did not refuse a lzma volume at its map header"
+
+zstd_volume="$work/volume-zstd.erofs"
+if mkfs.erofs -z zstd "$zstd_volume" "$work/tree" >"$work/mkfs-zstd.log" 2>&1; then
+    PROTOFIRE_EROFS_UNSUPPORTED="$zstd_volume" \
+        "$CARGO" test --offline -p fs --lib -- \
+        --ignored "erofs::tests::a_volume_naming_a_codec_with_no_decoder_is_refused" ||
+        fail "the driver did not refuse a zstd volume whose file is compressed"
+    zstd_note="lzma and zstd"
+else
+    # Say so rather than skipping in silence: a check that quietly declined one
+    # volume would read as one that judged both.
+    printf 'erofs: this mkfs.erofs has no zstd, so only lzma was refused\n'
+    zstd_note="lzma"
+fi
+
+printf 'erofs image check passed: read lz4 and deflate volumes mkfs.erofs made with 64-byte inodes, their names, a nested file, a symlink and a multi-block file, and refused the %s volumes it also made\n' "$zstd_note"
