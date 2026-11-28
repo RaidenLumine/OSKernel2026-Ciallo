@@ -116,7 +116,6 @@ pub(crate) fn run() {
 
 /// Say once why persistence is not happening.
 #[cfg(target_os = "none")]
-#[cfg(target_os = "none")]
 fn announce_failure(reason: &str) {
     if !COMPLAINED.swap(true, Ordering::Relaxed) {
         arch::serial::write_str("protofire: audit log not written: ");
