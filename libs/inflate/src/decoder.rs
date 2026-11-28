@@ -1,4 +1,4 @@
-//! libs/inflate/src/deflate.rs
+//! libs/inflate/src/decoder.rs
 //!
 //! The decoder itself: the bit reader, the canonical Huffman walk, the
 //! three block kinds and the back-references they copy.  The crate-level

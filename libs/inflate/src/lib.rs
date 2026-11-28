@@ -26,11 +26,11 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-mod deflate;
+mod decoder;
 
-pub use deflate::InflateError;
-pub use deflate::inflate;
-pub use deflate::inflate_zlib;
+pub use decoder::InflateError;
+pub use decoder::inflate;
+pub use decoder::inflate_zlib;
 
 #[cfg(test)]
 mod tests;
