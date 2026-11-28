@@ -503,9 +503,9 @@ is not answered here.
 
 ### Open defects
 
-**None.**  Three were found by reading the kernel after the synthetic
+**One.**  Three were found by reading the kernel after the synthetic
 filesystems landed, and a fourth by reading it after those three were fixed;
-all four are fixed.  A defect is not a level and not
+all four of those are fixed.  A defect is not a level and not
 an absence, so it was never work this page scheduled nor a group under
 [Not in this tree](#not-in-this-tree); it is a claim in the tree that was not
 true, and this section existed to say so.  `docs/status.md`'s [The three defects
@@ -526,8 +526,18 @@ paths, the shapes the fixes took, and what each measurement showed, and its
   scheduler call and a `fs::sync_global_caches_aged` that did not exist.  Fixed
   by `kernel/src/maintenance.rs`, reached from `deferred::run`.
 
-The four are not equally proved, and the difference is worth stating rather
-than averaging: `/proc/mounts` is the one a boot can catch, and only because
+The open one is the F2FS write path, and it is open because it is measured
+rather than suspected: `fsck.f2fs` accepts nine of its ten verdicts on a volume
+the driver wrote and refuses the tenth, `SIT valid block bitmap checking`.
+`docs/status.md`'s [The F2FS write path is not
+judged yet](status.md#the-f2fs-write-path-is-not-judged-yet) carries the
+measurements that narrowed it to the checkpoint's pack length, which is why
+`scripts/check-f2fs-image.sh` runs the read half only.  It is a defect rather
+than a level's remainder because the driver claims a write it cannot yet have
+judged by the format's own tool.
+
+The four fixed are not equally proved, and the difference is worth stating
+rather than averaging: `/proc/mounts` is the one a boot can catch, and only because
 the same change gave `/bin/init` a read of the file -- restoring the old node
 now stops the boot at that read, which is a regression test rather than how
 the defect was found.  The timer interrupt's fix is caught by removing the
