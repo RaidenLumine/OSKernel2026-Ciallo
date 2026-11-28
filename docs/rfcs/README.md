@@ -138,6 +138,7 @@ its status says which of the two happened.
 | [0018](0018-let-a-process-have-a-second-thread.md) | Implemented | Let a process have a second thread |
 | [0019](0019-let-btrfs-grow-a-chunk-when-a-group-fills.md) | Implemented | Let Btrfs grow a chunk when a group fills |
 | [0020](0020-mount-a-volume-the-machine-found-after-it-booted.md) | Accepted | Mount a volume the machine found after it booted |
+| [0021](0021-persist-the-audit-ring-into-a-mounted-file.md) | Accepted | Persist the audit ring into a mounted file |
 <!-- rfcs-table:end -->
 
 The table is generated from the documents between the two markers above.  Each
