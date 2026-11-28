@@ -647,24 +647,24 @@ fn a_multi_block_file_mkfs_erofs_wrote_reads_whole() {
 /// `h_algorithmtype` sits at offset six of the eight-byte header: the low
 /// nibble is HEAD1's algorithm and the high nibble HEAD2's, numbered lz4
 /// zero, lzma one, deflate two, zstd three.  The header's own comment used
-/// to carry that layout while the field was dropped as unread -- a decoder
-/// with one codec that never asked which one a volume named.  Three of the
-/// four share the container and none of the encodings, so the wrong decoder
-/// answers plausible garbage rather than an error.
+/// to carry that layout while the field was dropped as unread -- a reader
+/// with one codec that never asked which one a volume named.  The four share
+/// the container and none of the encodings, so the wrong decoder answers
+/// plausible garbage rather than an error.
 #[test]
-fn the_map_header_carries_its_algorithm_and_only_lz4_is_decoded() {
+fn the_map_header_carries_its_algorithm_and_deflate_is_a_decoder() {
     let mut raw = [0u8; 8];
     raw[6] = 2; // deflate for HEAD1, lz4 for HEAD2
     let header = super::types::ZErofsMapHeader::parse(&raw).expect("a header");
     assert_eq!(
         header.algorithm_head1(),
-        2,
+        super::types::Z_EROFS_COMPRESSION_DEFLATE,
         "the low nibble is HEAD1's algorithm"
     );
     assert_ne!(
         header.algorithm_head1(),
         super::types::Z_EROFS_COMPRESSION_LZ4,
-        "deflate is not the codec this reader has"
+        "deflate and lz4 are different codecs"
     );
 
     raw[6] = 0;

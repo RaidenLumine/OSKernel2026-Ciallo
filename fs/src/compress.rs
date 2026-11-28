@@ -9,8 +9,8 @@
 //! writes unless told otherwise.  A copy in each driver would be two decoders
 //! of one format, and the second is the one that stops being fixed -- which is
 //! the argument `scripts/layering.txt` makes for `ipc` and `paging` in the
-//! other direction: an algorithm two crates need belongs in one place, and this
-//! module is the one place `fs` has.
+//! other direction: an algorithm two crates need belongs in one place, and
+//! this module is the one place `fs` has.
 //!
 //! It is not a layer-0 crate because only this crate reads it.  When a second
 //! crate names it, the move is a crate of its own at layer 0, which is where
@@ -120,6 +120,18 @@ pub fn lz4_decompress(input: &[u8], out: &mut [u8]) -> Result<usize, Error> {
 pub fn lz4_decompress_to_vec(input: &[u8], capacity: usize) -> Result<Vec<u8>, Error> {
     let mut out = alloc::vec![0u8; capacity];
     let written = lz4_decompress(input, &mut out)?;
+    out.truncate(written);
+    Ok(out)
+}
+
+/// Decompress a raw DEFLATE (RFC 1951) stream into a fresh buffer.
+///
+/// EROFS writes a raw stream, not the zlib wrapper SquashFS's gzip blocks
+/// carry, so this calls `inflate` rather than `inflate_zlib`.  The caller
+/// knows the pack's decompressed size from the format's own index.
+pub fn deflate_decompress_to_vec(input: &[u8], capacity: usize) -> Result<Vec<u8>, Error> {
+    let mut out = alloc::vec![0u8; capacity];
+    let written = inflate::inflate(input, &mut out).map_err(|_| Error::InvalidArgument)?;
     out.truncate(written);
     Ok(out)
 }

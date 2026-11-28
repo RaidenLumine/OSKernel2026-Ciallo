@@ -4965,13 +4965,18 @@ roadmap keeps, measured again:
   `mkfs.erofs -z lz4` made the volume; the driver decompressed every file in
   it and folded the bytes to what the host's own tree folds to.  The map
   header's `h_algorithmtype` names the codec -- lz4 zero, lzma one, deflate
-  two, zstd three -- and it is read now: this reader has one decoder, and a
-  volume naming another answers `Unsupported` instead of feeding its bytes to
-  lz4.  Three of the four share the container and none of the encodings, so
-  the wrong decoder answers plausible garbage rather than an error.  The
-  judge mounts an lz4 volume and cannot exercise the refusal; the test
-  `the_map_header_carries_its_algorithm_and_only_lz4_is_decoded` is what
-  does, and removing the guard leaves the judge green.
+  two, zstd three -- and it is read now.  This reader decodes lz4 and deflate;
+  a volume naming lzma answers `Unsupported` because there is no decoder,
+  and one naming zstd answers the same because this tree's zstd decoder reads
+  raw and RLE blocks while `mkfs.erofs` writes compressed ones.  A wrong
+  decoder would answer plausible garbage rather than an error, which is why
+  neither is guessed at.  The judge mounts volumes made with `-z lz4` and
+  `-z deflate`: deflate also sets big pclusters, whose compact index stores a
+  CBLKCNT in the first NONHEAD and counts pack blocks differently from lz4,
+  so reading a deflate volume through the lz4 walk answered `InvalidArgument`
+  for the multi-block file.  The map-header test
+  `the_map_header_carries_its_algorithm_and_deflate_is_a_decoder` pins the
+  codec numbers, and the two judge volumes pin the walks.
 
   A later judge run found the inode form the first volume did not carry:
   `mkfs.erofs` writes 64-byte extended inodes when a file has sub-second

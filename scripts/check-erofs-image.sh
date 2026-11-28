@@ -17,11 +17,12 @@
 # has the shapes a hand-built fixture does not: a nested directory, a file
 # larger than one block, a symlink, and lowercase names with dots.
 #
-# The compression is named explicitly (`-z lz4`) rather than left to the tool's
-# default.  EROFS stores its data compressed unless it is told not to, and the
-# driver's own supported set is what the check should exercise: naming the
-# algorithm is what makes this test the lz4 path on every host, rather than
-# whatever the installed `mkfs.erofs` happens to prefer.
+# Both compressions the driver decodes are named explicitly (`-z lz4` and
+# `-z deflate`) rather than left to the tool's default.  EROFS stores its data
+# compressed unless it is told not to, and the driver's own supported set is
+# what the check should exercise: naming the algorithms is what makes these
+# tests the lz4 and deflate paths on every host, rather than whatever the
+# installed `mkfs.erofs` happens to prefer.
 #
 # Nothing here needs root or a mount of the host's own.  The tool is required
 # rather than optional -- a check that skipped itself when it was missing would
@@ -112,6 +113,26 @@ PROTOFIRE_EROFS_BIG="$big_fold" \
     "$CARGO" test --offline -p fs --lib -- \
     --ignored "erofs::tests::a_volume_mkfs_erofs_wrote_is_read" \
     "erofs::tests::a_multi_block_file_mkfs_erofs_wrote_reads_whole" ||
-    fail "the driver did not read the volume mkfs.erofs made"
+    fail "the driver did not read the lz4 volume mkfs.erofs made"
 
-printf 'erofs image check passed: read an lz4 volume mkfs.erofs made with 64-byte inodes, its names, a nested file, a symlink and a multi-block file\n'
+# The second compressor is named explicitly as well.  `mkfs.erofs` writes
+# big pclusters for deflate and its compact index then stores a CBLKCNT in
+# the first NONHEAD, which is a different block walk from lz4's; a driver
+# that only knows the lz4 walk reads the superblock instead of the file.
+deflate_volume="$work/volume-deflate.erofs"
+if ! mkfs.erofs -z deflate "$deflate_volume" "$work/tree" >"$work/mkfs-deflate.log" 2>&1; then
+    cat "$work/mkfs-deflate.log" >&2
+    fail "mkfs.erofs could not make the deflate volume"
+fi
+if ! dump.erofs -s "$deflate_volume" >"$work/dump-deflate.log" 2>&1; then
+    cat "$work/dump-deflate.log" >&2
+    fail "dump.erofs could not read the deflate volume mkfs.erofs made"
+fi
+PROTOFIRE_EROFS_IMAGE="$deflate_volume" \
+PROTOFIRE_EROFS_BIG="$big_fold" \
+    "$CARGO" test --offline -p fs --lib -- \
+    --ignored "erofs::tests::a_volume_mkfs_erofs_wrote_is_read" \
+    "erofs::tests::a_multi_block_file_mkfs_erofs_wrote_reads_whole" ||
+    fail "the driver did not read the deflate volume mkfs.erofs made"
+
+printf 'erofs image check passed: read lz4 and deflate volumes mkfs.erofs made with 64-byte inodes, their names, a nested file, a symlink and a multi-block file\n'

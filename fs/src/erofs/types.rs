@@ -496,15 +496,23 @@ pub(crate) struct ZErofsMapHeader {
     pub h_advise: u16,
     /// `h_algorithmtype`: the low nibble is HEAD1's compression algorithm
     /// and the high nibble HEAD2's, as `Z_EROFS_COMPRESSION_*` numbers them
-    /// -- lz4 zero, lzma one, deflate two, zstd three.  This driver has one
-    /// decoder, so a volume whose header names another is refused rather
-    /// than decompressed as if it were lz4.
+    /// -- lz4 zero, lzma one, deflate two, zstd three.  A volume naming lzma
+    /// is refused: there is no decoder for it here.
     pub algorithmtype: u8,
     pub clusterbits: u8,
 }
 
-/// `Z_EROFS_COMPRESSION_LZ4`: the one algorithm this reader decodes.
+/// The format's algorithm numbers, which are the nibbles of `h_algorithmtype`.
+///
+/// LZ4 and DEFLATE have decoders in this tree.  LZMA has none, and the ZSTD
+/// decoder this tree has only reads raw and RLE blocks while `mkfs.erofs`
+/// writes compressed ones: a volume naming either is refused rather than read
+/// with the wrong decoder, because the four share a container and not an
+/// encoding.
 pub(crate) const Z_EROFS_COMPRESSION_LZ4: u8 = 0;
+pub(crate) const Z_EROFS_COMPRESSION_LZMA: u8 = 1;
+pub(crate) const Z_EROFS_COMPRESSION_DEFLATE: u8 = 2;
+pub(crate) const Z_EROFS_COMPRESSION_ZSTD: u8 = 3;
 
 impl ZErofsMapHeader {
     pub fn parse(data: &[u8]) -> Option<Self> {
@@ -575,6 +583,12 @@ pub(crate) struct CompactIndex {
     pub data: alloc::vec::Vec<u8>,
     /// The index's first entry, as an offset into `data`.
     pub start_pack_offset: usize,
+    /// Whether the file's packs may span more than one block.
+    ///
+    /// The base stored at a pack's end then names the first pcluster with a
+    /// valid CBLKCNT, not the first HEAD's physical block, so the walk that
+    /// counts earlier packs has to use the format's other rule.
+    pub big_pcluster: bool,
 }
 
 impl CompactIndex {
@@ -661,12 +675,33 @@ impl CompactIndex {
             *self.data.get(base_at + 2)?,
             *self.data.get(base_at + 3)?,
         ]);
-        let mut nblk = 1u32;
-        let mut back = index;
+        let (mut nblk, mut back) = if self.big_pcluster {
+            (0u32, index)
+        } else {
+            (1u32, index)
+        };
         while back > 0 {
             back -= 1;
             let (earlier_lo, earlier_kind) = self.decode(pack_base, encodebits * back, lobits)?;
             if earlier_kind == Z_EROFS_LCLUSTER_TYPE_NONHEAD {
+                if earlier_lo & Z_EROFS_LI_D0_CBLKCNT != 0 {
+                    // A CBLKCNT is the pack's own block count, not a distance
+                    // back to a head.  The format consumes the entry before
+                    // it as well, and adds the count to the running block.
+                    if back == 0 {
+                        break;
+                    }
+                    back -= 1;
+                    nblk += earlier_lo & !Z_EROFS_LI_D0_CBLKCNT;
+                    continue;
+                }
+                if self.big_pcluster {
+                    if earlier_lo <= 1 {
+                        return None;
+                    }
+                    back = back.saturating_sub(earlier_lo as usize - 2);
+                    continue;
+                }
                 if earlier_lo as usize > back {
                     break;
                 }

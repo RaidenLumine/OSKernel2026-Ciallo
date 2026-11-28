@@ -195,9 +195,10 @@ impl EroFs {
     ///
     /// So a read is: find the head of the pack holding `offset`, read the
     /// compressed run from its pblk to the next head's pblk, decompress the
-    /// whole run, and take the slice.  The run is decompressed whole because
-    /// LZ4's matches reach back into the same output -- a partial decode is not
-    /// an option the format offers.
+    /// whole run with the algorithm the header names, and take the slice.
+    /// The run is decompressed whole because every decoder here reaches back
+    /// into the same output -- a partial decode is not an option the format
+    /// offers.
     ///
     /// This is what the driver refused before: `mkfs.erofs` compresses every
     /// inode it can, so a volume it made had no file this path could not be
@@ -224,17 +225,16 @@ impl EroFs {
         self.read_fs_block_offset(blkaddr, ebase, &mut header_raw)?;
         let header =
             super::types::ZErofsMapHeader::parse(&header_raw).ok_or(Error::InvalidArgument)?;
-        // The header names its compressor, and this reader has one.  A
-        // volume made with lzma, deflate or zstd answers `Unsupported` here
-        // rather than feeding its bytes to lz4: the three share the
-        // container and none of the encoding, so the wrong decoder does not
-        // fail loudly, it produces plausible garbage.
-        if header.big_pcluster() {
-            // A pcluster spanning several blocks changes where the next pack
-            // starts, and this reader has no volume to check that against yet.
-            return Err(Error::Unsupported);
-        }
-        if header.algorithm_head1() != super::types::Z_EROFS_COMPRESSION_LZ4 {
+        // The header names its compressor and this reader has two of the
+        // four.  LZMA has no decoder here, and the ZSTD decoder this tree has
+        // reads only raw and RLE blocks while `mkfs.erofs` writes compressed
+        // ones, so both answer `Unsupported` rather than feeding their bytes
+        // to the wrong decoder: the four share a container and not an
+        // encoding, and the wrong decoder produces plausible garbage.
+        let algorithm = header.algorithm_head1();
+        if algorithm == super::types::Z_EROFS_COMPRESSION_LZMA
+            || algorithm == super::types::Z_EROFS_COMPRESSION_ZSTD
+        {
             return Err(Error::Unsupported);
         }
         let lclusterbits = header.lclusterbits(blkszbits);
@@ -261,6 +261,7 @@ impl EroFs {
         let index = super::types::CompactIndex {
             data: index_data,
             start_pack_offset: index_start,
+            big_pcluster: header.big_pcluster(),
         };
 
         // Which logical cluster holds `offset`.
@@ -287,7 +288,6 @@ impl EroFs {
                 }
             }
         }
-
         let head_pblk = match index
             .entry(head_lcn, totalidx, lclusterbits)
             .ok_or(Error::InvalidArgument)?
@@ -388,7 +388,18 @@ impl EroFs {
         // holds 3616 is `4 * lcluster + 3616`.  The first version subtracted
         // one too many and asked liblz4 for 15904 bytes of a 20000-byte stream.
         let capacity = (pack_clusters * lcluster_size + tail).min(inode.i_size as usize);
-        let decoded = crate::compress::lz4_decompress_to_vec(stream, capacity)?;
+        let decoded = match algorithm {
+            super::types::Z_EROFS_COMPRESSION_LZ4 => {
+                crate::compress::lz4_decompress_to_vec(stream, capacity)?
+            }
+            super::types::Z_EROFS_COMPRESSION_DEFLATE => {
+                crate::compress::deflate_decompress_to_vec(stream, capacity)?
+            }
+            // The check above already refused LZMA, and the format names no
+            // other algorithm.  An unknown nibble is a volume this reader
+            // cannot answer for, not a reason to pick a decoder.
+            _ => return Err(Error::Unsupported),
+        };
 
         // The offset within the pack is the caller's minus the head cluster's
         // start, and `clusterofs` is where the head's own bytes begin.
