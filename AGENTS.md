@@ -17,7 +17,7 @@ healthy `AGENTS.md` gets shorter as the gates get stronger.
 - **What is each directory, grouped by what it is for?**
   [`docs/tree.md`](docs/tree.md).
 - **What is here, and why does it have the shape it has?**
-  [`docs/migration.md`](docs/migration.md).
+  [`docs/parity.md`](docs/parity.md).
 - **What exists, and what is missing, on each machine?**
   [`docs/status.md`](docs/status.md).
 - **What is missing overall, and which gap blocks which?**

@@ -54,7 +54,7 @@ so that its assertions can be tested without an emulator.  Nothing in the gate
 ### A first change
 
 The smallest useful contribution is a document correction: `docs/status.md` and
-`docs/migration.md` state what the code does, and when the two disagree the code
+`docs/parity.md` state what the code does, and when the two disagree the code
 is right and the document is the bug.  `sh scripts/verify.sh p0` proves a
 document-only change without booting anything, because `check-docs` refuses a
 citation that does not resolve and `check_source_headers` refuses a header that
@@ -85,7 +85,7 @@ number is a change that argues for it in the baseline's own prose.
 - **Why is the tree shaped this way, and which crate may name which?**
   [`docs/architecture.md`](docs/architecture.md).
 - **What is here, and why does it have the shape it has?**
-  [`docs/migration.md`](docs/migration.md).
+  [`docs/parity.md`](docs/parity.md).
 - **Which subsystems are in, which are not, and where is the code?**
   [`docs/status.md`](docs/status.md).
 - **How does the asynchronous model work?**, [`docs/async_io.md`](docs/async_io.md).

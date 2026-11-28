@@ -47,11 +47,11 @@ who takes "every level is done" for "the old kernel is fully migrated" has
 read one sentence too few, which is why the two answers are stated apart.
 
 A third answer follows from the same distinction: some questions are not
-asked until the migration is over, because until then a format or a mechanism
-is being brought over rather than chosen.  [After the
-migration](#after-the-migration) keeps those.  It held one, which of the ten
-formats a machine would actually have to read, and that one is answered: all
-ten stay.
+asked until the reproduction is over, because until then a format or a
+mechanism is being brought over rather than chosen.  [After the
+reproduction](#after-the-reproduction) keeps those.  It held one, which of the
+ten formats a machine would actually have to read, and that one is answered:
+all ten stay.
 
 ## The measurement, and when it was taken
 
@@ -912,12 +912,12 @@ they finished, which is why the two rows above are the whole of what is left.
 The day a row goes from "none" to "done" it comes off this file and
 `docs/status.md` gains the boot line that says so.
 
-## After the migration
+## After the reproduction
 
 Questions that cannot be answered yet, and are written down so that the end of
-the migration is not mistaken for the end of them.  Nothing here is owed: the
-migration is what these wait for, and a level that finished did not settle any
-of them.  The one this section opened with is now answered, and its entry says
+the reproduction is not mistaken for the end of them.  Nothing here is owed:
+the reproduction is what these wait for, and a level that finished did not
+settle any of them.  The one this section opened with is now answered, and its entry says
 so rather than disappearing, because a suggestion withdrawn is worth more to a
 reader than a section that looks as though it never asked.
 

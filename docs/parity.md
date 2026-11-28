@@ -1,11 +1,25 @@
 # What is here, and why it is shaped this way
 
-This tree replaces a single crate.  Each subsystem arrived as a crate of its
-own, with its tests, once it could be built and exercised on its own.  What
-this document keeps is the part git history cannot answer: **the shape the tree
-has now, and the reasons behind it that are still load-bearing.**  A reason
-that stops being true is deleted with the code it argued for, in the same
-commit.
+This tree does for a machine what one crate did, and it is not that crate
+carried across.  Each subsystem arrived as a crate of its own, with its tests,
+once it could be built and exercised on its own, and the arrival was a
+**reproduction** rather than a copy: a capability the old tree had is here
+because this tree decided to have it, and a capability this tree has that the
+old one did not is not an addition to somebody else's design.
+
+The distinction is load-bearing rather than pedantic, and it decides how a
+reader should read the two questions this tree gets asked.  "Is the old
+kernel's feature set here?" is answered by what a machine can do, not by
+whether a file exists with the same name: a module the old tree carried and
+this one declined is a **decision**, and `docs/roadmap.md` records each with
+the reason.  "Does this tree do more?" is answered by what it does that no
+machine did before, which is a longer list than an inventory of the old tree
+would suggest.
+
+What this document keeps is the part git history cannot answer: **the shape
+the tree has now, and the reasons behind it that are still load-bearing.**  A
+reason that stops being true is deleted with the code it argued for, in the
+same commit.
 
 It is deliberately not a changelog.  Every defect a subsystem cost on its way
 in is in the commit that fixed it, the message says what broke, what the wrong
@@ -15,8 +29,8 @@ version did, and what the measurement was.
 tree it replaced, and for a long time this page said so on the grounds that
 such a list goes stale the moment it is written.  That reasoning was half
 right: a list maintained by hand does go stale, and a reader who takes "every
-level is done" for "the old kernel was fully migrated" needs the other answer
-somewhere.  The answer is
+level is done" for "the old kernel's capability set is here" needs the other
+answer somewhere.  The answer is
 [`docs/roadmap.md`](roadmap.md#not-in-this-tree)'s: the old tree's modules this
 one has no counterpart for, grouped, each with its measured size, what it is,
 and what it would take.  It lives there and not here because the three documents split the
@@ -128,7 +142,7 @@ both ways, a disc cannot be written, and so what comes out of it came from the
 image.  Btrfs came fourth to prove the opposite: a format this tree writes as
 well as reads, on a volume nothing shipped.
 
-`/data` is the fifth, and it is the one that is a **migration** fact rather
+`/data` is the fifth, and it is the one that is a **parity** fact rather
 than a demonstration.  Every mount before it took a device from its first byte,
 which is a shape no real disk has: a machine's disk carries a partition table,
 and the filesystem lives at an offset inside a partition.  `fs/src/partition.rs`
@@ -175,7 +189,7 @@ length somewhere that every later byte's position is computed from.
 
 Three of the ten now have a **judge that did not write the volume**:
 `btrfs check --check-data-csum`, `mkntfs` with `ntfscp`, and `mke2fs` with
-`debugfs` and `e2fsck`.  This is the migration's own lesson about fixtures:
+`debugfs` and `e2fsck`.  This is the reproduction's own lesson about fixtures:
 every other format's tests mount a volume its own driver built, so a reader and
 a writer that agree about a field's offset agree with each other and with no
 real volume.  Btrfs's parser read `btrfs_super_block` and `btrfs_header` at
@@ -324,7 +338,7 @@ A per-CPU queue is the shape that would shard that contention, and the cost it
 would remove was measured before deciding against it: two rotation scans over
 four tasks look at five to seven candidates per placement, which is two linear
 passes over an array that fits in a cache line.  Sharding moves that cost and
-adds a steal path between queues, which is the same migration one indirection
+adds a steal path between queues, which is the same mechanism one indirection
 further from the decision.  `docs/status.md` carries the six boots and the
 counts.  What would change the arithmetic is many more runnable tasks than
 CPUs, and nothing here has that.

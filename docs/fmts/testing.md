@@ -228,5 +228,5 @@ repository integrity.  **`p3`** adds clippy in every configuration.
 
 - [`docs/fmts/code-style.md`](code-style.md), the global install pattern
 - [`CONTRIBUTING.md`](../../CONTRIBUTING.md), the gate and what a change must carry
-- [`docs/migration.md`](../migration.md), what each subsystem moved in as, and
+- [`docs/parity.md`](../parity.md), what each subsystem moved in as, and
   the reasons for the shape it landed in

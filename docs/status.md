@@ -28,7 +28,7 @@ path named here has to exist.
 **What this document does not cover, and where that answer is.**  It is a
 census of what code this tree has, machine by machine.  It says nothing about
 what the tree it replaced had and this one does not, and a reader who takes a
-green census for a finished migration will believe something false: the old
+green census for a finished reproduction will believe something false: the old
 tree's modules are not all here, and
 [`docs/roadmap.md`](roadmap.md#not-in-this-tree) states which groups are
 absent, each with its size, what it is, and what it would take.  The split is

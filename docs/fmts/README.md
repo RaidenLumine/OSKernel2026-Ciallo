@@ -40,7 +40,7 @@ trailers.
 Supporting context, if you have not read it yet:
 
 - [`docs/architecture.md`](../architecture.md), why the tree is shaped this way
-- [`docs/migration.md`](../migration.md), what is here and why it has the shape
+- [`docs/parity.md`](../parity.md), what is here and why it has the shape
   it has
 - [`AGENTS.md`](../../AGENTS.md), the rules no gate can check
 

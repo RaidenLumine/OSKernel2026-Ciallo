@@ -71,7 +71,7 @@ protofire/
 │
 │   the tree's own operations
 ├── docs/            the documents: status, roadmap, architecture,
-│                    migration, async_io, rfcs/, fmts/, this file
+│                    parity, async_io, rfcs/, fmts/, this file
 ├── scripts/         the gates: verify.sh, the checks, the baselines
 ├── tools/           xtask, the build tool
 ├── vendor/           the registry's sources, so `--offline` means something
@@ -175,7 +175,7 @@ bounded policy, and gives up on the record.
 
 The parts that exist for the tree rather than in it.  `docs/` carries what
 is true and why: the status census, the roadmap, the architecture
-argument, the migration record, the async_io review, and `fmts/`, the
+argument, the parity record, the async_io review, and `fmts/`, the
 formats other code is written against.  `scripts/` carries the gates, and
 `tools/xtask` is the build tool that drives them.  `certs/` holds the
 trust anchors; `LICENSES/` the licence texts.
@@ -187,6 +187,6 @@ This file says what lives where.  It does not say what may depend on what
 `scripts/verify.sh` is what enforces it.  It does not say what works on
 which machine ([`status.md`](status.md)), why the tree is shaped this way
 ([`architecture.md`](architecture.md)), how it got here
-([`migration.md`](migration.md)), or what a contributor's change must
+([`parity.md`](parity.md)), or what a contributor's change must
 satisfy ([`fmts/`](fmts/), from its README).  Where this file and the tree
 disagree, the tree is right and this file is the bug.
