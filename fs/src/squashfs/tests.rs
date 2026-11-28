@@ -25,22 +25,34 @@ use alloc::vec::Vec;
 
 use crate::filesystem::FileSystem as VfsFileSystem;
 use crate::types::NodeKind;
+use crate::types::XattrEntry;
 use abi::Error;
 use block::BlockDevice;
 use block::MemoryBlockDevice;
 
 use super::SquashfsVolume;
+use super::fs::read_xattrs;
 use super::types::BLOCK_STORED;
 use super::types::COMPRESSION_LZ4;
 use super::types::COMPRESSION_ZSTD;
+use super::types::Inode;
+use super::types::METADATA_SIZE;
 use super::types::METADATA_STORED;
 use super::types::SQUASHFS_MAGIC;
 use super::types::SUPERBLOCK_SIZE;
+use super::types::Superblock;
 use super::types::TABLE_ABSENT;
+use super::types::XATTR_SECURITY;
+use super::types::XATTR_TABLE_HEADER_SIZE;
+use super::types::XATTR_TRUSTED;
+use super::types::XATTR_USER;
+use super::types::XATTR_VALUE_OOL;
+use super::types::parse_inode;
 
 const FILE1_CONTENT: &[u8] = b"Hello from SquashFS!\n";
 const FILE2_CONTENT: &[u8] = b"Second file in root!\n";
 const FILE3_CONTENT: &[u8] = b"Deep file in subdir!\n";
+const XATTR_FILE_CONTENT: &[u8] = b"xattr file\n";
 
 /// Where each file's data block lands: consecutive from the superblock's
 /// end, because a SquashFS data region is byte-packed, not block-aligned.
@@ -126,6 +138,83 @@ fn write_superblock(img: &mut [u8], inode_table_at: usize, dir_table_at: usize, 
     put_u64(sb, 72, dir_table_at as u64);
     put_u64(sb, 80, TABLE_ABSENT); // fragment table: no fragments to point at
     put_u64(sb, 88, TABLE_ABSENT); // export (lookup) table
+}
+
+/// Add one xattr entry to a decompressed value block.  `value` is what the
+/// format calls `squashfs_xattr_val`: a four-byte length followed by that
+/// many bytes.  An OOL entry puts an eight-byte position in place of the
+/// value, still behind its own four-byte length word.
+fn put_xattr_entry(out: &mut Vec<u8>, word: u16, name: &[u8], value: &[u8]) {
+    out.extend_from_slice(&word.to_le_bytes());
+    out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    out.extend_from_slice(name);
+    out.extend_from_slice(&(value.len() as u32).to_le_bytes());
+    out.extend_from_slice(value);
+}
+
+/// Write the xattr value blocks, their ID block and the ID table's header.
+///
+/// The first value block is padded to a full metadata block so the second
+/// one can be reached through the position the format actually stores:
+/// block one in the high sixteen bits, byte zero in the low ones.  The ID
+/// block sits after the values and before the table that points at it, which
+/// is where `mksquashfs` puts all three.
+fn write_xattr_tables(img: &mut [u8], start: usize) -> (usize, usize) {
+    let mut values = Vec::new();
+    put_xattr_entry(&mut values, XATTR_USER, b"inline", b"abc");
+    put_xattr_entry(&mut values, XATTR_TRUSTED, b"secret", b"trval");
+    put_xattr_entry(&mut values, XATTR_SECURITY, b"label", b"secl");
+    // The reference says block 1, offset 0; the real value lives there as
+    // an ordinary `squashfs_xattr_val`, with no entry header of its own.
+    let reference = (1u64 << 16).to_le_bytes();
+    put_xattr_entry(
+        &mut values,
+        XATTR_VALUE_OOL | XATTR_USER,
+        b"ool",
+        &reference,
+    );
+    // A fourth namespace has no prefix this reader can name; it must be
+    // skipped without losing the attributes that follow it.
+    put_xattr_entry(&mut values, 3, b"skip", b"xx");
+    values.resize(METADATA_SIZE as usize, 0);
+
+    let ool_bytes = b"ool-value";
+    let mut ool_value = Vec::new();
+    ool_value.extend_from_slice(&(ool_bytes.len() as u32).to_le_bytes());
+    ool_value.extend_from_slice(ool_bytes);
+
+    let mut ids = Vec::new();
+    ids.extend_from_slice(&0u64.to_le_bytes()); // block 0, offset 0
+    ids.extend_from_slice(&5u32.to_le_bytes()); // five entries, one skipped
+    ids.extend_from_slice(&74u32.to_le_bytes()); // full names plus values
+
+    let at = start;
+    put_u16(img, at, METADATA_STORED | values.len() as u16);
+    img[at + 2..at + 2 + values.len()].copy_from_slice(&values);
+    let ool_at = at + 2 + values.len();
+    put_u16(img, ool_at, METADATA_STORED | ool_value.len() as u16);
+    img[ool_at + 2..ool_at + 2 + ool_value.len()].copy_from_slice(&ool_value);
+    let ids_at = ool_at + 2 + ool_value.len();
+    put_u16(img, ids_at, METADATA_STORED | ids.len() as u16);
+    img[ids_at + 2..ids_at + 2 + ids.len()].copy_from_slice(&ids);
+
+    let table_at = ids_at + 2 + ids.len();
+    put_u64(img, table_at, at as u64); // xattr value stream
+    put_u32(img, table_at + 8, 1); // one ID
+    put_u32(img, table_at + 12, 0); // unused
+    put_u64(img, table_at + 16, ids_at as u64);
+    let bytes_used = table_at + XATTR_TABLE_HEADER_SIZE + 8;
+    (table_at, bytes_used)
+}
+
+/// The values a correct xattr read must answer from `write_xattr_tables`.
+fn expected_xattrs() -> Vec<XattrEntry> {
+    vec![
+        XattrEntry::new(b"user.inline".to_vec(), b"abc".to_vec()),
+        XattrEntry::new(b"trusted.secret".to_vec(), b"trval".to_vec()),
+        XattrEntry::new(b"security.label".to_vec(), b"secl".to_vec()),
+        XattrEntry::new(b"user.ool".to_vec(), b"ool-value".to_vec()),
+    ]
 }
 
 /// The decompressed inode table: five inodes at the offsets the constants
@@ -241,6 +330,150 @@ fn open_volume() -> SquashfsVolume {
     let img = build_squashfs_image();
     let dev: Arc<dyn BlockDevice> = MemoryBlockDevice::new("test-squashfs", img, false);
     SquashfsVolume::open(dev).expect("open SquashFS volume")
+}
+
+/// Read the xattr tables without going through a volume, so a failure here
+/// cannot be blamed on the directory walk or the inode reader.
+#[test]
+fn squashfs_xattr_id_table_is_read() {
+    let mut img = vec![0u8; 16384];
+    let (table_at, bytes_used) = write_xattr_tables(&mut img, SUPERBLOCK_SIZE);
+    let superblock = &mut img[..SUPERBLOCK_SIZE];
+    put_u32(superblock, 0, SQUASHFS_MAGIC);
+    put_u32(superblock, 12, 4096); // block size
+    put_u16(superblock, 20, COMPRESSION_LZ4);
+    put_u16(superblock, 28, 4); // major version
+    put_u64(superblock, 40, bytes_used as u64);
+    put_u64(superblock, 56, table_at as u64);
+
+    let sb = Superblock::parse(&img).expect("parse the superblock");
+    let dev: Arc<dyn BlockDevice> = MemoryBlockDevice::new("xattr-tables", img, false);
+    let got = read_xattrs(&dev, &sb, 0).expect("read xattr ID zero");
+    assert_eq!(got, expected_xattrs());
+}
+
+/// The extended inode forms carry an xattr ID after their own fields.  The
+/// basic forms have nowhere to put one and answer `None`.
+#[test]
+fn squashfs_extended_inodes_carry_xattr_ids() {
+    let mut table = vec![0u8; 136];
+    // lreg at 0: base(16), start(8), size(8), sparse(8), nlink(4),
+    // fragment(4), offset(4), xattr(4), then block-size words.
+    put_u16(&mut table, 0, 9);
+    put_u64(&mut table, 16, 96);
+    put_u64(&mut table, 24, 0);
+    put_u32(&mut table, 40, 1);
+    put_u32(&mut table, 44, 0xFFFF_FFFF);
+    put_u32(&mut table, 52, 7);
+
+    // ldir at 64: base(16), nlink(4), file_size(4), start(4), parent(4),
+    // i_count(2), offset(2), xattr(4).
+    put_u16(&mut table, 64, 8);
+    put_u32(&mut table, 64 + 20, 16);
+    put_u32(&mut table, 64 + 36, 8);
+
+    // lsymlink at 104: base(16), nlink(4), size(4), target, xattr(4).
+    put_u16(&mut table, 104, 10);
+    put_u32(&mut table, 104 + 20, 4);
+    table[104 + 24..104 + 28].copy_from_slice(b"link");
+    put_u32(&mut table, 104 + 28, 9);
+
+    let (file, n) = parse_inode(&table, 0, 4096).expect("parse lreg");
+    assert_eq!(n, 56);
+    match file {
+        Inode::File(f) => assert_eq!(f.xattr, Some(7)),
+        other => panic!("lreg parsed as {other:?}"),
+    }
+    let (dir, n) = parse_inode(&table, 64, 4096).expect("parse ldir");
+    assert_eq!(n, 40);
+    match dir {
+        Inode::Directory(d) => assert_eq!(d.xattr, Some(8)),
+        other => panic!("ldir parsed as {other:?}"),
+    }
+    let (link, n) = parse_inode(&table, 104, 4096).expect("parse lsymlink");
+    assert_eq!(n, 32);
+    match link {
+        Inode::Symlink(s) => {
+            assert_eq!(s.target, b"link");
+            assert_eq!(s.xattr, Some(9));
+        }
+        other => panic!("lsymlink parsed as {other:?}"),
+    }
+}
+
+/// A volume whose file uses an extended inode, so `lookup` has to carry the
+/// ID from the inode to the VNode and `list_xattrs` has to follow it.
+fn build_xattr_volume_image() -> Vec<u8> {
+    let mut img = vec![0u8; 16384];
+    let data_at = SUPERBLOCK_SIZE;
+    img[data_at..data_at + XATTR_FILE_CONTENT.len()].copy_from_slice(XATTR_FILE_CONTENT);
+
+    let inode_at = data_at + XATTR_FILE_CONTENT.len();
+    let mut inode_table = vec![0u8; 32 + 60];
+    // Root directory, type 1, whose one entry is in the directory table's
+    // first block.  Its file_size is the decompressed directory table length.
+    put_u16(&mut inode_table, 0, 1);
+    put_u16(&mut inode_table, 2, 0o755);
+    put_u32(&mut inode_table, 16, 0);
+    put_u32(&mut inode_table, 20, 1);
+    put_u16(&mut inode_table, 24, 21);
+    put_u32(&mut inode_table, 28, 0);
+
+    // The file's lreg inode, type 9: the same data block a basic inode names,
+    // with the xattr ID in the slot the extended form adds.
+    put_u16(&mut inode_table, 32, 9);
+    put_u16(&mut inode_table, 34, 0o644);
+    put_u64(&mut inode_table, 32 + 16, data_at as u64);
+    put_u64(&mut inode_table, 32 + 24, XATTR_FILE_CONTENT.len() as u64);
+    put_u32(&mut inode_table, 32 + 40, 1);
+    put_u32(&mut inode_table, 32 + 44, 0xFFFF_FFFF);
+    put_u32(
+        &mut inode_table,
+        32 + 56,
+        BLOCK_STORED | XATTR_FILE_CONTENT.len() as u32,
+    );
+    put_u32(&mut inode_table, 32 + 52, 0);
+
+    let dir_at = inode_at + 2 + inode_table.len();
+    let mut dir_table = Vec::new();
+    dir_table.extend_from_slice(&0u32.to_le_bytes()); // count - 1
+    dir_table.extend_from_slice(&0u32.to_le_bytes()); // inode table block
+    dir_table.extend_from_slice(&0u32.to_le_bytes()); // first inode number
+    dir_table.extend_from_slice(&32u16.to_le_bytes()); // inode offset
+    dir_table.extend_from_slice(&0u16.to_le_bytes()); // delta
+    dir_table.extend_from_slice(&2u16.to_le_bytes()); // regular file
+    dir_table.extend_from_slice(&8u16.to_le_bytes()); // name length - 1
+    dir_table.extend_from_slice(b"xattr.txt");
+
+    let xattr_at = dir_at + 2 + dir_table.len();
+    let (table_at, bytes_used) = write_xattr_tables(&mut img, xattr_at);
+    write_superblock(&mut img, inode_at, dir_at, bytes_used);
+    put_u64(&mut img[..SUPERBLOCK_SIZE], 56, table_at as u64);
+
+    put_u16(
+        &mut img,
+        inode_at,
+        METADATA_STORED | inode_table.len() as u16,
+    );
+    img[inode_at + 2..inode_at + 2 + inode_table.len()].copy_from_slice(&inode_table);
+    put_u16(&mut img, dir_at, METADATA_STORED | dir_table.len() as u16);
+    img[dir_at + 2..dir_at + 2 + dir_table.len()].copy_from_slice(&dir_table);
+    img
+}
+
+#[test]
+fn squashfs_extended_file_lists_its_xattrs() {
+    let img = build_xattr_volume_image();
+    let dev: Arc<dyn BlockDevice> = MemoryBlockDevice::new("xattr-volume", img, false);
+    let volume = SquashfsVolume::open(dev).expect("open the xattr volume");
+
+    let file = volume.lookup("/xattr.txt").expect("look up xattr.txt");
+    assert_eq!(file.kind(), NodeKind::File);
+    assert_eq!(file.list_xattrs().expect("list xattrs"), expected_xattrs());
+
+    // A basic inode has no ID to follow even when the volume has a table.
+    let root = volume.lookup("/").expect("look up root");
+    assert!(root.list_xattrs().expect("root xattrs").is_empty());
 }
 
 // Basic tests
@@ -929,6 +1162,23 @@ fn a_volume_mksquashfs_wrote_is_read() {
         "hello.txt holds {text:?}"
     );
 
+    // The xattrs the host set with `os.setxattr`, including the value
+    // mksquashfs deduplicated across two files and therefore wrote out of
+    // line.  A reader that skipped the extended inode or misread the OOL
+    // reference answers a shorter list here.
+    let attrs = hello.list_xattrs().expect("list hello.txt's xattrs");
+    for (name, value) in [
+        ("user.judge", "hello-xattr"),
+        ("user.shared", "shared-value-ool"),
+    ] {
+        assert!(
+            attrs
+                .iter()
+                .any(|entry| entry.name == name.as_bytes() && entry.value == value.as_bytes()),
+            "hello.txt's xattrs {attrs:?} do not carry {name}={value}"
+        );
+    }
+
     // A nested file: the directory walk reached a second directory block and
     // the inode it found there names a different data extent.
     let deep = volume.lookup("/sub/deep.txt").expect("sub/deep.txt");
@@ -950,6 +1200,13 @@ fn a_volume_mksquashfs_wrote_is_read() {
     let empty = volume.lookup("/empty.txt").expect("empty.txt");
     assert_eq!(empty.kind(), NodeKind::File);
     assert_eq!(empty.size(), 0, "empty.txt is not empty");
+    let empty_attrs = empty.list_xattrs().expect("list empty.txt's xattrs");
+    assert!(
+        empty_attrs
+            .iter()
+            .any(|entry| entry.name == b"user.shared" && entry.value == b"shared-value-ool"),
+        "empty.txt's xattrs {empty_attrs:?} lost the shared out-of-line value"
+    );
 
     // The symlink, which only the format's own link target can answer.
     let link = volume.lookup("/link.txt").expect("link.txt");

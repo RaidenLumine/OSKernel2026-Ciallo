@@ -10,12 +10,16 @@
 //! - Directory traversal
 //! - File data reading with compression support (LZ4, ZSTD)
 //! - Fragment table support
+//! - Extended attributes from the xattr ID table and value stream, for the
+//!   user, trusted and security namespaces the format names
 //!
 //! ## Limitations
 //!
 //! - The write path is one in-place write into an uncompressed single-block
 //!   file; a compressed block, a multi-block file, a growth and every metadata
 //!   mutation answer [`Error::PermissionDenied`].  RFC 0010 is why.
+//! - Unknown xattr namespaces are skipped rather than guessed, and reading one
+//!   attribute by name is still the VNode default's `Unsupported`.
 //! - No XZ compression support.
 
 use alloc::string::String;
@@ -115,16 +119,17 @@ impl VfsFileSystem for SquashfsVolume {
         let inode_off = self.resolve(&clean)?;
         let (inode, _) = inode_at(&self.inodes, &self.sb, inode_off)?;
 
-        let (kind, size) = match &inode {
-            Inode::Directory(_) => (NodeKind::Directory, 0usize),
-            Inode::File(f) => (NodeKind::File, f.file_size as usize),
-            Inode::Symlink(_) => (NodeKind::Symlink, 0usize),
+        let (kind, size, xattr) = match &inode {
+            Inode::Directory(d) => (NodeKind::Directory, 0usize, d.xattr),
+            Inode::File(f) => (NodeKind::File, f.file_size as usize, f.xattr),
+            Inode::Symlink(s) => (NodeKind::Symlink, 0usize, s.xattr),
         };
 
         Ok(Arc::new(SquashfsVNode {
             name: extract_name(&clean),
             kind,
             size,
+            xattr,
             inode_offset: inode_off as u32,
             device: self.device.clone(),
             sb: self.sb.clone(),
@@ -226,6 +231,7 @@ struct SquashfsVNode {
     name: String,
     kind: NodeKind,
     size: usize,
+    xattr: Option<u32>,
     inode_offset: u32,
     device: Arc<dyn BlockDevice>,
     sb: Superblock,
@@ -303,11 +309,12 @@ impl VNode for SquashfsVNode {
     }
 
     fn list_xattrs(&self) -> Result<Vec<XattrEntry>> {
-        // The extended inodes that carry xattrs are shapes this reader does
-        // not parse, and the xattr ID table they name has a 16-byte header
-        // of its own ahead of its index.  The driver answers no attributes,
-        // which is what every volume this tree reads so far holds.
-        Ok(Vec::new())
+        // A basic inode has no ID to follow, and a volume with no xattr
+        // table has nothing to answer even when the inode is extended.
+        match self.xattr {
+            Some(id) => fs::read_xattrs(&self.device, &self.sb, id),
+            None => Ok(Vec::new()),
+        }
     }
 }
 

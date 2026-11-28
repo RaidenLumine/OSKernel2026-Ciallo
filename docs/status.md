@@ -4972,6 +4972,7 @@ roadmap keeps, measured again:
   judge mounts an lz4 volume and cannot exercise the refusal; the test
   `the_map_header_carries_its_algorithm_and_only_lz4_is_decoded` is what
   does, and removing the guard leaves the judge green.
+
 - **F2FS**: seven defects, the checkpoint the largest.  The format's second
   checkpoint copy sits one **segment** on -- `cp_blkaddr +
   blocks_per_seg`, measured at 1024 on a volume whose first copy is at 512,
@@ -5015,6 +5016,17 @@ roadmap keeps, measured again:
   decoder the format needed, a layer-0 crate by the same rule that puts a
   cipher there, tested against streams zlib produced at three levels and
   verified through the zlib wrapper's own Adler-32.
+
+  The xattr path had answered an empty list: the reader stopped at basic
+  inodes and never read the ID table.  It now parses the extended directory,
+  file and symlink inodes (8, 9 and 10), follows the inode's ID through the
+  ID table's index blocks and the metadata value stream, and forms the
+  `user.`, `trusted.` and `security.` prefixes the format leaves out.  An
+  out-of-line value is a four-byte length word of eight followed by a packed
+  block/offset reference, not an inline value; the judge sets the same long
+  value on two files so `mksquashfs` deduplicates it into that form, and
+  checks both files' answers.  Unknown namespaces are skipped rather than
+  guessed, and a basic inode still has no ID to follow.
 
 All ten judges run in `verify.sh`'s p3 floor; a host without the tools
 declines them with `VERIFY_NO_JUDGES=1`.

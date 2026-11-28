@@ -54,6 +54,25 @@ pub const BLOCK_SIZE_MASK: u32 = !(1 << 24);
 /// nothing to point at.
 pub const TABLE_ABSENT: u64 = 0xFFFF_FFFF_FFFF_FFFF;
 
+/// The xattr ID table begins with `xattr_table_start`@0, `xattr_ids`@8 and an
+/// unused word at 12, then one u64 pointer per metadata block of IDs.  Sixteen
+/// bytes per ID is also the index entry's own size, so one metadata block
+/// indexes 512 IDs.
+pub const XATTR_TABLE_HEADER_SIZE: usize = 16;
+pub const XATTR_INDEX_ENTRY_SIZE: usize = 16;
+pub const XATTRS_PER_INDEX_BLOCK: usize = METADATA_SIZE as usize / XATTR_INDEX_ENTRY_SIZE;
+
+/// An xattr entry's type word carries the namespace in its low byte and the
+/// out-of-line value flag above it.  The three namespaces this driver names
+/// are the format's own numbers; a volume naming another is skipped by the
+/// reader just as another reader skips a namespace it cannot name.
+pub const XATTR_PREFIX_MASK: u16 = 0x00FF;
+pub const XATTR_VALUE_OOL: u16 = 1 << 8;
+pub const XATTR_TYPE_MASK: u16 = XATTR_PREFIX_MASK | XATTR_VALUE_OOL;
+pub const XATTR_USER: u16 = 0;
+pub const XATTR_TRUSTED: u16 = 1;
+pub const XATTR_SECURITY: u16 = 2;
+
 /// A parsed superblock, at `struct squashfs_super_block`'s own offsets:
 /// `s_magic`@0, `inodes`@4, `mkfs_time`@8, `block_size`@12, `fragments`@16,
 /// `compression`@20, `block_log`@22, `flags`@24, `no_ids`@26, `s_major`@28,
@@ -62,9 +81,10 @@ pub const TABLE_ABSENT: u64 = 0xFFFF_FFFF_FFFF_FFFF;
 /// `directory_table_start`@72, `fragment_table_start`@80 and
 /// `lookup_table_start`@88.
 ///
-/// The struct carries the fields the reader uses; `inodes`, `no_ids`,
-/// `id_table_start` and `xattr_id_table_start` are parsed on the disk and
-/// not carried, because nothing answers from them.
+/// The struct carries the fields the reader uses; `inodes`, `no_ids` and
+/// `id_table_start` are parsed on the disk and not carried, because nothing
+/// answers from them.  `xattr_id_table_start` is carried because the xattr
+/// tables sit between the other tables and the end of the volume.
 #[derive(Debug, Clone)]
 pub struct Superblock {
     pub magic: u32,
@@ -75,6 +95,7 @@ pub struct Superblock {
     /// metadata block, the low 16 the offset within it.
     pub root_inode: u64,
     pub bytes_used: u64,
+    pub xattr_id_table_start: u64,
     pub inode_table_start: u64,
     pub directory_table_start: u64,
     pub fragment_table_start: u64,
@@ -103,6 +124,7 @@ impl Superblock {
             compression: get_u16(buf, 20),
             root_inode: get_u64(buf, 32),
             bytes_used: get_u64(buf, 40),
+            xattr_id_table_start: get_u64(buf, 56),
             inode_table_start: get_u64(buf, 64),
             directory_table_start: get_u64(buf, 72),
             fragment_table_start: get_u64(buf, 80),
@@ -151,6 +173,8 @@ pub struct DirInode {
     pub offset: u16,
     /// The directory's metadata length, the walk's bound.
     pub file_size: u32,
+    /// The extended inode's xattr ID, when the inode has one.
+    pub xattr: Option<u32>,
 }
 
 /// A basic regular-file inode, type 2: the 16-byte base, then `start_block`@16,
@@ -167,6 +191,8 @@ pub struct FileInode {
     pub file_size: u64,
     /// One size word per full data block, exactly as the inode carries them.
     pub block_list: Vec<u32>,
+    /// The extended inode's xattr ID, when the inode has one.
+    pub xattr: Option<u32>,
 }
 
 /// A symlink inode, type 3: the 16-byte base, `nlink`@16 -- carried by the
@@ -175,6 +201,8 @@ pub struct FileInode {
 #[derive(Debug, Clone)]
 pub struct SymlinkInode {
     pub target: Vec<u8>,
+    /// The extended inode's xattr ID, when the inode has one.
+    pub xattr: Option<u32>,
 }
 
 /// A fragment table entry, 16 bytes: `start_block`@0 (the absolute byte
@@ -223,32 +251,61 @@ pub fn parse_inode(table: &[u8], offset: usize, block_size: u32) -> Option<(Inod
                     start_block: get_u32(table, off + 16),
                     offset: get_u16(table, off + 26),
                     file_size: get_u16(table, off + 24) as u32,
+                    xattr: None,
                 }),
                 32,
             ))
         }
-        2 => {
-            // Regular file: the base, then start_block(4) fragment(4)
-            // offset(4) file_size(4), then one u32 per full block.
-            if off + 32 > table.len() {
+        8 => {
+            // Extended directory: nlink(4) file_size(4) start_block(4)
+            // parent(4) i_count(2) offset(2) xattr(4) -- 40 bytes whole.
+            if off + 40 > table.len() {
                 return None;
             }
-            let start_block = get_u32(table, off + 16) as u64;
-            let fragment_index = get_u32(table, off + 20);
-            let fragment_offset = get_u32(table, off + 24);
-            let file_size = get_u32(table, off + 28) as u64;
+            Some((
+                Inode::Directory(DirInode {
+                    start_block: get_u32(table, off + 24),
+                    offset: get_u16(table, off + 34),
+                    file_size: get_u32(table, off + 20),
+                    xattr: Some(get_u32(table, off + 36)),
+                }),
+                40,
+            ))
+        }
+        2 | 9 => {
+            // A regular file's base is 32 bytes; the extended form widens
+            // start_block and file_size to u64 and moves the block list from
+            // 32 to 56, with `xattr`@52 in front of it.  A file with xattrs
+            // is an extended inode, so the basic form has no ID to answer.
+            let extended = inode_type == 9;
+            let header = if extended { 56 } else { 32 };
+            if off + header > table.len() {
+                return None;
+            }
+            let start_block = if extended {
+                get_u64(table, off + 16)
+            } else {
+                get_u32(table, off + 16) as u64
+            };
+            let fragment_index = get_u32(table, if extended { off + 44 } else { off + 20 });
+            let fragment_offset = get_u32(table, if extended { off + 48 } else { off + 24 });
+            let file_size = if extended {
+                get_u64(table, off + 24)
+            } else {
+                get_u32(table, off + 28) as u64
+            };
             let fragment = if fragment_index == 0xFFFF_FFFF {
                 None
             } else {
                 Some((fragment_index, fragment_offset))
             };
             let blocks = full_block_count(file_size, block_size as u64, fragment.is_some());
-            if off + 32 + blocks * 4 > table.len() {
+            if off + header + blocks * 4 > table.len() {
                 return None;
             }
             let mut block_list = Vec::with_capacity(blocks);
             for i in 0..blocks {
-                block_list.push(get_u32(table, off + 32 + i * 4));
+                block_list.push(get_u32(table, off + header + i * 4));
             }
             Some((
                 Inode::File(FileInode {
@@ -256,27 +313,39 @@ pub fn parse_inode(table: &[u8], offset: usize, block_size: u32) -> Option<(Inod
                     fragment,
                     file_size,
                     block_list,
+                    xattr: if extended {
+                        Some(get_u32(table, off + 52))
+                    } else {
+                        None
+                    },
                 }),
-                32 + blocks * 4,
+                header + blocks * 4,
             ))
         }
-        3 => {
+        3 | 10 => {
             // Symlink: the base, nlink(4), symlink_size(4), then the bytes.
+            // The extended form puts a u32 xattr ID after the target.
             if off + 24 > table.len() {
                 return None;
             }
             let target_len = get_u32(table, off + 20) as usize;
-            if off + 24 + target_len > table.len() {
+            let tail = if inode_type == 10 { 4 } else { 0 };
+            if off + 24 + target_len + tail > table.len() {
                 return None;
             }
             Some((
                 Inode::Symlink(SymlinkInode {
                     target: table[off + 24..off + 24 + target_len].to_vec(),
+                    xattr: if inode_type == 10 {
+                        Some(get_u32(table, off + 24 + target_len))
+                    } else {
+                        None
+                    },
                 }),
-                24 + target_len,
+                24 + target_len + tail,
             ))
         }
-        // Types 4..7 are the device, fifo and socket inodes and 8..13 their
+        // Types 4..7 are the device, fifo and socket inodes and 11..14 their
         // extended forms; this driver reads directories, files and symlinks
         // and says so rather than guessing at the rest.
         _ => None,

@@ -89,6 +89,21 @@ print(sum(byte * (at % 251 + 1) for at, byte in enumerate(data)))
 PY
 )"
 
+# Two files share a long value, which is the case mksquashfs writes as an
+# out-of-line xattr reference, plus a private value on the first file.  The
+# driver has to resolve both and keep the names' namespace prefixes.
+python3 - "$work/tree" <<'PY'
+import os
+import sys
+root = sys.argv[1]
+for name, key, value in (
+    ('hello.txt', 'user.judge', 'hello-xattr'),
+    ('hello.txt', 'user.shared', 'shared-value-ool'),
+    ('empty.txt', 'user.shared', 'shared-value-ool'),
+):
+    os.setxattr(os.path.join(root, name), key.encode(), value.encode())
+PY
+
 volume="$work/volume.squashfs"
 if ! mksquashfs "$work/tree" "$volume" -noappend -comp gzip -quiet \
     >"$work/mksquashfs.log" 2>&1; then
@@ -116,4 +131,4 @@ PROTOFIRE_SQUASHFS_BIG="$big_fold" \
     "squashfs::tests::a_multi_block_file_mksquashfs_wrote_reads_whole" ||
     fail "the driver did not read the volume mksquashfs made"
 
-printf 'squashfs image check passed: read a gzip volume mksquashfs made, its names, a nested file, an empty file, a symlink and a multi-block file\n'
+printf 'squashfs image check passed: read a gzip volume mksquashfs made, its names, a nested file, an empty file, a symlink, a multi-block file and inline and out-of-line xattrs\n'

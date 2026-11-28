@@ -23,6 +23,8 @@ use abi::Error;
 use block::BlockDevice;
 use inflate::inflate_zlib;
 
+use crate::types::XattrEntry;
+
 use super::types::BLOCK_SIZE_MASK;
 use super::types::BLOCK_STORED;
 use super::types::COMPRESSION_GZIP;
@@ -35,6 +37,18 @@ use super::types::METADATA_SIZE;
 use super::types::ParsedDirEntry;
 use super::types::Superblock;
 use super::types::TABLE_ABSENT;
+use super::types::XATTR_INDEX_ENTRY_SIZE;
+use super::types::XATTR_PREFIX_MASK;
+use super::types::XATTR_SECURITY;
+use super::types::XATTR_TABLE_HEADER_SIZE;
+use super::types::XATTR_TRUSTED;
+use super::types::XATTR_TYPE_MASK;
+use super::types::XATTR_USER;
+use super::types::XATTR_VALUE_OOL;
+use super::types::XATTRS_PER_INDEX_BLOCK;
+use super::types::get_u16;
+use super::types::get_u32;
+use super::types::get_u64;
 use super::types::parse_dir_entries;
 use super::types::parse_fragment_entry;
 use super::types::parse_inode;
@@ -265,6 +279,141 @@ fn read_fragment(
     let mut block = vec![0u8; METADATA_SIZE as usize];
     read_metadata_block_at(device, sb, block_at, &mut block)?;
     parse_fragment_entry(&block[within..within + 16]).ok_or(Error::InvalidArgument)
+}
+
+// Extended attributes
+
+/// Turn an xattr position into an offset in the decompressed value stream.
+///
+/// The format packs a metadata-block index in the high sixteen bits and a
+/// byte offset within that block in the low ones, the same shape an inode
+/// reference carries.  The chain read below concatenates those blocks at
+/// `METADATA_SIZE` strides, so the block index becomes the stride's offset.
+fn xattr_position(position: u64) -> Option<usize> {
+    let block = (position >> 16) as usize;
+    let offset = (position & 0xFFFF) as usize;
+    block
+        .checked_mul(METADATA_SIZE as usize)?
+        .checked_add(offset)
+}
+
+/// Read one inode's extended attributes.
+///
+/// The inode carries an xattr ID, which indexes a table of sixteen-byte
+/// entries at `xattr_id_table_start`.  Each entry names a position in the
+/// value stream and a count; the stream itself is a metadata chain from
+/// `xattr_table_start` to the ID table.  The type word's low byte selects a
+/// namespace whose prefix the format does not store, and bit eight says the
+/// value is a reference to another position in the same stream.
+pub fn read_xattrs(
+    device: &Arc<dyn BlockDevice>,
+    sb: &Superblock,
+    id: u32,
+) -> Result<Vec<XattrEntry>, Error> {
+    let table_at = sb.xattr_id_table_start;
+    if table_at == TABLE_ABSENT {
+        return Ok(Vec::new());
+    }
+    if table_at > sb.bytes_used || sb.bytes_used - table_at < XATTR_TABLE_HEADER_SIZE as u64 {
+        return Err(Error::InvalidArgument);
+    }
+    let mut header = [0u8; XATTR_TABLE_HEADER_SIZE];
+    read_device_bytes(device, table_at, &mut header)?;
+    let values_start = get_u64(&header, 0);
+    let ids = get_u32(&header, 8);
+    if id >= ids || values_start >= table_at {
+        return Err(Error::InvalidArgument);
+    }
+
+    let slot = (id as usize) / XATTRS_PER_INDEX_BLOCK;
+    let index_at = table_at + XATTR_TABLE_HEADER_SIZE as u64 + slot as u64 * 8;
+    let mut pointer = [0u8; 8];
+    read_device_bytes(device, index_at, &mut pointer)?;
+    let index_block = u64::from_le_bytes(pointer);
+    if index_block == TABLE_ABSENT || index_block >= table_at {
+        return Err(Error::InvalidArgument);
+    }
+
+    let mut index = vec![0u8; METADATA_SIZE as usize];
+    read_metadata_block_at(device, sb, index_block, &mut index)?;
+    let within = (id as usize % XATTRS_PER_INDEX_BLOCK) * XATTR_INDEX_ENTRY_SIZE;
+    if within + XATTR_INDEX_ENTRY_SIZE > index.len() {
+        return Err(Error::InvalidArgument);
+    }
+    let position = get_u64(&index, within);
+    let count = get_u32(&index, within + 8);
+
+    let stream = read_metadata_chain(device, sb, values_start, table_at)?;
+    let mut at = xattr_position(position).ok_or(Error::InvalidArgument)?;
+    let mut out = Vec::new();
+    for _ in 0..count {
+        have(&stream, at, 4)?;
+        let word = get_u16(&stream, at);
+        let name_len = get_u16(&stream, at + 2) as usize;
+        at += 4;
+        have(&stream, at, name_len + 4)?;
+        let name = stream[at..at + name_len].to_vec();
+        at += name_len;
+        let inline_len = get_u32(&stream, at) as usize;
+        at += 4;
+
+        // A type with bits outside the namespace and the OOL flag names a
+        // prefix this reader cannot form, so the attribute is skipped just
+        // as another reader skips a name it has no handler for.
+        let prefix: Option<&[u8]> = if word & !XATTR_TYPE_MASK != 0 {
+            None
+        } else {
+            match word & XATTR_PREFIX_MASK {
+                XATTR_USER => Some(b"user."),
+                XATTR_TRUSTED => Some(b"trusted."),
+                XATTR_SECURITY => Some(b"security."),
+                _ => None,
+            }
+        };
+
+        let value = if word & XATTR_VALUE_OOL != 0 {
+            // An OOL value's inline area is a `vsize` word that must say
+            // eight, then the eight-byte reference.  The real value starts
+            // with its own `vsize` word at the referenced position.
+            if inline_len != 8 {
+                return Err(Error::InvalidArgument);
+            }
+            have(&stream, at, 8)?;
+            let mut reference = [0u8; 8];
+            reference.copy_from_slice(&stream[at..at + 8]);
+            at += 8;
+            let elsewhere =
+                xattr_position(u64::from_le_bytes(reference)).ok_or(Error::InvalidArgument)?;
+            have(&stream, elsewhere, 4)?;
+            let value_len = get_u32(&stream, elsewhere) as usize;
+            have(&stream, elsewhere + 4, value_len)?;
+            stream[elsewhere + 4..elsewhere + 4 + value_len].to_vec()
+        } else {
+            have(&stream, at, inline_len)?;
+            let inline = stream[at..at + inline_len].to_vec();
+            at += inline_len;
+            inline
+        };
+
+        if let Some(prefix) = prefix {
+            let mut full = Vec::with_capacity(prefix.len() + name.len());
+            full.extend_from_slice(prefix);
+            full.extend_from_slice(&name);
+            out.push(XattrEntry::new(full, value));
+        }
+    }
+    Ok(out)
+}
+
+/// Answer whether `need` bytes are readable from `at` without slicing past
+/// the end.  Written as subtraction so an `at` beyond the end is one check
+/// rather than an overflow waiting to happen.
+fn have(stream: &[u8], at: usize, need: usize) -> Result<(), Error> {
+    if at > stream.len() || stream.len() - at < need {
+        Err(Error::InvalidArgument)
+    } else {
+        Ok(())
+    }
 }
 
 // Metadata block chains
