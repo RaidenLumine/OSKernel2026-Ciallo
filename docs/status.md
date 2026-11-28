@@ -1925,13 +1925,21 @@ the lease's three states a gate can prove end to end.  The probe runs it once
 after the boot's own grant, and the line reports the server's answer rather
 than the request having left.
 
-**What is still not verified.**  A *renewal* is due at half the lease's life
-and a server's default is a day, so no boot reaches `Renew` and that path is
-"implemented" rather than "verified".  It shares everything it executes with the
-rebinding above and with the grant the boot runs: the same `write_request`, the
-same `parse_reply`, the same bounded wait.  The difference the gate does not see
-is the destination, one address for a renewal and the broadcast for a
-rebinding.
+**A renewal is due at half the lease and no boot can reach it, so it is held
+where the difference lives.**  A server's default is a day and half of it does
+not pass inside a boot, which is why `Renew` was "implemented" rather than
+"verified": the states a boot *does* reach are the grant and the rebinding, and
+both are broadcasts.
+
+The gap was not the exchange, which is shared with the rebinding; it was the
+**destination**, one address for a renewal and the broadcast for a rebinding.
+That choice is a decision about a lease rather than about a frame, so
+`net::dhcp::request_destination` owns it now and the kernel's two paths both
+call it: the renewal asks `lease.server` and names it in the message, the
+rebinding asks `BROADCAST_ADDRESS` and names nobody, and `Bound` and `Expired`
+answer nothing because a caller that got there ignored the clock.  Four host
+tests hold it, one per state, and the renewal's is the one no boot can write:
+a lease that named no server answers `None` rather than guessing an address.
 
 [RFC 2131]: https://www.rfc-editor.org/rfc/rfc2131
 
@@ -4774,6 +4782,19 @@ bytes.  Three mutations --
 both kind bits inverted, a header assumed in front of every data block, a
 directory entry's offset ignored -- each fail the judge.
 
+**SquashFS's zstd refusal is judged too.**  The decoder reads raw and RLE
+blocks and answers `Unsupported` for a compressed one, because a compressed
+block needs FSE and Huffman decoding it does not have.  That was another
+sentence nothing checked: `mksquashfs -comp gzip` was the only volume in the
+gate, so a decoder that sliced a compressed block's bytes as raw would have
+printed the same sentence.  The judge now makes a second volume with
+`-comp zstd` and requires the read to answer `Unsupported`.  The volume is
+built with `-noI` on purpose: without it `mksquashfs` compresses the inode
+table as well, `open` answers `Unsupported` before any data block is reached,
+and the test would pass while proving only that a zstd volume cannot be
+mounted at all.  Mutation-tested: treating the compressed block as raw makes
+the read answer `Ok(32)` and fails the test.
+
 `erofs` writes what this driver reads: a flat, uncompressed volume whose files
 are at most four direct blocks.  A write inside a file overwrites in place, a
 write past its end appends a block at the volume's length, and a create makes
@@ -5029,6 +5050,18 @@ roadmap keeps, measured again:
   for the multi-block file.  The map-header test
   `the_map_header_carries_its_algorithm_and_deflate_is_a_decoder` pins the
   codec numbers, and the two judge volumes pin the walks.
+
+  **The two refusals are judged now, and that took a volume each.**  `Unsupported`
+  was a sentence nothing checked: this driver said it answered that for lzma
+  and zstd, and no volume in the gate carried either, so a reader that fed lzma
+  bytes to the lz4 walk printed the same sentence.  The judge builds both with
+  the same tool from the same tree, so the only thing that differs is the
+  compressor the map header names, and two tests hold the answer.  LZMA is
+  required; zstd is built when the host's `mkfs.erofs` has it and the run says
+  so when it does not.  Mutation-tested: removing the early refusal **and**
+  turning the decoder fallback into an lz4 decode makes the lzma test fail with
+  `Err(InvalidArgument)`, which is a driver that tried and got it wrong rather
+  than one that declined.
 
   A later judge run found the inode form the first volume did not carry:
   `mkfs.erofs` writes 64-byte extended inodes when a file has sub-second
