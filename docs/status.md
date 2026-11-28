@@ -68,8 +68,11 @@ A later reading found four more defects, and all four are fixed: the
 `/proc/mounts` deadlock is under Fixed below, and the other three -- a lock
 order, the timer interrupt's device work and a write-back path with no driver
 -- are under [the three defects that were
-open](#the-three-defects-that-were-open).  This section is the record of what a
-contributor reported and what closed it.
+open](#the-three-defects-that-were-open).  Reading the multi-stick refactor's
+own edges then found two naming defects that no boot can reach, and both are
+fixed and host-tested; the [device
+lifecycle](roadmap.md#the-device-lifecycle-which-no-level-names) carries them.
+This section is the record of what a contributor reported and what closed it.
 
 **Open, and reproduced.**  None.
 

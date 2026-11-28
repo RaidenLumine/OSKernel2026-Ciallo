@@ -219,8 +219,8 @@ it landed.  The table at the top says every level is complete, and
 [Not in this tree](#not-in-this-tree) is the other answer to a different
 question: what the old tree carried and this one does not, in four groups,
 none of which any level names.  The levels being done is not the same as the
-tree being defect-free: four defects were found by reading the kernel, all
-four are fixed, and [Open defects](#open-defects) is where they are recorded.
+tree being defect-free: six defects were found by reading the kernel, all
+six are fixed, and [Open defects](#open-defects) is where they are recorded.
 
 **The one item that was work and no level named is closed.**  The device
 lifecycle -- a stick plugged in after the boot, and what happens to it -- is
@@ -510,21 +510,51 @@ fields nothing read once the transfers named their own slot, and a device
 record that outlived its endpoints is a disk a listing shows and no transfer
 reaches -- so the slot release now drops the record too.
 
+**What that refactor left behind, and what closing it took.**  The map was the
+half a boot could not check, because every machine this tree boots carries one
+stick in one slot.  Two things stayed wrong in the naming, and both reach
+`block_devices::remove`, which matches a row **by name**:
+
+- `device_name` held eight entries and a fallback, so every slot from nine up
+  answered `usb-msd` -- the same string as slot one.  `xhci::MAX_SLOTS` is 64
+  and the controller hands slot numbers out as enumeration goes, so a machine
+  with a hub reaches that range.  A removal on such a slot took slot one's row,
+  and `ListBlockDevices` could not tell two sticks apart.  The table now has one
+  entry per assignable slot, sized from `xhci::MAX_SLOTS` rather than from a
+  literal beside it.
+- The mount recorded `DEVICE_NAME`, the constant, where it should have recorded
+  the slot's own name.  `MountTable` keeps that string and `ListMounts` answers
+  it, so two sticks were two mounts with one device between them.
+
+Four host tests hold the property a boot cannot: that no two assignable slots
+answer the same name, that slot one still answers the name it had before the
+table existed, that the table reaches the last slot `enable_slot` will assign,
+and that a number past the table still answers a name rather than an empty
+string.  Mutation-tested: cutting the table back to the eight entries it had
+fails two of them by name.
+
 ### Open defects
 
-**None.**  Three were found by reading the kernel after the synthetic
-filesystems landed, and a fourth by reading it after those three were fixed;
-all four are fixed.  A defect is not a level and not
+**None.**  Four were found by reading the kernel after the synthetic
+filesystems landed, and two more by reading the multi-stick refactor's own
+edges; all six are fixed.  A defect is not a level and not
 an absence, so it was never work this page scheduled nor a group under
 [Not in this tree](#not-in-this-tree); it is a claim in the tree that was not
 true, and this section existed to say so.  `docs/status.md`'s [The three defects
 that were open](status.md#the-three-defects-that-were-open) carries the code
 paths, the shapes the fixes took, and what each measurement showed, and its
-`/proc/mounts` entry under Fixed carries the fourth.
+`/proc/mounts` entry under Fixed carries the fourth.  The fifth and sixth are
+[above](#the-device-lifecycle-which-no-level-names), in the device lifecycle's
+own record, because both are about the names a slot's device answers to rather
+than about a lock or an interrupt.
 
 - **The `/proc/mounts` deadlock.**  A synthetic filesystem's node asked the
   registry for the mount table, and the registry's lock was already held.  Fixed
   by giving the view a weak edge to the table it was mounted in.
+- **Two slots answering one device name, and a mount recording the constant.**
+  Both after the multi-stick refactor, and both reachable only past the eight
+  slots the name table covered.  Fixed by sizing the table from
+  `xhci::MAX_SLOTS` and by recording the slot's name in the mount.
 - **The registry's lock and the scheduler's.**  Fixed by taking the three
   registry calls **before** the scheduler's lock rather than inside it, and by
   writing the order down at both locks.
