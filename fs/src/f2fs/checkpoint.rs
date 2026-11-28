@@ -283,20 +283,18 @@ impl F2fsFs {
         // summaries into its checkpoint block instead, so a writer that
         // keeps the tool's count while writing separate slots describes a
         // pack length its own contents do not fill.
-        if total >= 1 + F2FS_PACK_SUMMARY_BLOCKS {
-            let hot_data = self.sb.ssa_blkaddr + *self.cur_data_seg.lock();
-            let hot_node = self.sb.ssa_blkaddr + *self.cur_node_seg.lock();
-            let mut summary = vec![0u8; block_size];
-            self.read_fs_block(hot_data, &mut summary)?;
-            let at = self.block_to_lba(cp_blkaddr + cp.cp_pack_start_sum);
-            for (i, chunk) in summary.chunks(512).enumerate() {
-                self.cache.write_through(at + i as u64, chunk)?;
-            }
-            self.read_fs_block(hot_node, &mut summary)?;
-            let at = self.block_to_lba(cp_blkaddr + cp.cp_pack_start_sum + 3);
-            for (i, chunk) in summary.chunks(512).enumerate() {
-                self.cache.write_through(at + i as u64, chunk)?;
-            }
+        let hot_data = self.sb.ssa_blkaddr + *self.cur_data_seg.lock();
+        let hot_node = self.sb.ssa_blkaddr + *self.cur_node_seg.lock();
+        let mut summary = vec![0u8; block_size];
+        self.read_fs_block(hot_data, &mut summary)?;
+        let at = self.block_to_lba(cp_blkaddr + cp.cp_pack_start_sum);
+        for (i, chunk) in summary.chunks(512).enumerate() {
+            self.cache.write_through(at + i as u64, chunk)?;
+        }
+        self.read_fs_block(hot_node, &mut summary)?;
+        let at = self.block_to_lba(cp_blkaddr + cp.cp_pack_start_sum + 3);
+        for (i, chunk) in summary.chunks(512).enumerate() {
+            self.cache.write_through(at + i as u64, chunk)?;
         }
 
         // The pack's last block is the checkpoint's own mirror: the same
