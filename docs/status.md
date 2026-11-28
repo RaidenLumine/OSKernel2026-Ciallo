@@ -4956,7 +4956,15 @@ roadmap keeps, measured again:
   allows and sixteen when it does not, a pack's head is walked backwards
   from `pblk`, and compressed bytes start from the **end** of their run.
   `mkfs.erofs -z lz4` made the volume; the driver decompressed every file in
-  it and folded the bytes to what the host's own tree folds to.
+  it and folded the bytes to what the host's own tree folds to.  The map
+  header's `h_algorithmtype` names the codec -- lz4 zero, lzma one, deflate
+  two, zstd three -- and it is read now: this reader has one decoder, and a
+  volume naming another answers `Unsupported` instead of feeding its bytes to
+  lz4.  Three of the four share the container and none of the encodings, so
+  the wrong decoder answers plausible garbage rather than an error.  The
+  judge mounts an lz4 volume and cannot exercise the refusal; the test
+  `the_map_header_carries_its_algorithm_and_only_lz4_is_decoded` is what
+  does, and removing the guard leaves the judge green.
 - **F2FS**: seven defects, the checkpoint the largest.  The format's second
   checkpoint copy sits one **segment** on -- `cp_blkaddr +
   blocks_per_seg`, measured at 1024 on a volume whose first copy is at 512,

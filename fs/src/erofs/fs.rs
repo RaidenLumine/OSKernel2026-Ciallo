@@ -219,9 +219,17 @@ impl EroFs {
         self.read_fs_block_offset(blkaddr, ebase, &mut header_raw)?;
         let header =
             super::types::ZErofsMapHeader::parse(&header_raw).ok_or(Error::InvalidArgument)?;
+        // The header names its compressor, and this reader has one.  A
+        // volume made with lzma, deflate or zstd answers `Unsupported` here
+        // rather than feeding its bytes to lz4: the three share the
+        // container and none of the encoding, so the wrong decoder does not
+        // fail loudly, it produces plausible garbage.
         if header.big_pcluster() {
             // A pcluster spanning several blocks changes where the next pack
             // starts, and this reader has no volume to check that against yet.
+            return Err(Error::Unsupported);
+        }
+        if header.algorithm_head1() != super::types::Z_EROFS_COMPRESSION_LZ4 {
             return Err(Error::Unsupported);
         }
         let lclusterbits = header.lclusterbits(blkszbits);

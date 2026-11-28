@@ -473,8 +473,17 @@ pub(crate) const Z_EROFS_LI_D0_CBLKCNT: u32 = 1 << 11;
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ZErofsMapHeader {
     pub h_advise: u16,
+    /// `h_algorithmtype`: the low nibble is HEAD1's compression algorithm
+    /// and the high nibble HEAD2's, as `Z_EROFS_COMPRESSION_*` numbers them
+    /// -- lz4 zero, lzma one, deflate two, zstd three.  This driver has one
+    /// decoder, so a volume whose header names another is refused rather
+    /// than decompressed as if it were lz4.
+    pub algorithmtype: u8,
     pub clusterbits: u8,
 }
+
+/// `Z_EROFS_COMPRESSION_LZ4`: the one algorithm this reader decodes.
+pub(crate) const Z_EROFS_COMPRESSION_LZ4: u8 = 0;
 
 impl ZErofsMapHeader {
     pub fn parse(data: &[u8]) -> Option<Self> {
@@ -483,6 +492,7 @@ impl ZErofsMapHeader {
         }
         Some(Self {
             h_advise: u16::from_le_bytes([data[4], data[5]]),
+            algorithmtype: data[6],
             clusterbits: data[7],
         })
     }
@@ -490,6 +500,11 @@ impl ZErofsMapHeader {
     /// Whether a pcluster may cover more than one block.
     pub fn big_pcluster(&self) -> bool {
         self.h_advise & Z_EROFS_ADVISE_BIG_PCLUSTER_1 != 0
+    }
+
+    /// The compression algorithm byte for a HEAD1 cluster.
+    pub fn algorithm_head1(&self) -> u8 {
+        self.algorithmtype & 0x0F
     }
 
     /// The logical cluster size's shift: the block shift plus this.
