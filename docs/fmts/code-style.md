@@ -149,25 +149,24 @@ The rest of a `mod.rs` follows this order:
 6. Types, then their `impl` blocks, then free functions.
 7. `#[cfg(test)] mod tests` at the end of the file.
 
-A file that would otherwise need a `mod.rs` in a subdirectory may instead be
-declared from its parent with `#[path]`:
+A module may be declared from its parent with `#[path]`, which names the file
+rather than the directory it sits in:
 
 ```rust
-#[path = "devices_net_probe.rs"]
-mod net_probe;
+#[path = "arch/riscv64.rs"]
+mod riscv64;
 ```
 
-Use that when a directory would hold a single file and the extra `mod.rs` would
-be a level of indirection with nothing in it. `kernel/src/devices.rs` and
-`kernel/src/shm.rs` both do, which is why those two modules are a file beside
-their parent rather than a directory with one file in it. Where a directory
-genuinely has several files (`fs/src/pyrofs/`, `net/src/transport/`), a normal
-`mod.rs` is the right shape.
+Use that when the file's **name** would not match the module's, or when a
+directory would hold exactly one file and the extra `mod.rs` would be a level of
+indirection with nothing in it. Where a directory genuinely has several files
+(`fs/src/pyrofs/`, `net/src/transport/`), a normal `mod.rs` is the right shape:
+`kernel/src/devices/` and `kernel/src/shm/` are both a mechanism and one file it
+keeps apart, so each is a `mod.rs` beside its own.
 
 `#[path]` names where a file is, not where a module sits: the module declared
 that way is still a child of the file that declares it, so `super::` inside it
-reaches that file's items rather than the crate root. That is what makes moving
-one of these a rename rather than a re-parent.
+reaches that file's items rather than the crate root.
 
 Re-export deliberately rather than wholesale: `pub use` in a `mod.rs` is how a
 subsystem presents a flat surface (`process::HANDLE_RIGHT_READ`) while its

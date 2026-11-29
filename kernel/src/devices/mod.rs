@@ -1,4 +1,4 @@
-//! kernel/src/devices.rs
+//! kernel/src/devices/mod.rs
 //!
 //! Finding the machine's devices, and handing the ones it has to the driver
 //! that wants them.
@@ -32,10 +32,6 @@ use pci::PortConfig;
 use virtio_core::PciTransport;
 use virtio_core::RegisterFile;
 
-// A file beside this one rather than a directory: `docs/fmts/code-style.md`
-// says a directory that would hold a single file is a level of indirection
-// with nothing in it, and this module is the whole of `devices`.
-#[path = "devices_net_probe.rs"]
 mod net_probe;
 
 #[cfg(target_os = "none")]

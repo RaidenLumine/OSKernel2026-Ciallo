@@ -54,7 +54,7 @@ little else.
 - **Inline assembly**, context switch, trap entry/exit, `stac`/`clac`, cache
   and TLB maintenance.  Found in `arch/*/` and `abi/src/`.
 - **Raw pointer structures**, page-table walks, the frame bitmap, linked free
-  lists, per-CPU areas.  Found in `memory/src/` and `kernel/src/devices.rs`.
+  lists, per-CPU areas.  Found in `memory/src/` and `kernel/src/devices/`.
 - **Global singleton slots**, the `install_global_unchecked` pattern (see
   [code-style.md §8](code-style.md#8-globals-the-install-pattern)).  Found
   throughout.
@@ -223,7 +223,7 @@ writing one, be able to state:
 Put that argument in a `// SAFETY:` comment on the `impl`, and keep the type's
 mutable surface `pub(crate)` or narrower. The `SyncUnsafeCell` wrapper
 ([`libs/cell/src/lib.rs`](../../libs/cell/src/lib.rs)) and the
-per-CPU data in [`kernel/src/devices.rs`](../../kernel/src/devices.rs) are the
+per-CPU data in [`kernel/src/devices/mod.rs`](../../kernel/src/devices/mod.rs) are the
 existing, reviewed shapes for this, extend them rather than adding a new way to
 share mutable statics.
 

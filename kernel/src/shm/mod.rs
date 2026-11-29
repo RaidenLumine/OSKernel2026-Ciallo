@@ -1,4 +1,4 @@
-//! kernel/src/shm.rs
+//! kernel/src/shm/mod.rs
 //!
 //! Shared memory: a table from a key to a run of frames that more than one
 //! process maps.
@@ -267,9 +267,6 @@ pub fn make(key: i32, bytes: usize) -> Region {
 }
 
 #[cfg(target_os = "none")]
-// A file beside this one rather than a directory, for the reason `devices`
-// gives: the module is the whole of `shm`.
-#[path = "shm_target.rs"]
 pub mod target;
 
 #[cfg(test)]
