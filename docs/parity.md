@@ -129,11 +129,12 @@ into prose was already wrong once.
 
 ## Filesystems
 
-**Eight things are mounted on a boot**, and two of them are among the ten
+**Nine things are mounted on a boot**, and two of them are among the ten
 formats: PyroFS at `/`, tmpfs at `/tmp`, an ISO 9660 disc at `/cdrom`, Btrfs at
 `/btrfs` -- a volume the boot **builds** rather than ships -- PyroFS again at
-`/data` on the one machine with an NVMe controller, and the three synthetic
-filesystems `/proc`, `/service` and `/dev`.
+`/data` on the one machine with an NVMe controller, a second tmpfs at
+`/dev/media`, and the three synthetic filesystems `/proc`, `/service` and
+`/dev`.
 
 The order they arrived in is the reason each is there.  tmpfs came second
 because the namespace needed a second entry: a table with one entry has never
@@ -187,18 +188,20 @@ formatter a boot builds its `/btrfs` volume with.
 What none of them does is a length change, because each format stores a
 length somewhere that every later byte's position is computed from.
 
-Three of the ten now have a **judge that did not write the volume**:
-`btrfs check --check-data-csum`, `mkntfs` with `ntfscp`, and `mke2fs` with
-`debugfs` and `e2fsck`.  This is the reproduction's own lesson about fixtures:
+Every one of the ten now has a **judge that did not write the volume**:
+`btrfs check --check-data-csum`, `mkntfs` with `ntfscp`, `mke2fs` with
+`debugfs` and `e2fsck`, `mkfs.vfat` with `mtools`, `mkfs.exfat` with
+`fsck.exfat`, `xorriso` for ISO 9660, `mkfs.xfs` with `xfs_db`, `mkfs.erofs`
+with `dump.erofs`, `mkfs.f2fs` with `fsck.f2fs`, and `mksquashfs` with
+`unsquashfs`.  This is the reproduction's own lesson about fixtures:
 every other format's tests mount a volume its own driver built, so a reader and
 a writer that agree about a field's offset agree with each other and with no
 real volume.  Btrfs's parser read `btrfs_super_block` and `btrfs_header` at
 offsets that omitted `flags`, and `btrfs_inode_item` at one that omitted
 `block_group`, and its own fixtures agreed with every one of them; a
-`mkfs.btrfs` volume is what showed it.  The three judges exist because a
-format is proved by the tool that owns it, and ext4's found the driver
-allocating a block that already held somebody's data and writing `i_blocks` as
-zero.
+`mkfs.btrfs` volume is what showed it.  The judges exist because a format is
+proved by the tool that owns it, and ext4's found the driver allocating a
+block that already held somebody's data and writing `i_blocks` as zero.
 
 ## What the second CPU is allowed to do
 

@@ -903,7 +903,7 @@ refused pair:
 | introspection and scheduling (`ListProcesses`, `ListThreads`, `ListProcessFaults`, `KernelLog`, `Prctl`, `Ptrace`, `Seccomp`, `SchedSetAffinity`, `SchedGetAffinity`) | 9 | seven serve and two refuse: the three listings, `Prctl`'s two name options, the two affinity calls and `KernelLog` work; `Ptrace` has no debugger and `Seccomp` no filter (RFC 0007 served the log) |
 | io_uring (`IoUringSetup`, `IoUringEnter`) | 2 | none, and it is a second way to do what the calls above already do |
 
-The two rows sum to five, and the other twenty-one refusals are spread across
+The two rows hold four refusals, and the other twenty-one are spread across
 the families the measurement section names: seven 3D `Gpu*` calls, three CPU
 frequency calls, one package call, three application-identity calls, four
 memory calls, `RestartSyscall`, and the filesystem's own `RepairVolume` and
