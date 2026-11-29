@@ -353,6 +353,10 @@ impl Machine {
     /// accepts.  Measured: emptying `/dev`'s listing left the gate green until
     /// these lines moved out of `required_lines` and into this list, because
     /// the only thing a prefix asserts is that the line was printed.
+    ///
+    /// The timer's movement is here for the same reason the status page calls
+    /// it a proof: `timer counter 0 ticks apart` was never required, so a
+    /// counter that never advanced passed every boot.
     pub(crate) fn nonzero_lines(self) -> &'static [&'static str] {
         match self {
             // The placement rule's preferred arm is a count, not a word:
@@ -362,6 +366,7 @@ impl Machine {
                 "protofire: /service lists ",
                 "protofire: /dev lists ",
                 "protofire: task placings home ",
+                "protofire: timer counter ",
             ],
             // The two devices' messages.  The block device's line is the one a
             // boot whose wiring ran before the driver's reset prints as `= 0`,
@@ -375,6 +380,7 @@ impl Machine {
                 "protofire: network message(s) taken = ",
                 "protofire: /service lists ",
                 "protofire: /dev lists ",
+                "protofire: timer counter ",
             ],
         }
     }
