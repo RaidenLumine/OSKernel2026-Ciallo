@@ -355,9 +355,14 @@ impl Machine {
     /// the only thing a prefix asserts is that the line was printed.
     pub(crate) fn nonzero_lines(self) -> &'static [&'static str] {
         match self {
-            Self::X8664 | Self::Aarch64 | Self::Riscv64 => {
-                &["protofire: /service lists ", "protofire: /dev lists "]
-            }
+            // The placement rule's preferred arm is a count, not a word:
+            // `task placings home 0` satisfies the required prefix, while the
+            // status page reads a dozen or more as the rule actually running.
+            Self::X8664 | Self::Aarch64 | Self::Riscv64 => &[
+                "protofire: /service lists ",
+                "protofire: /dev lists ",
+                "protofire: task placings home ",
+            ],
             // The two devices' messages.  The block device's line is the one a
             // boot whose wiring ran before the driver's reset prints as `= 0`,
             // which is the defect this gate exists to catch.  The card's is

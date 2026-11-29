@@ -141,8 +141,7 @@ pub(crate) fn check(machine: Machine, profile: &str, timeout: u64) -> Result<()>
             .lines()
             .map(|line| line.trim_end_matches('\r'))
             .find_map(|line| line.strip_prefix(prefix))
-            .and_then(|tail| tail.split_whitespace().next())
-            .and_then(|number| number.parse::<usize>().ok());
+            .and_then(leading_count);
         match seen {
             Some(count) if count > 0 => {}
             _ => {
@@ -242,6 +241,20 @@ pub(crate) fn expect_line(log: &str, expected: &str) -> std::result::Result<(), 
         ));
     }
     Err(format!("the serial log has no line {expected:?}"))
+}
+
+/// Read the count at the start of a line's tail.
+///
+/// A count is often followed by punctuation on the same line: the placement
+/// line reads `296, last process 1 on cpu 1`.  Splitting at the first
+/// non-digit reads the number without asking the producer to format its log
+/// for the gate.  A tail that starts with anything else has no count.
+fn leading_count(tail: &str) -> Option<usize> {
+    tail.trim_start()
+        .split(|c: char| !c.is_ascii_digit())
+        .next()
+        .filter(|digits| !digits.is_empty())
+        .and_then(|digits| digits.parse().ok())
 }
 
 /// Whether a serial log has a line starting with `prefix`.
