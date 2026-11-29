@@ -341,8 +341,9 @@ run_p3() {
     # `scripts/check-exfat-image.sh` found five exFAT defects that its own
     # suite could not, because the fixtures wrote what the reader expected.
     # A judge outside every gate is a judge that runs once, in the session
-    # that writes it, and then rots.  The list is the nine that exist; a
-    # format with no judge is `docs/roadmap.md`'s to record, not this loop's.
+    # that writes it, and then rots.  The list is the eleven that exist: ten
+    # formats and the partition table.  A format with no judge is
+    # `docs/roadmap.md`'s to record, not this loop's.
     if [ "$NO_JUDGES" = "1" ]; then
         step "foreign judges declined (VERIFY_NO_JUDGES=1)"
         printf 'verify[%s]: foreign judges declined (VERIFY_NO_JUDGES=1), this run mounted no foreign volume\n' \
