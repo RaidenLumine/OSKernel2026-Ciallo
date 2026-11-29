@@ -91,6 +91,13 @@ impl Machine {
                 // the fact this checks is the count's own line, the record
                 // ran, rather than that the boot happened to place a task
                 // twice.  `required_lines` carries the prefix.
+                //
+                // The frame pool's self-check.  x86's required row is only a
+                // prefix, because its counts follow what the machine reports;
+                // without the outcome a boot that printed `pool check FAILED`
+                // passed.  aarch64 pins the whole line already, so this is
+                // redundant there.
+                &["protofire: frame pool ", ", pool check ok"],
             ],
             Self::Riscv64 => &[
                 // The reader waits for the writer **by pid** and exits with
