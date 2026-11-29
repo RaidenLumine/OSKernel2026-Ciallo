@@ -18,7 +18,7 @@
 //!
 //! ## Why it is a directory
 //!
-//! Twenty-three probes in one three-thousand-line file was a list rather than
+//! Twenty-four probes in one three-thousand-line file was a list rather than
 //! a document: a reader looking for the one that proves TLS had to find it by
 //! scrolling.  Each probe is a complete exchange with its own doc comment and
 //! shares nothing with its neighbours except the two cards in [`card`], so the

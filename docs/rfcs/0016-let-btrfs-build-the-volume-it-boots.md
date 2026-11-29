@@ -71,7 +71,7 @@ no separate data chunk on it.  The `sys_chunk_array` in the superblock carries
 **The boot already has a disk nothing mounts.**  On x86_64 the AHCI controller
 brings up a 32 MiB disk, records it as block device 1, and prints
 `protofire: ahci0 far block answers PFATAH01`
-(`tools/xtask/src/gate/expected.rs`, in `required_lines`).  Nothing mounts it;
+(`tools/xtask/src/gate/expected/required/x86_64.rs`, in its `lines`).  Nothing mounts it;
 the far-block magic is the whole of its proof today.  It is the natural home
 for a Btrfs volume: no
 new machine argument, no new device, one disk that gains a second job.

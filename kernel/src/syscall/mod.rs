@@ -6,7 +6,7 @@
 //! | File | What it holds |
 //! |---|---|
 //! | [`table`] | the table, its descriptors, the installed registry, and the limits |
-//! | [`handlers`] | the calls that answer at once: the filesystem's, memory's, time's, the MAC policy's, and the datagram and stream setups |
+//! | [`handlers`] | the calls that answer at once, one file per family: the filesystem's, memory's, time's, the MAC policy's, the network's and each protocol's |
 //! | this file | the re-exports a caller spells, and the tests |
 //!
 //! ## Why the table is here and not in the `syscall` crate
