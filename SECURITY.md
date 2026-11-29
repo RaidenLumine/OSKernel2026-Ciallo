@@ -63,7 +63,7 @@ recorded where its mechanism is:
   verifies a chain from its trust anchor, checks CA constraints and matches
   subject alternative names.  It has no revocation, path building, name
   constraints or general policy processing, and the TLS call itself still
-  answers `Unsupported` on this machine.  `net/src/x509/mod.rs`.
+  answers `Unsupported` on this machine.  `net/src/x509.rs`.
 
 - **`TlsConnect`'s boot probe proves agreement, not rejection.**  It runs both
   sides of a handshake against each other, so a wrong side never appears in it;

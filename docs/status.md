@@ -105,7 +105,7 @@ This section is the record of what a contributor reported and what closed it.
 - **The pipe's payload was never asserted, and x86 sent four zero bytes.**
   The gate required the wake and nothing about the bytes that woke it, so a
   writer that sent the wrong payload passed.  It did send the wrong payload:
-  `arch/x86_64/src/context/mod.rs`'s `PIPE_WRITER_PROGRAM` read its four bytes
+  `arch/x86_64/src/context.rs`'s `PIPE_WRITER_PROGRAM` read its four bytes
   from `[rsp + 16]` while `kernel/src/programs.rs`'s `hand_over_pipe` leaves the
   descriptor at `[rsp]` and the payload in the word above it, `[rsp + 8]`.
   aarch64 and riscv64 both read `[rsp + 8]` and were right, so the defect was
