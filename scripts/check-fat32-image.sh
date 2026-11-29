@@ -48,7 +48,7 @@ fail() {
     exit 1
 }
 
-for tool in mkfs.vfat mcopy mdir mtype; do
+for tool in mkfs.vfat mcopy mdir mtype fsck.fat; do
     command -v "$tool" >/dev/null 2>&1 ||
         fail "$tool is not installed (dosfstools and mtools); this check cannot report anything without it"
 done
@@ -122,12 +122,12 @@ grep -q "$write" "$work/created-read.log" ||
 # `fsck.fat -n` walks the metadata and writes nothing.  It is the same foreign
 # judgement `e2fsck -fn` makes for ext4: a driver can produce bytes `mtools`
 # lists and a checker still refuses, and the checker is the one that says the
-# volume is intact rather than merely readable.
-if command -v fsck.fat >/dev/null 2>&1; then
-    if ! fsck.fat -n "$written" >"$work/fsck.log" 2>&1; then
-        cat "$work/fsck.log" >&2
-        fail "fsck.fat -n does not accept the volume the driver wrote"
-    fi
+# volume is intact rather than merely readable.  It is required, like the
+# other four tools: a judge that skips its checker when dosfstools is absent
+# reports a green run that judged only the names and the file bytes.
+if ! fsck.fat -n "$written" >"$work/fsck.log" 2>&1; then
+    cat "$work/fsck.log" >&2
+    fail "fsck.fat -n does not accept the volume the driver wrote"
 fi
 
 printf 'fat32 image check passed: read a volume mkfs.vfat made, created a file, and a foreign reader accepts what the driver wrote\n'

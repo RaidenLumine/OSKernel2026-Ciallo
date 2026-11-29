@@ -190,7 +190,7 @@ length somewhere that every later byte's position is computed from.
 
 Every one of the ten now has a **judge that did not write the volume**:
 `btrfs check --check-data-csum`, `mkntfs` with `ntfscp`, `mke2fs` with
-`debugfs` and `e2fsck`, `mkfs.vfat` with `mtools`, `mkfs.exfat` with
+`debugfs` and `e2fsck`, `mkfs.vfat` with `mtools` and `fsck.fat`, `mkfs.exfat` with
 `fsck.exfat`, `xorriso` for ISO 9660, `mkfs.xfs` with `xfs_db`, `mkfs.erofs`
 with `dump.erofs`, `mkfs.f2fs` with `fsck.f2fs`, and `mksquashfs` with
 `unsquashfs`.  This is the reproduction's own lesson about fixtures:

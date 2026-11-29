@@ -955,7 +955,7 @@ something about the ten that is true, not because it argues for a cut:
   `tmpfs` at `/tmp`, and those are this tree's own, not among the ten.
 - **Every one of the ten has a judge that did not write the volume**:
   `btrfs check --check-data-csum`, `mkntfs` with `ntfscp`, `mke2fs` with
-  `debugfs` and `e2fsck`, `mkfs.vfat` with `mtools`, `mkfs.exfat` with
+  `debugfs` and `e2fsck`, `mkfs.vfat` with `mtools` and `fsck.fat`, `mkfs.exfat` with
   `fsck.exfat`, `xorriso` for ISO 9660, `mkfs.xfs` with `xfs_db`,
   `mkfs.erofs` with `dump.erofs`, `mkfs.f2fs` with `fsck.f2fs`, and
   `mksquashfs` with `unsquashfs`.  `scripts/check-partition-image.sh` proves

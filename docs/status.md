@@ -4972,8 +4972,10 @@ fat32 image check passed: read a volume mkfs.vfat made, created a file, and a fo
 ```
 
 `mtools` is the judge -- `mdir` lists, `mtype` reads both files' bytes -- and
-`fsck.fat -n` walks the metadata of what the driver wrote when it is installed,
-the same second opinion `e2fsck -fn` gives ext4.
+`fsck.fat -n` walks the metadata of what the driver wrote, the same second
+opinion `e2fsck -fn` gives ext4.  The checker is required, so a host without
+dosfstools declines the judge with `VERIFY_NO_JUDGES=1` rather than getting a
+green run that checked only names and bytes.
 
 **A fix's first test was a test that could not fail.**  The collision test
 originally looked both names up by long name and passed against the unfixed
