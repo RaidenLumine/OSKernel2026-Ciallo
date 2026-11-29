@@ -282,32 +282,29 @@ mod tests {
     use crate::gate::expect_line;
     use crate::gate::expect_line_prefix;
 
-    // The strings below name the boot's version banner, and none of them is an
-    // assertion about the version: these tests drive `expect_line`'s matching,
-    // so any line would do and a copy of the real one is easiest to read.  The
-    // lines a boot must print are in `gate/expected/required/`, and those are
-    // built from the manifest with `env!("CARGO_PKG_VERSION")`, so a release
-    // moves them without a source edit.
+    // `BANNER` is the line a boot prints, built from the same manifest field
+    // as the required lines in `gate/expected/required/`.  None of these tests
+    // asserts the version: they drive `expect_line`'s matching, so any line
+    // would do, but borrowing the real one means a release needs no edit here.
+    const BANNER: &str = concat!(
+        "protofire ",
+        env!("CARGO_PKG_VERSION"),
+        ": entered via pvh, console up, stage 1"
+    );
 
     /// The line the boot prints is found when it is there.
     #[test]
     fn an_exact_line_is_accepted() {
-        let log = "first\nprotofire 0.1.0: entered via pvh, console up, stage 1\nlast\n";
-        assert_eq!(
-            expect_line(log, "protofire 0.1.0: entered via pvh, console up, stage 1"),
-            Ok(())
-        );
+        let log = format!("first\n{BANNER}\nlast\n");
+        assert_eq!(expect_line(&log, BANNER), Ok(()));
     }
 
     /// A log that ends in CRLF still matches: the trailing `\r` is what a
     /// terminal sink adds, and it is not part of the claim.
     #[test]
     fn a_carriage_return_is_ignored() {
-        let log = "protofire 0.1.0: entered via pvh, console up, stage 1\r\n";
-        assert_eq!(
-            expect_line(log, "protofire 0.1.0: entered via pvh, console up, stage 1"),
-            Ok(())
-        );
+        let log = format!("{BANNER}\r\n");
+        assert_eq!(expect_line(&log, BANNER), Ok(()));
     }
 
     /// The failure path is the one that has to work: a log without the line is
@@ -316,7 +313,7 @@ mod tests {
     #[test]
     fn a_missing_line_is_refused() {
         let log = "first\nsomething else\n";
-        assert!(expect_line(log, "protofire 0.1.0: entered via pvh, console up, stage 1").is_err());
+        assert!(expect_line(log, BANNER).is_err());
     }
 
     /// A line that merely contains the expected text is not the expected line.
@@ -324,8 +321,8 @@ mod tests {
     /// failure message this check was looking for.
     #[test]
     fn a_longer_line_that_contains_it_is_refused() {
-        let log = "not a boot: protofire 0.1.0: entered via pvh, console up, stage 1\n";
-        assert!(expect_line(log, "protofire 0.1.0: entered via pvh, console up, stage 1").is_err());
+        let log = format!("not a boot: {BANNER}\n");
+        assert!(expect_line(&log, BANNER).is_err());
     }
 
     /// An empty log is a different failure from a wrong one, and the message
@@ -352,8 +349,8 @@ mod tests {
     /// the words in another line is not a boot that reached the heap.
     #[test]
     fn a_prefix_that_is_absent_is_refused() {
-        let log = "protofire 0.1.0: entered via pvh, console up, stage 1\n";
-        assert!(expect_line_prefix(log, "protofire: heap at ").is_err());
+        let log = format!("{BANNER}\n");
+        assert!(expect_line_prefix(&log, "protofire: heap at ").is_err());
     }
 
     /// An empty log says so, the same way `expect_line` does.
