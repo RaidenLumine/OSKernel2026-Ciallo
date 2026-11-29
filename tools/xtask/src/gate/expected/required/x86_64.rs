@@ -72,7 +72,11 @@ pub(crate) fn lines() -> &'static [(&'static str, bool)] {
         // prefix check would pass on it.
         ("protofire: random seeded, two reads differ", true),
         (
-            "protofire 0.1.0: entered via pvh, console up, stage 1",
+            concat!(
+                "protofire ",
+                env!("CARGO_PKG_VERSION"),
+                ": entered via pvh, console up, stage 1"
+            ),
             true,
         ),
         ("protofire: heap at ", false),

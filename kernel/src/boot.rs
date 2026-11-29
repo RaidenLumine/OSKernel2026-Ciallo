@@ -56,7 +56,16 @@ pub fn kernel_main() -> ! {
 
     let boot = arch::boot_info();
 
-    arch::serial::write_str("protofire 0.1.0: entered via ");
+    // The version is the manifest's, read at compile time, because a
+    // hand-written one is a second place to change and the gate matches this
+    // line exactly: a release that moved `Cargo.toml` and not this string
+    // would print a version no release has.  `concat!` keeps it a `&'static
+    // str`, which is what `write_str` takes.
+    arch::serial::write_str(concat!(
+        "protofire ",
+        env!("CARGO_PKG_VERSION"),
+        ": entered via "
+    ));
     arch::serial::write_str(boot.loader.as_str());
     arch::serial::write_str(", console up, stage ");
     arch::serial::write_u32(BootStage::ConsoleUp as u32);

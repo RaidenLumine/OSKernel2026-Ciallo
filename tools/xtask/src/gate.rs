@@ -282,6 +282,13 @@ mod tests {
     use crate::gate::expect_line;
     use crate::gate::expect_line_prefix;
 
+    // The strings below name the boot's version banner, and none of them is an
+    // assertion about the version: these tests drive `expect_line`'s matching,
+    // so any line would do and a copy of the real one is easiest to read.  The
+    // lines a boot must print are in `gate/expected/required/`, and those are
+    // built from the manifest with `env!("CARGO_PKG_VERSION")`, so a release
+    // moves them without a source edit.
+
     /// The line the boot prints is found when it is there.
     #[test]
     fn an_exact_line_is_accepted() {
