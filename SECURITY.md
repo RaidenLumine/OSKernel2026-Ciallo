@@ -33,7 +33,7 @@ plans around it.
   refuses a page that would become writable and executable, and two segments
   sharing a page may not need both.  The count is measured at run time, not
   asserted: `writable_executable_pages` walks a space's table and a boot prints
-  it on every fork.  In `kernel/src/loader/mod.rs` and
+  it on every fork.  In `kernel/src/loader.rs` and
   `kernel/src/address_space/`.
 
 - **A default-refusing MAC policy.**  It labels subjects and objects, is asked
