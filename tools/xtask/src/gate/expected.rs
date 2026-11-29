@@ -98,6 +98,12 @@ impl Machine {
                 // passed.  aarch64 pins the whole line already, so this is
                 // redundant there.
                 &["protofire: frame pool ", ", pool check ok"],
+                // SLAAC's required row is a prefix that both failure
+                // branches share: "configured nothing" and an address that
+                // is not the identifier this MAC makes.  The tail is the
+                // claim status.md reads, so require it on the same line
+                // and refuse the two failures below.
+                &["protofire: slaac configured ", " from its router's prefix"],
             ],
             Self::Riscv64 => &[
                 // The reader waits for the writer **by pid** and exits with
@@ -167,6 +173,7 @@ impl Machine {
                     "external controller at 0xc000000, context ",
                     ", 95 source(s), hart line on",
                 ],
+                &["protofire: slaac configured ", " from its router's prefix"],
             ],
             // The AIA machine: the same kernel on a tree that names an APLIC
             // and an IMSIC.  The first three pairs are the same facts as the
@@ -232,6 +239,7 @@ impl Machine {
                     ", identity ",
                     ", vector ",
                 ],
+                &["protofire: slaac configured ", " from its router's prefix"],
             ],
         }
     }
@@ -325,8 +333,19 @@ impl Machine {
     /// pair matching the failure line, and the gate stayed green.
     pub(crate) fn absent_lines(self) -> &'static [&'static str] {
         match self {
-            Self::X8664 | Self::Aarch64 | Self::Riscv64 => &[],
+            Self::X8664 | Self::Aarch64 | Self::Riscv64 => &[
+                // The two ways SLAAC can fail while the required prefix still
+                // matches: no global address at all, and an address whose
+                // identifier does not follow from this interface's MAC.
+                "slaac configured nothing",
+                "which is not the identifier this mac makes",
+            ],
             Self::Riscv64Aia => &[
+                // The same two SLAAC failures as the other machines: this
+                // tree still runs the address probe, so the same prefix
+                // would otherwise pass on either of them.
+                "slaac configured nothing",
+                "which is not the identifier this mac makes",
                 "NOT delivered and claimed",
                 // A delivery nobody claimed is silenced by the trap path, and
                 // on this machine that means a wired source or a message

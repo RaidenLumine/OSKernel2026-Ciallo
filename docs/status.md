@@ -3399,8 +3399,11 @@ protofire: slaac configured 2001:0db8:0000:0000:5054:00ff:fe12:3456 from its rou
 ```
 
 The address is the router's prefix with this interface's own modified EUI-64,
-which the boot checks against the MAC it knows: a stack that built the address
-from anything else would print the other line.  Three refusals live in
+which the boot checks against the MAC it knows.  The gate requires the
+`from its router's prefix` tail on that line and refuses both
+`slaac configured nothing` and `which is not the identifier this mac makes`,
+so a stack that built the address from anything else fails here rather than
+passing on the shared prefix.  Three refusals live in
 `net::ndp::configure_from` rather than at the caller, each RFC 4862's: a prefix
 whose autonomous flag is clear, one that is not a /64, and one with no valid
 lifetime.
