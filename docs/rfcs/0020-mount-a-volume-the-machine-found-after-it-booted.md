@@ -39,7 +39,7 @@ option 2 below would reverse that, so it needs an RFC even to be considered.
 
 **What runs, and what shows it.**
 
-- `kernel/src/xhci.rs`'s `handle_port_status_change` reads `PORTSC`'s
+- `kernel/src/xhci/`'s `handle_port_status_change` reads `PORTSC`'s
   connect-status-change bit both ways.  A connection resets the port, enables a
   slot and classifies the device; a disconnection calls `release_subtree` and
   `release_slot`.
@@ -57,7 +57,7 @@ option 2 below would reverse that, so it needs an RFC even to be considered.
   on the connected device before opening the volume.  The identifier section
   below records the function; this line records that the connection uses it.
 - Nothing unmounted; `MountTable::unmount` existed and was tested, but no
-  removal path called it.  `kernel/src/xhci.rs` now calls
+  removal path called it.  `kernel/src/xhci/` now calls
   `usb_msd::unmount_what_left` before `release_slot`, in the order the removal
   section below describes.  Both moves are proved by the mount and unmount
   lines the proof section names, so they are not claims without a gate.

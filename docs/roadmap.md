@@ -273,7 +273,7 @@ answered it: the kernel probes and mounts on the connection.
 #### What works, with the line that says so
 
 - **Hotplug is bidirectional, and it covers hubs.**
-  `kernel/src/xhci.rs`'s `handle_port_status_change` reads `PORTSC`'s connect
+  `kernel/src/xhci/`'s `handle_port_status_change` reads `PORTSC`'s connect
   status change bit both ways.  A connection resets the port, enables a slot,
   addresses the device and classifies it as HID keyboard, HID mouse or mass
   storage.  A disconnection finds the slot by its route and calls
