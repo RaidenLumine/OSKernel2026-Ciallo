@@ -1,4 +1,4 @@
-//! tools/xtask/src/gate/required/riscv64.rs
+//! tools/xtask/src/gate/expected/required/riscv64.rs
 //!
 //! What the Riscv64 boot must print, as `required_lines` answers it.
 //!

@@ -1,4 +1,4 @@
-//! tools/xtask/src/gate/required/aarch64.rs
+//! tools/xtask/src/gate/expected/required/aarch64.rs
 //!
 //! What the Aarch64 boot must print, as `required_lines` answers it.
 //!

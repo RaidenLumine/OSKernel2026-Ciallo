@@ -1,4 +1,4 @@
-//! tools/xtask/src/gate/required/mod.rs
+//! tools/xtask/src/gate/expected/required/mod.rs
 //!
 //! One machine's required lines per file.
 //!

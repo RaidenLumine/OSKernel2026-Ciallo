@@ -1,4 +1,4 @@
-//! tools/xtask/src/gate/required/x86_64.rs
+//! tools/xtask/src/gate/expected/required/x86_64.rs
 //!
 //! What the X8664 boot must print, as `required_lines` answers it.
 //!
