@@ -371,7 +371,7 @@ fn read_the_virtual(namespace: &fs::MountTable) {
 /// Whether `bytes` is what `/proc/version` should say, derived from the ABI
 /// rather than from the filesystem that served it.
 fn is_the_builds_version(bytes: &[u8]) -> bool {
-    let mut expected = alloc::format!("protofire abi {}\n", abi::system::ABI_VERSION);
+    let mut expected = alloc::format!("protofire {}\n", abi::system::VERSION);
     let matches = expected.as_bytes() == bytes;
     expected.clear();
     matches
@@ -1076,8 +1076,8 @@ mod tests {
     }
 
     #[test]
-    fn the_version_check_uses_the_abis_number() {
-        let mut right = alloc::format!("protofire abi {}\n", abi::system::ABI_VERSION);
+    fn the_version_check_uses_the_builds_version() {
+        let mut right = alloc::format!("protofire {}\n", abi::system::VERSION);
         assert!(is_the_builds_version(right.as_bytes()));
         right.clear();
         assert!(!is_the_builds_version(b"not the build's version\n"));

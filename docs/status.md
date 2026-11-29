@@ -4201,8 +4201,9 @@ block device registry -- and `fs` naming the kernel is the edge
 
 - **`kernel/src/procfs.rs`** serves `version`, `uptime`, `mounts` and
   `processes`.  Verified by `protofire: /proc/version reads back from the
-  kernel`, a line the boot compares against the bytes derived from
-  `ABI_VERSION` rather than against the constant the filesystem served.
+  kernel`, a line the boot compares against the bytes derived from the
+  manifest's version -- `abi::system::VERSION` -- rather than against the
+  constant the filesystem served.
 - **`kernel/src/servicefs.rs`** lists the installed services and answers
   `installed` or `frozen` for each.  The table is frozen before any program
   runs, so a ring-3 read always sees `frozen`; `installed` is the state a read

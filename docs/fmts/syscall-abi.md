@@ -352,9 +352,14 @@ The calls a ring-3 program can make today, and the slots each carries:
   serve is `InvalidArgument` rather than a record of zeros, which would read
   as an idle machine.
 - **`AbiInfo`**, `a0` the record; `a1` its length, at least `ABI_INFO_SIZE`;
-  `a2`-`a5` reserved zero.  Answers zero, with the version, the slot count and
-  the frozen boundary filled.  This is the one call a program can make before
-  it trusts any other, and every field is a constant of the build.
+  `a2`-`a5` reserved zero.  Answers zero, with the slot count and the frozen
+  boundary filled.  This is the one call a program can make before it trusts
+  any other, and both fields are constants of the build.
+  The record carries **no version word**: section 4 says the ABI's version is
+  its numbering, and the build's version -- the manifest's `0.9.0` and the
+  like -- is a string a program reads from `/proc/version`.  The record had one
+  until the manifest became the only version, and it is gone rather than kept
+  in step with a second source.
 - **`NetworkStatus`**, `a0` the record; `a1` its length, at least
   `NETWORK_STATUS_SIZE`; `a2`-`a5` reserved zero.  Answers zero, with the
   record filled, a state word, then the card's hardware address, its

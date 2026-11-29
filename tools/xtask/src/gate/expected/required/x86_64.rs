@@ -247,7 +247,7 @@ pub(crate) fn lines() -> &'static [(&'static str, bool)] {
         // kernel.
         ("protofire: process 1 read the clock, 16 byte(s)", true),
         ("protofire: process 1 drew random bytes, 16 byte(s)", true),
-        ("protofire: process 1 asked the ABI, 24 byte(s)", true),
+        ("protofire: process 1 asked the ABI, 16 byte(s)", true),
         ("protofire: process 1 asked the system, 64 byte(s)", true),
         ("protofire: process 1 asked the network, 24 byte(s)", true),
         ("protofire: virtio-net up, address ", false),

@@ -2093,7 +2093,6 @@ pub fn abi_info(_table: &mut SyscallTable, arguments: &mut Arguments<'_>) -> Res
     }
 
     let record = system_abi::AbiInfo::new(
-        system_abi::ABI_VERSION,
         syscall::PUBLIC_SYSCALL_COUNT as usize,
         // The frozen boundary is the highest number that may never move, and
         // the ABI defines it as the count rather than as a constant of its own:
@@ -3480,9 +3479,8 @@ fn write_network_status(buffer: &mut [u8], record: &network_abi::NetworkStatusRe
 
 /// Write an `AbiInfo` record at the start of a validated buffer.
 fn write_abi_info(buffer: &mut [u8], record: &system_abi::AbiInfo) {
-    buffer[0..8].copy_from_slice(&record.version.to_le_bytes());
-    buffer[8..16].copy_from_slice(&record.syscall_count.to_le_bytes());
-    buffer[16..24].copy_from_slice(&record.frozen_count.to_le_bytes());
+    buffer[0..8].copy_from_slice(&record.syscall_count.to_le_bytes());
+    buffer[8..16].copy_from_slice(&record.frozen_count.to_le_bytes());
 }
 
 /// Write a `SystemInfo` record at the start of a validated buffer.

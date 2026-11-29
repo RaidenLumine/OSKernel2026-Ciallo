@@ -22,7 +22,7 @@
 //!
 //! | path | content | read from |
 //! |---|---|---|
-//! | `version` | `protofire abi <n>` | `abi::system::ABI_VERSION` |
+//! | `version` | `protofire <version>` | `abi::system::VERSION` |
 //! | `uptime` | ticks since boot | `tick::TIMER_TICKS` |
 //! | `mounts` | one line per mount | the table the view was built over |
 //! | `processes` | how many processes exist | `scheduler::process_listing` |
@@ -86,10 +86,15 @@ pub const MOUNT_DEVICE: &str = "/dev/protofire-procfs";
 /// compares what it reads back against them.  A second definition in the boot
 /// would be a boot asserting against itself instead of against what the
 /// filesystem says.
-pub const VERSION: &[u8] = b"protofire abi 1\n";
-
-fn version_bytes() -> Vec<u8> {
-    VERSION.to_vec()
+/// The bytes `version` serves: the build's own version, from the manifest.
+///
+/// There is nothing to keep in step.  It used to be `b"protofire abi 1\n"`,
+/// with a test asserting it matched `abi::system::ABI_VERSION` because a
+/// `const` cannot format a number in; the test was the fix for a drift the
+/// shape invited.  Both sides read `abi::system::VERSION` now, so the string
+/// and the number a program compares against are one value.
+pub fn version_bytes() -> Vec<u8> {
+    format!("protofire {}\n", abi::system::VERSION).into_bytes()
 }
 
 /// The bytes `uptime` serves: the tick count, which is the only clock this
@@ -382,26 +387,22 @@ mod tests {
     }
 
     #[test]
-    fn version_names_the_abi_this_build_serves() {
+    fn version_names_the_build_this_is() {
         let fs = ProcFs::detached();
         let node = ReadOnlyFileSystem::lookup(&fs, "/version").expect("version");
         let mut buffer = [0u8; 64];
         let count = node.read(0, &mut buffer).expect("read");
         let text = core::str::from_utf8(&buffer[..count]).expect("utf-8");
-        assert_eq!(
-            text,
-            alloc::format!("protofire abi {}\n", abi::system::ABI_VERSION)
-        );
+        assert_eq!(text, alloc::format!("protofire {}\n", abi::system::VERSION));
     }
 
-    /// `VERSION` is a `const` and cannot format the number in, so the two could
-    /// drift: a change that bumped the ABI and not this string would leave
-    /// `/proc/version` naming an interface the build no longer serves.  This is
-    /// the check that makes the constant safe to keep.
+    /// The bytes served are the manifest's version, and there is one place to
+    /// read it from: a boot that printed one version and served another would
+    /// be two answers to the same question.
     #[test]
-    fn the_version_constant_names_the_number_the_abi_holds() {
-        let expected = alloc::format!("protofire abi {}\n", abi::system::ABI_VERSION);
-        assert_eq!(super::VERSION, expected.as_bytes());
+    fn the_version_bytes_are_the_manifests_version() {
+        let expected = alloc::format!("protofire {}\n", abi::system::VERSION);
+        assert_eq!(super::version_bytes(), expected.as_bytes());
     }
 
     #[test]

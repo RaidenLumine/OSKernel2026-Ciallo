@@ -2623,16 +2623,21 @@ pub fn time_words(record: &[u8; TIME_RECORD_BYTES]) -> (usize, usize) {
     )
 }
 
-/// The three words of an `AbiInfo`: version, slot count, frozen count.
+/// The two words of an `AbiInfo`: the slot count and the frozen count.
+///
+/// The record carried a version word until the manifest became the version,
+/// and that word is gone: `0.9.0` is not a `usize`, and a program that needs
+/// to compare versions reads it from `/proc/version` rather than taking a
+/// release string apart in a register.
 #[cfg(target_os = "none")]
-pub fn abi_words(record: &[u8; ABI_INFO_BYTES]) -> (usize, usize, usize) {
-    let mut words = [0usize; 3];
+pub fn abi_words(record: &[u8; ABI_INFO_BYTES]) -> (usize, usize) {
+    let mut words = [0usize; 2];
     for (index, word) in words.iter_mut().enumerate() {
         let mut bytes = [0u8; 8];
         bytes.copy_from_slice(&record[index * 8..index * 8 + 8]);
         *word = usize::from_le_bytes(bytes);
     }
-    (words[0], words[1], words[2])
+    (words[0], words[1])
 }
 
 /// Whether a syscall's answer is the ABI's error encoding.

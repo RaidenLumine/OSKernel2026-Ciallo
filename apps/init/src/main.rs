@@ -1287,8 +1287,8 @@ pub extern "C" fn _start() -> ! {
     // mean the record and the table had drifted apart.
     let mut abi = [0u8; user_abi::ABI_INFO_BYTES];
     insist(sys_abi_info(&mut abi));
-    let (version, slots, frozen) = user_abi::abi_words(&abi);
-    if version == 0 || slots <= user_abi::SYS_WAIT_PROCESS_OF || frozen != 121 {
+    let (slots, frozen) = user_abi::abi_words(&abi);
+    if slots <= user_abi::SYS_WAIT_PROCESS_OF || frozen != 121 {
         sys_exit(218);
     }
 

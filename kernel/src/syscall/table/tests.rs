@@ -2727,23 +2727,24 @@ fn call_with_buffer(
 /// anything else.
 ///
 /// Every field is asserted against the ABI's own values rather than against
-/// what the handler happens to hold: the version comes from `abi::system`,
-/// the slot count from the numbering, and the frozen boundary is the range
-/// the document names.  A handler that wrote one of them twice, or wrote
-/// them in the wrong order, fails here.
+/// what the handler happens to hold: the slot count comes from the numbering
+/// and the frozen boundary is the range the document names.  A handler that
+/// wrote one of them twice, or wrote them in the wrong order, fails here.
+///
+/// The record has two words, not three: the version left it when the
+/// manifest became the version, because `0.9.0` is not a `usize` and a
+/// program reads it from `/proc/version`.
 #[test]
 fn abi_info_answers_the_builds_own_constants() {
     let mut table = SyscallTable::new();
     table.register(SyscallNumber::AbiInfo, abi_info);
-    let mut buffer = [0u8; 24];
+    let mut buffer = [0u8; abi::system::ABI_INFO_SIZE];
     assert_eq!(
         call_with_buffer(&mut table, SyscallNumber::AbiInfo, [0; 6], &mut buffer),
         Ok(0)
     );
-    let version = usize::from_le_bytes(buffer[0..8].try_into().expect("a word"));
-    let count = usize::from_le_bytes(buffer[8..16].try_into().expect("a word"));
-    let frozen = usize::from_le_bytes(buffer[16..24].try_into().expect("a word"));
-    assert_eq!(version, abi::system::ABI_VERSION);
+    let count = usize::from_le_bytes(buffer[0..8].try_into().expect("a word"));
+    let frozen = usize::from_le_bytes(buffer[8..16].try_into().expect("a word"));
     assert_eq!(count, syscall::PUBLIC_SYSCALL_COUNT as usize);
     assert_eq!(frozen, super::super::handlers::FROZEN_SYSCALL_COUNT);
     // And the frozen boundary is the document's, not a number that drifted:

@@ -25,15 +25,21 @@
 use core::mem::offset_of;
 use core::mem::size_of;
 
-/// The version of the interface these numbers and records describe.
+/// The build's version, read from the manifest at compile time.
 ///
-/// It moves when an existing number's meaning does, not when a number is
-/// added: a program that checks this and sees a version it knows can rely on
-/// every call that version served, and a new number is found by its own
-/// presence rather than by a bumped version.  The frozen range is what makes
-/// that safe, a number at or below 120 cannot be reassigned, so nothing a
-/// program already calls can become something else under it.
-pub const ABI_VERSION: usize = 1;
+/// There is no second version constant, and that is a decision
+/// `docs/fmts/syscall-abi.md` section 4 already states: the ABI's version is
+/// its numbering -- the frozen range and the count -- and a separate constant
+/// to bump would be a second boundary where the tree needs one.  This replaces
+/// `ABI_VERSION: usize = 1`, a hand-written number that moved when a document
+/// said so rather than when the build did, and that no program could compare
+/// against a release.
+///
+/// It is a string because that is what the manifest holds.  A caller that
+/// needs to compare versions takes it apart; what a program actually checks
+/// before it trusts a call is the frozen boundary, which [`AbiInfo`] carries
+/// as its own field.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The one `SystemInfo` selector this build serves.
 pub const SYSTEM_INFO_SCHEDULER: usize = 0;
@@ -50,7 +56,6 @@ pub const SYSTEM_INFO_KNOWN: usize = SYSTEM_INFO_SCHEDULER;
 /// the one number both sides agree on before the first call, and the one a
 /// program compares against the highest number it means to use.
 pub struct AbiInfo {
-    pub version: usize,
     /// The highest number this build has a slot for, plus one.
     pub syscall_count: usize,
     /// The frozen boundary: every number below it keeps its meaning for ever.
@@ -58,9 +63,8 @@ pub struct AbiInfo {
 }
 
 impl AbiInfo {
-    pub const fn new(version: usize, syscall_count: usize, frozen_count: usize) -> Self {
+    pub const fn new(syscall_count: usize, frozen_count: usize) -> Self {
         Self {
-            version,
             syscall_count,
             frozen_count,
         }
@@ -68,7 +72,6 @@ impl AbiInfo {
 }
 
 pub const ABI_INFO_SIZE: usize = size_of::<AbiInfo>();
-pub const ABI_INFO_VERSION_OFFSET: usize = offset_of!(AbiInfo, version);
 pub const ABI_INFO_SYSCALL_COUNT_OFFSET: usize = offset_of!(AbiInfo, syscall_count);
 pub const ABI_INFO_FROZEN_COUNT_OFFSET: usize = offset_of!(AbiInfo, frozen_count);
 
@@ -138,8 +141,6 @@ mod tests {
     use super::ABI_INFO_FROZEN_COUNT_OFFSET;
     use super::ABI_INFO_SIZE;
     use super::ABI_INFO_SYSCALL_COUNT_OFFSET;
-    use super::ABI_INFO_VERSION_OFFSET;
-    use super::ABI_VERSION;
     use super::SYSTEM_INFO_BLOCKED_OFFSET;
     use super::SYSTEM_INFO_DELIVERED_SIGNALS_OFFSET;
     use super::SYSTEM_INFO_EXITED_OFFSET;
@@ -152,19 +153,45 @@ mod tests {
     use super::SYSTEM_INFO_SLEEPING_OFFSET;
     use super::SYSTEM_INFO_SWITCHES_OFFSET;
     use super::SystemInfo;
+    use super::VERSION;
 
     /// The records are laid out as a program reads them, and the selector is
     /// the wire value.
     #[test]
     fn the_records_are_the_wire_layout() {
-        assert_eq!(ABI_VERSION, 1);
+        // The version is the manifest's, not a number this file chose: a
+        // test that asserted a literal would have to move with a release and
+        // would say nothing about where the value came from.  What is asserted
+        // is that it is a version at all, and that it parses the way a caller
+        // comparing versions expects.  No allocation: this crate is layer 1 and
+        // has no allocator, which is why the walk counts instead of collecting.
+        let mut parts = 0;
+        let mut part_is_digits = true;
+        let mut part_len = 0;
+        for byte in VERSION.bytes() {
+            if byte == b'.' {
+                assert!(part_len > 0, "{VERSION} has an empty part");
+                parts += 1;
+                part_len = 0;
+            } else {
+                part_is_digits &= byte.is_ascii_digit();
+                part_len += 1;
+            }
+        }
+        assert!(part_len > 0, "{VERSION} ends with a dot");
+        parts += 1;
+        assert_eq!(parts, 3, "the manifest names a major.minor.patch");
+        assert!(part_is_digits, "every part of {VERSION} is a number");
         assert_eq!(SYSTEM_INFO_SCHEDULER, 0);
         assert_eq!(SYSTEM_INFO_KNOWN, SYSTEM_INFO_SCHEDULER);
 
-        assert_eq!(ABI_INFO_SIZE, 24);
-        assert_eq!(ABI_INFO_VERSION_OFFSET, 0);
-        assert_eq!(ABI_INFO_SYSCALL_COUNT_OFFSET, 8);
-        assert_eq!(ABI_INFO_FROZEN_COUNT_OFFSET, 16);
+        // Two words, not three: the version left the record, because it is a
+        // string the manifest holds and a `usize` slot cannot carry it.  A
+        // program reads the version from `/proc/version` and the frozen
+        // boundary from here, which is the field it actually checks.
+        assert_eq!(ABI_INFO_SIZE, 16);
+        assert_eq!(ABI_INFO_SYSCALL_COUNT_OFFSET, 0);
+        assert_eq!(ABI_INFO_FROZEN_COUNT_OFFSET, 8);
 
         assert_eq!(SYSTEM_INFO_SIZE, 64);
         assert_eq!(SYSTEM_INFO_SWITCHES_OFFSET, 0);
