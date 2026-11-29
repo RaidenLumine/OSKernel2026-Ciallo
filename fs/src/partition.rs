@@ -257,9 +257,10 @@ fn read_gpt(device: &dyn BlockDevice) -> Result<Vec<Partition>, Error> {
     if header[0..8] != GPT_MAGIC {
         return Err(Error::InvalidArgument);
     }
-    // The header's own checksum: CRC32C over the 92 bytes with the checksum
-    // field zeroed, which is the one place in this format a reader is expected
-    // to compute rather than trust.
+    // The header's own checksum: IEEE CRC32 over the 92 bytes with the
+    // checksum field zeroed, which is the one place in this format a reader is
+    // expected to compute rather than trust.  The next paragraph says why
+    // Castagnoli's CRC32C is the wrong function here.
     let header_size = u32::from_le_bytes([header[12], header[13], header[14], header[15]]) as usize;
     if !(92..=TABLE_SECTOR).contains(&header_size) {
         return Err(Error::InvalidArgument);
