@@ -149,7 +149,7 @@ follow-up.
    it is a syscall the dispatch table never reaches.
 
 3. **Write the handler** in
-   [`kernel/src/syscall/handlers.rs`](../../kernel/src/syscall/handlers.rs).
+   [`kernel/src/syscall/handlers/`](../../kernel/src/syscall/handlers/).
    The kernel's table is where the handlers live because every slot names a
    subsystem and the `syscall` crate must not.
 

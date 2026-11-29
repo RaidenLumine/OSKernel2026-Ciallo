@@ -68,8 +68,8 @@ deliberately does not give.
 [`kernel/src/process/memory.rs`](../../kernel/src/process/memory.rs) forwards
 `Mmap`, `Munmap`, `Brk` and `ReclaimPages` to the registry after
 `SyscallContext` validation, and
-[`kernel/src/syscall/handlers.rs`](../../kernel/src/syscall/handlers.rs) serves
-them; `mmap` already refuses `PROT_WRITE | PROT_EXEC` on the one-rule argument
+[`kernel/src/syscall/handlers/memory.rs`](../../kernel/src/syscall/handlers/memory.rs)
+serves them; `mmap` already refuses `PROT_WRITE | PROT_EXEC` on the one-rule argument
 `SECURITY.md` makes.  [`abi/src/memory.rs`](../../abi/src/memory.rs) holds the
 `PROT_*` and `MAP_*` constants.
 
