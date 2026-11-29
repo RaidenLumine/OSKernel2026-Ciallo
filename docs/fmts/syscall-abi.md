@@ -356,8 +356,8 @@ The calls a ring-3 program can make today, and the slots each carries:
   boundary filled.  This is the one call a program can make before it trusts
   any other, and both fields are constants of the build.
   The record carries **no version word**: section 4 says the ABI's version is
-  its numbering, and the build's version -- the manifest's `0.9.0` and the
-  like -- is a string a program reads from `/proc/version`.  The record had one
+  its numbering, and the build's version -- the version in the root manifest
+  -- is a string a program reads from `/proc/version`.  The record had one
   until the manifest became the only version, and it is gone rather than kept
   in step with a second source.
 - **`NetworkStatus`**, `a0` the record; `a1` its length, at least

@@ -40,7 +40,7 @@ pub fn sockaddr_address(record: &[u8]) -> [u8; 4] {
 
 pub const IPV6_STATUS_BYTES: usize = core::mem::size_of::<abi::network::Ipv6StatusRecord>();
 
-/// An `AbiInfo` record is three words.
+/// An `AbiInfo` record is two words.
 pub const ABI_INFO_BYTES: usize = core::mem::size_of::<abi::AbiInfo>();
 
 /// A `TimeRecord` is two words.
@@ -150,9 +150,9 @@ pub fn time_words(record: &[u8; TIME_RECORD_BYTES]) -> (usize, usize) {
 /// The two words of an `AbiInfo`: the slot count and the frozen count.
 ///
 /// The record carried a version word until the manifest became the version,
-/// and that word is gone: `0.9.0` is not a `usize`, and a program that needs
-/// to compare versions reads it from `/proc/version` rather than taking a
-/// release string apart in a register.
+/// and that word is gone: a version string is not a `usize`, and a program
+/// that needs to compare versions reads it from `/proc/version` rather than
+/// taking a release string apart in a register.
 #[cfg(target_os = "none")]
 pub fn abi_words(record: &[u8; ABI_INFO_BYTES]) -> (usize, usize) {
     let mut words = [0usize; 2];

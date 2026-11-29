@@ -2732,8 +2732,8 @@ fn call_with_buffer(
 /// wrote one of them twice, or wrote them in the wrong order, fails here.
 ///
 /// The record has two words, not three: the version left it when the
-/// manifest became the version, because `0.9.0` is not a `usize` and a
-/// program reads it from `/proc/version`.
+/// manifest became the version, because a version string is not a `usize`
+/// and a program reads it from `/proc/version`.
 #[test]
 fn abi_info_answers_the_builds_own_constants() {
     let mut table = SyscallTable::new();
