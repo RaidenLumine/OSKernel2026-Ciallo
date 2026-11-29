@@ -816,7 +816,15 @@ pub(crate) fn lines() -> &'static [(&'static str, bool)] {
             true,
         ),
         ("[xhci  ] HID keyboard ready at slot 2", true),
-        ("[hid  ] keyboard report: modifiers=", false),
+        // The USB keyboard's `a`, typed by the monitor through QMP.  The
+        // prefix alone also matches the idle and release reports, whose keys
+        // are all zero, so every keyboard path could run while the injected
+        // key never arrived.  The boot sends `a` with no modifiers, so the
+        // whole line is stable.
+        (
+            "[hid  ] keyboard report: modifiers=0x00 keys=[04,00,00,00,00,00]",
+            true,
+        ),
         // The virtio keyboard's own key, typed through QMP.  The
         // evdev code for `b` is 48 and a press is a value of one.
         //
