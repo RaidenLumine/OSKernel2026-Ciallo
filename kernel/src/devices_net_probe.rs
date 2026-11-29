@@ -1,4 +1,4 @@
-//! kernel/src/devices/net_probe.rs
+//! kernel/src/devices_net_probe.rs
 //!
 //! The boot's one exchange with a network card.
 //!

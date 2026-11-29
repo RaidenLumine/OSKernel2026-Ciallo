@@ -1,4 +1,4 @@
-//! kernel/src/shm/target.rs
+//! kernel/src/shm_target.rs
 //!
 //! The half of shared memory that needs frames and page tables.
 //!

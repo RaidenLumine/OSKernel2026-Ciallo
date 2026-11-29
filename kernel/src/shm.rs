@@ -267,6 +267,9 @@ pub fn make(key: i32, bytes: usize) -> Region {
 }
 
 #[cfg(target_os = "none")]
+// A file beside this one rather than a directory, for the reason `devices`
+// gives: the module is the whole of `shm`.
+#[path = "shm_target.rs"]
 pub mod target;
 
 #[cfg(test)]
