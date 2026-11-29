@@ -238,6 +238,39 @@ it keeps a module readable in isolation. Reach for `crate::` when crossing
 subsystems. `#[cfg]`-gated imports sit in the group they belong to, on their own
 line.
 
+### When a file may write `use super::*;`
+
+A file that is one slice of a module the parent spreads across a directory is
+the one case, and it is worth stating because the rule above would otherwise
+forbid it.  Two shapes reach it: a child that adds an `impl` block to a type the
+parent declares (`kernel/src/xhci/hub.rs`, `net/src/transport/tcp/send.rs`), and
+a child that holds one family of the parent's free functions
+(`kernel/src/syscall/handlers/network.rs`).  Either way the file needs nearly
+everything the parent imports -- the type or the table, the argument records,
+the error type, the ABI aliases.
+
+Listing those by name would be twenty lines of boilerplate that has to be
+edited in every sibling when the parent grows an import, and the list would be
+a copy of the parent's, not a statement about the child. `super::*` says what
+is true: this file is part of the module above it and works with what that
+module works with.
+
+Three things keep it from being a hole. It reaches the **parent** and nothing
+else: a child may reach an ancestor's private items either way, so the glob adds
+no reach a child did not already have. It is not the mechanism that widens
+visibility across siblings -- two children are siblings, and `super::*` in one
+of them does not name the other, which is why every split in this tree still had
+to add `pub(super)` to the handful of methods whose caller landed in a different
+file. And `cargo clippy -- -D warnings` still refuses a glob that nothing uses, so
+the import cannot outlive its purpose entirely.  What it does not do is show
+**which** of the items a file actually reaches: a glob answers that question
+with "possibly any", and the thing that reports a parent item nobody uses is
+`dead_code` at the parent, not here.
+
+Use it for that shape and no other. A file that names its own dependencies --
+a test module, a leaf that uses three items -- lists them, because there the
+list is short and says something a reader wants.
+
 A small number of files place a `super::` import before the `crate::` group
 (`arch/x86_64/src/interrupts.rs` is one). Follow the three-tier order in new
 code; do not take those files as the model.
