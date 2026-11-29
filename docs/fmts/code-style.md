@@ -150,18 +150,24 @@ The rest of a `mod.rs` follows this order:
 7. `#[cfg(test)] mod tests` at the end of the file.
 
 A file that would otherwise need a `mod.rs` in a subdirectory may instead be
-declared from its parent with `#[path]`, which is how `syscall/src/`
-organises its handler categories:
+declared from its parent with `#[path]`:
 
 ```rust
-#[path = "fs/metadata.rs"]
-mod fs_metadata;
+#[path = "devices_net_probe.rs"]
+mod net_probe;
 ```
 
 Use that when a directory would hold a single file and the extra `mod.rs` would
-be a level of indirection with nothing in it. Where a directory genuinely has
-several files (`fs/src/pyrofs/`, `net/src/transport/`), a normal
+be a level of indirection with nothing in it. `kernel/src/devices.rs` and
+`kernel/src/shm.rs` both do, which is why those two modules are a file beside
+their parent rather than a directory with one file in it. Where a directory
+genuinely has several files (`fs/src/pyrofs/`, `net/src/transport/`), a normal
 `mod.rs` is the right shape.
+
+`#[path]` names where a file is, not where a module sits: the module declared
+that way is still a child of the file that declares it, so `super::` inside it
+reaches that file's items rather than the crate root. That is what makes moving
+one of these a rename rather than a re-parent.
 
 Re-export deliberately rather than wholesale: `pub use` in a `mod.rs` is how a
 subsystem presents a flat surface (`process::HANDLE_RIGHT_READ`) while its
