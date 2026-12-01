@@ -312,7 +312,7 @@ pub(crate) fn lines() -> &'static [(&'static str, bool)] {
         ),
         // The calls an outside audit found broken, made by a program: an
         // unmap, a detach, a hint, a mapping that fails partway, a fork's
-        // directory, five calls on another process's descriptor, a kernel
+        // directory, six calls on another process's descriptor, a kernel
         // store into a shared page, an epoll interest whose number was
         // reused, and what a process with threads keeps and may not do.  A
         // step that fails exits with its own status instead.

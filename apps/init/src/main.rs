@@ -2964,6 +2964,7 @@ fn a_child_keeps_what_is_its_own() {
         user_abi::sys_timer_gettime(timer),
         user_abi::sys_mq_receive(queue, &mut bytes),
         user_abi::sys_epoll_ctl(interest, 1, there & 0xffff, 1, 0),
+        user_abi::sys_dup2(there & 0xffff, event),
         sys_read(signal, &mut bytes),
     ];
     for (step, answer) in answers.into_iter().enumerate() {

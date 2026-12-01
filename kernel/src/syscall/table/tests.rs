@@ -4215,6 +4215,33 @@ mod rights_tests {
     }
 }
 
+/// `Dup2` replaces its target, so a target another process holds is refused
+/// and left as it was.
+#[test]
+fn dup2_refuses_a_target_another_process_holds() {
+    let mut table = mounted();
+    let mine = open_as(&mut table, "/greeting.txt", fs_abi::OPEN_FLAG_READ, 7).expect("open");
+    let own = open_as(&mut table, "/greeting.txt", fs_abi::OPEN_FLAG_READ, 7).expect("open");
+    let theirs = open_as(&mut table, "/greeting.txt", fs_abi::OPEN_FLAG_READ, 8).expect("open");
+
+    assert_eq!(
+        table.duplicate_onto_for(mine, theirs, Some(7)),
+        Err(Error::InvalidArgument)
+    );
+    assert_eq!(table.owner_of(theirs), Some(8), "the slot is still theirs");
+
+    assert_eq!(
+        table.duplicate_onto_for(mine, own, Some(7)),
+        Ok(own),
+        "a target the caller holds is replaced"
+    );
+    assert_eq!(
+        table.duplicate_onto_for(mine, 20, Some(7)),
+        Ok(20),
+        "and a free one is taken"
+    );
+}
+
 /// An epoll interest is about an object, and a slot that holds another one
 /// answers it the way an empty slot does.
 #[test]

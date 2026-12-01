@@ -536,10 +536,9 @@ fails two of them by name.
 
 ### Open defects
 
-**Two**, and `docs/status.md` carries them.  A child's `Close` of an inherited
+**One**, and `docs/status.md` carries it.  A child's `Close` of an inherited
 number reaches its parent's slot, and closing that gap is a decision about
-descriptor numbering before it is a fix.  The other is that `Dup2` replaces
-another process's slot.  The fifteen others an outside audit found are fixed, and they are
+descriptor numbering before it is a fix.  The sixteen others an outside audit found are fixed, and they are
 recorded there too.
 
 Of the ones before those, four were found by reading the kernel after the synthetic

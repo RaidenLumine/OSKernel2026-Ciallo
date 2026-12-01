@@ -84,9 +84,6 @@ This section is the record of what a contributor reported and what closed it.
   both recorded decisions, so which one gives way is an RFC's question and not
   a fix's.
 
-- **`Dup2` replaces another process's slot.**  It closes what its target holds
-  and never asks who holds it.
-
 **Fixed.**
 
 - **Defects an outside audit found, none of which a gate could see.**  Each is
@@ -113,6 +110,7 @@ This section is the record of what a contributor reported and what closed it.
   - *An `exec` left sibling threads running* in the new image.
   - *A tick counted a task pinned to another CPU* as work for this one.
   - *An `Mmap` hint replaced a live page.*
+  - *`Dup2` replaced another process's slot.*
   - *A mapping that failed partway* lost the page it failed on.
   - *An unmap stopped one level short*, so `Munmap` and `ShmDt` took nothing
     away.  `kernel/src/shootdown.rs` carries what taking something away needs.

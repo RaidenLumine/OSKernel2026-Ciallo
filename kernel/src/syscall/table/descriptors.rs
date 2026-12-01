@@ -135,6 +135,15 @@ impl SyscallTable {
         if target == descriptor {
             return Ok(target);
         }
+        // The target is replaced, so it has to be the caller's own.  Not
+        // `check_owner`'s answer, which admits an ancestor's number: a child
+        // may read through what its parent opened, and that is no right to
+        // close it under the parent and leave its own copy in the slot.
+        if let Some(caller) = caller
+            && self.owner_of(target).is_some_and(|owner| owner != caller)
+        {
+            return Err(Error::InvalidArgument);
+        }
         // Close what the target holds before the copy is made, so a table with
         // no free slot still succeeds: the slot the target occupied is the one
         // the copy goes into, which is what makes `Dup2` usable when the table
