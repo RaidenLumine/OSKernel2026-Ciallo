@@ -435,34 +435,48 @@ impl AddressSpace {
         };
         let mut mapped = 0usize;
         while mapped < pages {
-            let Some(frame) = crate::address_space::allocate_image_frame() else {
-                // Out of frames: undo what this call did and answer no.  The
-                // frames themselves are the space's `own`s, so `release` is
-                // not what undoes this, each is unmapped and disowned here,
-                // one at a time, which is the only thing that knows which
-                // pages this call is responsible for.
-                // SAFETY: the caller's contract covers the whole function.
-                unsafe { self.undo_anonymous(base, mapped) };
-                return false;
-            };
-            if !self.own(frame) {
-                // SAFETY: as above.
-                unsafe { self.undo_anonymous(base, mapped) };
-                return false;
-            }
             // SAFETY: the range was reserved by `reserve`, which is what makes
-            // it unmapped; the frame is this space's own.
-            let ok = unsafe {
-                self.map_page_with(base + mapped * paging::PAGE_SIZE, frame, permissions)
-            };
+            // it unmapped.
+            let ok = unsafe { self.map_fresh_page(base + mapped * paging::PAGE_SIZE, permissions) };
             if !ok {
-                // SAFETY: as above.
+                // Undo what this call did and answer no.  The pages are the
+                // space's `own`s, so `release` is not what undoes this: each
+                // is unmapped and disowned here, one at a time, which is the
+                // only thing that knows which pages this call is responsible
+                // for.
+                // SAFETY: the caller's contract covers the whole function.
                 unsafe { self.undo_anonymous(base, mapped) };
                 return false;
             }
             mapped += 1;
         }
         true
+    }
+
+    /// Allocate a frame, record it as owned, and map it at `address`.
+    ///
+    /// All three or none.  A frame that was allocated and then could not be
+    /// recorded, or recorded and then could not be mapped, goes straight back
+    /// to the pool: nothing has been able to reach it, and a frame dropped
+    /// here is one the program has no name for and the space has forgotten.
+    ///
+    /// # Safety
+    ///
+    /// `address` must be a page nothing is mapped at.
+    unsafe fn map_fresh_page(&mut self, address: usize, permissions: Permissions) -> bool {
+        let Some(frame) = crate::address_space::allocate_image_frame() else {
+            return false;
+        };
+        if self.own(frame) {
+            // SAFETY: the caller's contract, and the frame is this space's own.
+            if unsafe { self.map_page_with(address, frame, permissions) } {
+                return true;
+            }
+            let _ = self.disown(frame);
+        }
+        // SAFETY: allocated above and mapped nowhere, so no address names it.
+        let _ = unsafe { crate::address_space::free_frame(frame) };
+        false
     }
 
     /// Take back the first `pages` pages of a mapping that failed partway.
@@ -898,24 +912,12 @@ impl AddressSpace {
             cache: paging::Cache::Normal,
         };
         for index in 0..pages {
-            let Some(frame) = crate::address_space::allocate_image_frame() else {
+            // SAFETY: the range above the old break was checked clear above.
+            let ok =
+                unsafe { self.map_fresh_page(current + index * paging::PAGE_SIZE, permissions) };
+            if !ok {
                 // SAFETY: the caller's contract covers the whole function; the
                 // pages undone are exactly the ones this call mapped.
-                unsafe { self.undo_anonymous(current, index) };
-                return None;
-            };
-            if !self.own(frame) {
-                // SAFETY: as above.
-                unsafe { self.undo_anonymous(current, index) };
-                return None;
-            }
-            // SAFETY: the range below the cursor and above the old break is
-            // unmapped by construction; the frame is this space's own.
-            let ok = unsafe {
-                self.map_page_with(current + index * paging::PAGE_SIZE, frame, permissions)
-            };
-            if !ok {
-                // SAFETY: as above.
                 unsafe { self.undo_anonymous(current, index) };
                 return None;
             }

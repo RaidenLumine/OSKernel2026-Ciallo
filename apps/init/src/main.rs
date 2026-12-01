@@ -55,6 +55,10 @@ use user_abi::MMAP_BYTES;
 #[cfg(target_os = "none")]
 const SECTOR_BYTES: usize = 512;
 
+/// More pages than one space may own, so a mapping of them fails partway.
+#[cfg(target_os = "none")]
+const TOO_MANY_PAGES: usize = 4352;
+
 /// The byte the spawned thread writes into the page both threads share.
 ///
 /// A value no other write in this program uses.  The main thread reads it back
@@ -2799,6 +2803,7 @@ pub extern "C" fn _start() -> ! {
 #[inline(never)]
 fn calls_an_audit_found() {
     unmapped_pages_are_gone();
+    a_failed_mapping_gives_back_every_page();
     a_child_keeps_what_is_its_own();
     an_interest_does_not_follow_a_number();
     a_process_with_threads_keeps_its_own();
@@ -2871,6 +2876,24 @@ fn unmapped_pages_are_gone() {
         sys_exit(365);
     }
     insist(user_abi::sys_munmap(placed, MMAP_BYTES));
+}
+
+/// A mapping past the space's bound fails with most of its pages made.
+///
+/// What it lost is not visible from here.  The boot's own line about the free
+/// pool is, and the gate holds that number exactly.
+#[cfg(target_os = "none")]
+#[inline(never)]
+fn a_failed_mapping_gives_back_every_page() {
+    let refused = sys_mmap(
+        0,
+        TOO_MANY_PAGES * MMAP_BYTES,
+        PROT_READ_WRITE,
+        MAP_ANONYMOUS_PRIVATE,
+    );
+    if !user_abi::is_error_status(refused) {
+        sys_exit(366);
+    }
 }
 
 /// What a fork carries, what a child holds that its parent may not touch, and
