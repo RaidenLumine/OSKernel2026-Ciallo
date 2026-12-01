@@ -136,8 +136,14 @@ pub fn user_range(address: usize, length: usize, write: bool) -> bool {
         let Some(root) = arch::installed_root_table() else {
             return false;
         };
-        let guard = TABLES.lock();
-        if table::range_allowed(&guard, root, address, length, write) {
+        // The guard goes before the refusal is printed.  A serial line takes as
+        // long as thousands of walks, and a program that retries a refused
+        // pointer held this lock for nearly all of its time.
+        let allowed = {
+            let guard = TABLES.lock();
+            table::range_allowed(&guard, root, address, length, write)
+        };
+        if allowed {
             return true;
         }
         // The window test passed and the walk refused, which is the case this
