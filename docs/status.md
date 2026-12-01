@@ -80,52 +80,82 @@ This section is the record of what a contributor reported and what closed it.
   `fork` copies each descriptor into a free slot, so the copy is not at the
   number the child knows, and `check_owner` lets a child name what an ancestor
   opened.  A `Close` through that rule takes the ancestor's slot and leaves the
-  child's copy open.  Reproduced on all three machines.  The two halves are
-  both recorded decisions, so which one gives way is an RFC's question and not
-  a fix's.
+  child's copy open.  The two halves are both recorded decisions, so which one
+  gives way is an RFC's question and not a fix's.
+
+  Reproduced in every boot that reached the probe: 10 of 10 on riscv64, 10 of
+  10 on aarch64 and 9 of 9 on x86_64 (a tenth boot did not reach it).  The
+  probe forks a child that closes a descriptor it inherited, and the parent's
+  own `Close` of the same number then answers `0xffffffffffffffff`.  With a
+  child that only exits, the same `Close` answers zero in every one of them.
+  The lines are `PROBE T5 parent close of same fd` in the audit's evidence
+  archive, at 308, 243 and 278 of `evidence/base/<machine>/suite00-run01.log`
+  in that order of machines, and 18, 264 and 147 of its statistics file.
 
 **Fixed.**
 
-- **Defects an outside audit found, none of which a gate could see.**  Each is
-  named at the code that changed, and the list is here because what they have in
-  common is the finding: every one sat behind a green gate, on a path no boot
-  program takes.
+- **Sixteen defects an outside audit found, none of which a gate could see.**
+  Each is named at the code that changed, and the list is here because what
+  they have in common is the finding: every one sat behind a green gate, on a
+  path no boot program takes.
 
-  - *A parked read filled the program's buffer under the scheduler's lock*, and
-    the fault that makes a shared page writable takes that lock to resolve.
-  - *A fault the riscv64 kernel took inside a call* built its frame at the
-    program's `sp`.
-  - *x86_64 ran with `CR0.WP` clear*, so a store made for a program skipped
-    copy-on-write.
-  - *x86_64's encoder never set the bit* that makes a 2 MiB entry a block.
-  - *`EpollWait` scanned readiness under the scheduler's lock*, and the scan
-    takes the registry's second, where every handler takes it first.
-  - *The two parking accepts made a descriptor under the scheduler's lock*, the
-    same two locks in the same wrong order.
-  - *The event, timer, queue, signal and epoll lookups* did not ask who owned a
-    number.
-  - *A fault released nothing*, and one thread's exit released what its siblings
-    held.
-  - *A `fork` lost the caller's directory*, its name and its arguments.
-  - *An `exec` left sibling threads running* in the new image.
-  - *A tick counted a task pinned to another CPU* as work for this one.
-  - *An `Mmap` hint replaced a live page.*
-  - *`Dup2` replaced another process's slot.*
-  - *A mapping that failed partway* lost the page it failed on.
-  - *An unmap stopped one level short*, so `Munmap` and `ShmDt` took nothing
-    away.  `kernel/src/shootdown.rs` carries what taking something away needs.
+  - *The trap path and the page table.*  A fault the riscv64 kernel took inside
+    a call built its frame at the program's `sp`; x86_64 ran with `CR0.WP`
+    clear, so a store made for a program skipped copy-on-write; an unmap
+    stopped one level short, so `Munmap` and `ShmDt` took nothing away; and a
+    mapping that failed partway lost the page it failed on.  x86_64's encoder
+    also never set the bit that makes a 2 MiB entry a block.
+  - *Locks.*  `EpollWait` scanned readiness under the scheduler's lock, and the
+    two parking accepts made a descriptor there: both take the registry's lock
+    second, where every handler takes it first.  A parked read also filled the
+    program's buffer under the scheduler's lock, and the fault that makes a
+    shared page writable takes that lock to resolve.
+  - *Descriptors.*  `Dup2` replaced another process's slot; the event, timer,
+    queue, signal and epoll lookups did not ask who owned a number; a fault
+    released nothing; and one thread's exit released what its siblings held.
+  - *Processes.*  An `exec` left sibling threads running in the new image, a
+    `fork` lost the caller's directory, an `Mmap` hint replaced a live page, and
+    a tick counted a task pinned to another CPU as work for this one.
 
-  `init` now makes the calls that one program can make, and the gate requires
-  its line.
+  An unmap that takes something away needed two things that did not exist
+  while it took nothing.  A frame leaves a process with threads only after
+  every CPU has dropped its translation, and an unmap there holds the siblings'
+  calls at the door until none of them is between checking a pointer and using
+  it.  `kernel/src/shootdown.rs` carries both.
 
-- **`ShmGet` with `IPC_PRIVATE` answered a word that reads as an error**, and the
-  pool lost the region's frames.  Found by writing that exercise.
+  `init` makes these calls, and the gate requires its line, the exact free
+  count and the exact number of answers the other CPU gave to its one unmap
+  beside a thread.  Not among them: the lock orders
+  the two parking accepts and `EpollWait` had wrong, which take two CPUs at one
+  instant to show; x86_64's 2 MiB block, which takes a device above 4 GiB; and
+  the riscv64 fault inside a call, whose path the copy-on-write store takes but
+  whose wrong frame it does not look at.
 
-- **`Munmap` gave back the pages and not the addresses**, so a program that
-  mapped and unmapped in a loop was refused once it had walked its window.
+  Three of the sixteen were recorded as open first, and the rates they were
+  seen at before and after are these, from the same archive's statistics file
+  for the first, by line, and from this tree's gate for the second:
 
-- **`tlb shootdown every cpu answered` was printed whatever had happened**, and
-  x86_64's gate asserts that line and not the count.
+  - *An unmap that takes nothing away*: `T1 munmap pages` answered 0 in 10 of
+    10 boots on each machine (lines 4, 133 and 250), and `T15 read after
+    shmdt` still read `0x66` in 10 of 10 on each (7, 136 and 253).
+  - *`Dup2` on another process's slot*: served in 10 of 10 on riscv64, 10 of
+    10 on aarch64 and 9 of 9 on x86_64 (22, 268 and 151).
+  - *A failed mapping that loses a page*: 16382 frames of 16384 after two
+    failures, in 5 of 5 on riscv64 and on aarch64 (117 and 361); x86_64's
+    boots did not end in time to count (234).
+  - After: 0 of 12 boots show any of them, three on each gate machine.
+
+- **Three defects found by writing that exercise.**
+
+  - *`ShmGet` with `IPC_PRIVATE` answered a word that reads as an error.*  A
+    private identifier is negative and was widened with its sign, so the
+    program saw a failure, could not name the region, and the pool lost its
+    frames.  It is answered as an unsigned 32-bit word.
+  - *`Munmap` gave back the pages and not the addresses.*  The cursor only
+    moved down, so a program that mapped and unmapped in a loop was refused
+    once it had walked through its window.
+  - *`tlb shootdown every cpu answered` was printed whatever had happened*, and
+    x86_64's gate asserts that line and not the count.
 
 - **The pipe demonstration's ordering is a time window, not an event.**  Fixed
   without adding a syscall flag or touching any other pipe in the system:
