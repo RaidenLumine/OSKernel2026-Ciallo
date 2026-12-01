@@ -124,6 +124,9 @@ This section is the record of what a contributor reported and what closed it.
 - **`Munmap` gave back the pages and not the addresses**, so a program that
   mapped and unmapped in a loop was refused once it had walked its window.
 
+- **`tlb shootdown every cpu answered` was printed whatever had happened**, and
+  x86_64's gate asserts that line and not the count.
+
 - **The pipe demonstration's ordering is a time window, not an event.**  Fixed
   without adding a syscall flag or touching any other pipe in the system:
 

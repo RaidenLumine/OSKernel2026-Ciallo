@@ -240,5 +240,11 @@ pub fn report_activity() {
     // maps, and a gate cannot assert a moving number without being edited by
     // every change that maps one.  This line says the thing the count was
     // there to say: no CPU failed to answer.
-    arch::serial::write_str("protofire: tlb shootdown every cpu answered\n");
+    //
+    // Printed only when it is true.  It was printed whatever the count said,
+    // and x86_64's gate asserts this line and not the count, so a CPU that
+    // never answered passed.
+    if timed_out == 0 {
+        arch::serial::write_str("protofire: tlb shootdown every cpu answered\n");
+    }
 }
