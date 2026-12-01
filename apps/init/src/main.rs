@@ -2816,10 +2816,19 @@ fn one_page() -> usize {
     ))
 }
 
-/// An `Mmap` hint.
+/// A private region, and an `Mmap` hint.
 #[cfg(target_os = "none")]
 #[inline(never)]
 fn a_hint_replaces_nothing() {
+    let region = insist(sys_shm_get(
+        user_abi::IPC_PRIVATE,
+        MMAP_BYTES,
+        user_abi::IPC_CREAT,
+    ));
+    let attached = insist(sys_shm_at(region, 0, PROT_READ_WRITE));
+    insist(sys_shm_dt(attached));
+    insist(sys_shm_remove(region));
+
     // A hint that names a live heap page is answered with another address, and
     // the heap keeps what it held.
     let heap = insist(sys_brk(0));

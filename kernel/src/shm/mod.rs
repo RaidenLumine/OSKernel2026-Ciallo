@@ -269,6 +269,17 @@ pub fn make(key: i32, bytes: usize) -> Region {
 #[cfg(target_os = "none")]
 pub mod target;
 
+/// The word `ShmGet` answers for an identifier.
+///
+/// A private identifier is negative.  Widened with its sign it is a word in the
+/// range every error status has, so the program read a failure, could not name
+/// the region, and the region's frames were never given back.  Widened without
+/// it, the word is 32 bits long and the calls that take it read those 32 back.
+#[cfg(any(target_os = "none", test))]
+pub(crate) fn answer_word(identifier: i32) -> usize {
+    identifier as u32 as usize
+}
+
 #[cfg(test)]
 mod tests {
     extern crate alloc;
@@ -277,6 +288,7 @@ mod tests {
     use alloc::vec::Vec;
 
     use super::Region;
+    use super::answer_word;
     use super::find;
     use super::identifier_for;
     use super::make;
@@ -286,6 +298,17 @@ mod tests {
             .iter()
             .map(|(key, bytes)| Arc::new(sync::Mutex::new(make(*key, *bytes))))
             .collect()
+    }
+
+    /// No identifier is answered as a word a program reads as an error, and
+    /// every word is read back as the identifier it was.
+    #[test]
+    fn an_identifier_is_never_answered_as_an_error() {
+        for identifier in [1, 0x4649, i32::MAX, -1, -2, i32::MIN] {
+            let word = answer_word(identifier);
+            assert!(!abi::syscall::is_error_status(word), "{identifier}");
+            assert_eq!(word as i32, identifier);
+        }
     }
 
     /// A key names one region, and asking for it twice answers the same one.

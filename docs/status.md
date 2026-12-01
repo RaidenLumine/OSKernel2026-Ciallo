@@ -123,6 +123,9 @@ This section is the record of what a contributor reported and what closed it.
   `init` now makes the calls that one program can make, and the gate requires
   its line.
 
+- **`ShmGet` with `IPC_PRIVATE` answered a word that reads as an error**, and the
+  pool lost the region's frames.  Found by writing that exercise.
+
 - **The pipe demonstration's ordering is a time window, not an event.**  Fixed
   without adding a syscall flag or touching any other pipe in the system:
 

@@ -113,8 +113,9 @@ pub fn munmap(_table: &mut SyscallTable, arguments: &mut Arguments<'_>) -> Resul
 ///
 /// `ShmGet(key, bytes, flags)`.  `key` is a signed word because a program may
 /// pass any name; `0` is `IPC_PRIVATE`, which always makes a region no other
-/// process can find by name, and the answer is a negative identifier for one of
-/// those and the key itself for a named region.
+/// process can find by name, and the answer is the identifier as an unsigned
+/// 32-bit word: the key itself for a named region, and a word with its top bit
+/// set for a private one.
 ///
 /// `IPC_CREAT` is required to make a named region, so a mistyped key is
 /// `NotFound` rather than a second region nobody wanted.  An unknown flag bit
@@ -176,7 +177,7 @@ pub fn shm_get(_table: &mut SyscallTable, arguments: &mut Arguments<'_>) -> Resu
             }
             key
         };
-        Ok(Dispatch::complete(identifier as usize))
+        Ok(Dispatch::complete(crate::shm::answer_word(identifier)))
     }
     #[cfg(not(target_os = "none"))]
     {

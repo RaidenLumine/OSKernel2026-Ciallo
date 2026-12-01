@@ -786,7 +786,7 @@ pub(crate) fn lines() -> &'static [(&'static str, bool)] {
             true,
         ),
         // The calls an outside audit found broken, made by a program: a
-        // hint, a fork's
+        // private region, a hint, a fork's
         // directory, five calls on another process's descriptor, a kernel
         // store into a shared page, an epoll interest whose number was
         // reused, and what a process keeps when a thread leaves.  A
