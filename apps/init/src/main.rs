@@ -2748,6 +2748,9 @@ pub extern "C" fn _start() -> ! {
     // was missing, malformed or unaffordable.
     hostile_programs_are_refused();
 
+    // The calls every earlier gate was green without.
+    calls_an_audit_found();
+
     // A second task in **this** process, which outlives this one.
     //
     // The ordering is the whole proof, and it is the opposite of the obvious
@@ -2785,6 +2788,204 @@ pub extern "C" fn _start() -> ! {
     // exiting.  The spawned thread is what runs next, and the boot fails if it
     // cannot.
     sys_exit(first)
+}
+
+/// Call what an outside audit found broken, and hold each answer.
+///
+/// Every defect in that list sat behind a green gate because no boot program
+/// made the call.  These are the calls that can be made from one program: each
+/// step ends the program with its own status, so a regression names itself.
+#[cfg(target_os = "none")]
+#[inline(never)]
+fn calls_an_audit_found() {
+    a_hint_replaces_nothing();
+    a_child_keeps_what_is_its_own();
+    an_interest_does_not_follow_a_number();
+    a_process_with_threads_keeps_its_own();
+    user_abi::sys_write_debug(b"protofire: the calls an audit found answer as documented\n");
+}
+
+/// One page mapped for this program, wherever the kernel puts it.
+#[cfg(target_os = "none")]
+fn one_page() -> usize {
+    insist(sys_mmap(
+        0,
+        MMAP_BYTES,
+        PROT_READ_WRITE,
+        MAP_ANONYMOUS_PRIVATE,
+    ))
+}
+
+/// An `Mmap` hint.
+#[cfg(target_os = "none")]
+#[inline(never)]
+fn a_hint_replaces_nothing() {
+    // A hint that names a live heap page is answered with another address, and
+    // the heap keeps what it held.
+    let heap = insist(sys_brk(0));
+    insist(sys_brk(heap + MMAP_BYTES));
+    // SAFETY: the break was just moved past this page.
+    unsafe { core::ptr::write_volatile(heap as *mut u8, 0x77) };
+    let placed = insist(sys_mmap(
+        heap,
+        MMAP_BYTES,
+        PROT_READ_WRITE,
+        MAP_ANONYMOUS_PRIVATE,
+    ));
+    // SAFETY: the heap page is still this program's.
+    if placed == heap || unsafe { core::ptr::read_volatile(heap as *const u8) } != 0x77 {
+        sys_exit(365);
+    }
+}
+
+/// What a fork carries, what a child holds that its parent may not touch, and
+/// a kernel store into a page the two share.
+#[cfg(target_os = "none")]
+#[inline(never)]
+fn a_child_keeps_what_is_its_own() {
+    let page = one_page();
+    // SAFETY: mapped writable one line above.
+    unsafe { core::ptr::write_volatile(page as *mut u8, b'A') };
+    let there = insist(user_abi::sys_pipe());
+    let back = insist(user_abi::sys_pipe());
+    insist(user_abi::sys_set_current_dir("/tmp"));
+    let child = insist(user_abi::sys_fork());
+    if child == 0 {
+        let mut directory = [0u8; 16];
+        if insist(user_abi::sys_current_dir(&mut directory)) != 4 || directory[..4] != *b"/tmp" {
+            // Said on the pipe, because the parent is waiting on it.
+            insist(sys_write(there >> 16, &[0xff; 5]));
+            sys_exit(1);
+        }
+        let held = [
+            insist(user_abi::sys_event_fd(7)) as u8,
+            insist(user_abi::sys_timer_fd(60_000_000, 0)) as u8,
+            insist(user_abi::sys_mq_open(
+                user_abi::IPC_PRIVATE,
+                2,
+                16,
+                user_abi::IPC_CREAT,
+            )) as u8,
+            insist(user_abi::sys_epoll_create(0)) as u8,
+            insist(user_abi::sys_signalfd(2, 0)) as u8,
+        ];
+        insist(user_abi::sys_mq_send(held[2] as usize, b"Q"));
+        insist(sys_write(there >> 16, &held));
+        // The kernel fills a page the fork left shared.  The store has to take
+        // the copy, and take it with no lock held.
+        // SAFETY: the page is mapped in this child and nothing else names it.
+        let shared = unsafe { core::slice::from_raw_parts_mut(page as *mut u8, 1) };
+        insist(sys_read(back & 0xffff, shared));
+        let mut count = [0u8; 8];
+        insist(sys_read(held[0] as usize, &mut count));
+        if u64::from_le_bytes(count) != 7 {
+            sys_exit(2);
+        }
+        sys_exit(0);
+    }
+    insist(user_abi::sys_set_current_dir("/"));
+
+    let mut held = [0u8; 5];
+    insist(sys_read(there & 0xffff, &mut held));
+    if held == [0xff; 5] {
+        sys_exit(369);
+    }
+    let [event, timer, queue, interest, signal] = held.map(usize::from);
+    let mut bytes = [0u8; 24];
+    // The signal descriptor last: served, it would read this program's own
+    // signals and park, so the boot would stop here and not go past it.
+    let answers = [
+        sys_read(event, &mut bytes[..8]),
+        user_abi::sys_timer_gettime(timer),
+        user_abi::sys_mq_receive(queue, &mut bytes),
+        user_abi::sys_epoll_ctl(interest, 1, there & 0xffff, 1, 0),
+        sys_read(signal, &mut bytes),
+    ];
+    for (step, answer) in answers.into_iter().enumerate() {
+        if !user_abi::is_error_status(answer) {
+            sys_exit(370 + step);
+        }
+    }
+
+    insist(sys_write(back >> 16, b"B"));
+    if insist(sys_wait_process_of(child)) != 0 {
+        sys_exit(367);
+    }
+    // SAFETY: this program's own page, which the child's store must not reach.
+    if unsafe { core::ptr::read_volatile(page as *const u8) } != b'A' {
+        sys_exit(368);
+    }
+    for pipe in [there, back] {
+        insist(sys_close(pipe & 0xffff));
+        insist(sys_close(pipe >> 16));
+    }
+}
+
+/// An epoll interest is about an object.  Another object at the same number is
+/// not it, and the scan that finds that out takes no lock a handler holds.
+///
+/// Two objects take the number in turn, each under an interest of its own.  An
+/// event that is ready shows that the interest did not follow the number.  The
+/// wait on a signal descriptor deadlocked, so returning from it at all is what
+/// the other one shows.
+#[cfg(target_os = "none")]
+#[inline(never)]
+fn an_interest_does_not_follow_a_number() {
+    let mut events = [0u8; 32];
+    for replacement in [
+        insist(user_abi::sys_event_fd(1)),
+        insist(user_abi::sys_signalfd(2, 0)),
+    ] {
+        let interest = insist(user_abi::sys_epoll_create(0));
+        let event = insist(user_abi::sys_event_fd(1));
+        insist(user_abi::sys_epoll_ctl(interest, 1, event, 1, 0));
+        if insist(user_abi::sys_epoll_wait(interest, &mut events, 1, 0)) != 1 {
+            sys_exit(380);
+        }
+        // Onto the number and not into whatever slot is free, so that the
+        // number is reused whether or not another process took a slot.
+        insist(user_abi::sys_dup2(replacement, event));
+        if insist(user_abi::sys_epoll_wait(interest, &mut events, 1, 0)) != 0 {
+            sys_exit(381);
+        }
+        for descriptor in [replacement, event, interest] {
+            insist(sys_close(descriptor));
+        }
+    }
+}
+
+/// A thread that is gone as soon as it runs.
+#[cfg(target_os = "none")]
+extern "C" fn a_thread_that_leaves(_argument: usize) -> ! {
+    sys_exit(0)
+}
+
+/// What a process keeps when a thread of it leaves.
+#[cfg(target_os = "none")]
+#[inline(never)]
+fn a_process_with_threads_keeps_its_own() {
+    let child = insist(user_abi::sys_fork());
+    if child != 0 {
+        let status = insist(sys_wait_process_of(child));
+        if status != 0 {
+            sys_exit(390 + status);
+        }
+        return;
+    }
+    let stack = one_page();
+    let event = insist(user_abi::sys_event_fd(5));
+
+    insist(user_abi::sys_thread_spawn(
+        a_thread_that_leaves,
+        0,
+        stack + THREAD_STACK_TOP_OFFSET,
+    ));
+    insist(user_abi::sys_sleep(100_000));
+    let mut count = [0u8; 8];
+    if user_abi::is_error_status(sys_read(event, &mut count)) || u64::from_le_bytes(count) != 5 {
+        sys_exit(1);
+    }
+    sys_exit(0)
 }
 
 /// Write a file this program built at an absolute path, and answer nothing:

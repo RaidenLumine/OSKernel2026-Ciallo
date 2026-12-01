@@ -70,10 +70,10 @@ pub(crate) fn lines() -> &'static [(&'static str, bool)] {
         // after installing the next or kernel root, not by the
         // final fallback sweep.
         (
-            "protofire: address spaces reaped 26, 16384 frame(s) free",
+            "protofire: address spaces reaped 28, 16384 frame(s) free",
             true,
         ),
-        ("protofire: address spaces reaped at switch = 26", true),
+        ("protofire: address spaces reaped at switch = 28", true),
         // One invalidation, acknowledged, and no wait ran out.
         // This core's ECAM window is past the identity map, so the
         // boot creates a mapping for it after the second core is
@@ -299,6 +299,16 @@ pub(crate) fn lines() -> &'static [(&'static str, bool)] {
         // for every failure would exit before printing it.
         (
             "protofire: refused six hostile programs, each for the reason it was malformed",
+            true,
+        ),
+        // The calls an outside audit found broken, made by a program: a
+        // hint, a fork's
+        // directory, five calls on another process's descriptor, a kernel
+        // store into a shared page, an epoll interest whose number was
+        // reused, and what a process keeps when a thread leaves.  A
+        // step that fails exits with its own status instead.
+        (
+            "protofire: the calls an audit found answer as documented",
             true,
         ),
         // RFC 0018's proof, as a line only a real second task could

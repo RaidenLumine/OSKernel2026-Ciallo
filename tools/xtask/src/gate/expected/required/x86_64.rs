@@ -1007,10 +1007,10 @@ pub(crate) fn lines() -> &'static [(&'static str, bool)] {
         // printed 131071 here, and one did before `mark` learned to
         // free an unattached region.
         (
-            "protofire: address spaces reaped 26, 131072 frame(s) free",
+            "protofire: address spaces reaped 28, 131072 frame(s) free",
             true,
         ),
-        ("protofire: address spaces reaped at switch = 26", true),
+        ("protofire: address spaces reaped at switch = 28", true),
         // Twenty-one and not twenty: the local-domain exchange, the
         // shared-memory, timer, signalfd and epoll exercises once
         // more each, the mq exercise twice, and the identity,
@@ -1268,6 +1268,16 @@ pub(crate) fn lines() -> &'static [(&'static str, bool)] {
         // before printing it.
         (
             "protofire: refused six hostile programs, each for the reason it was malformed",
+            true,
+        ),
+        // The calls an outside audit found broken, made by a program: a
+        // hint, a fork's
+        // directory, five calls on another process's descriptor, a kernel
+        // store into a shared page, an epoll interest whose number was
+        // reused, and what a process keeps when a thread leaves.  A
+        // step that fails exits with its own status instead.
+        (
+            "protofire: the calls an audit found answer as documented",
             true,
         ),
         // RFC 0018's proof, as a line only a real second task could

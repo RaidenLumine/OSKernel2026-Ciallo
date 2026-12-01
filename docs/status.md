@@ -120,6 +120,9 @@ This section is the record of what a contributor reported and what closed it.
   - *A tick counted a task pinned to another CPU* as work for this one.
   - *An `Mmap` hint replaced a live page.*
 
+  `init` now makes the calls that one program can make, and the gate requires
+  its line.
+
 - **The pipe demonstration's ordering is a time window, not an event.**  Fixed
   without adding a syscall flag or touching any other pipe in the system:
 
