@@ -177,6 +177,10 @@ pub fn invalidate_others() -> Report {
                 timed_out: true,
             };
         }
+        // Two senders wait for each other, both with interrupts masked, and
+        // neither takes the other's interrupt.  Answering it here is what keeps
+        // that from being two full waits and two timeouts.
+        acknowledge();
         spins += 1;
     }
 }
