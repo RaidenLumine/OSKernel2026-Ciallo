@@ -139,6 +139,7 @@ its status says which of the two happened.
 | [0019](0019-let-btrfs-grow-a-chunk-when-a-group-fills.md) | Implemented | Let Btrfs grow a chunk when a group fills |
 | [0020](0020-mount-a-volume-the-machine-found-after-it-booted.md) | Implemented | Mount a volume the machine found after it booted |
 | [0021](0021-persist-the-audit-ring-into-a-mounted-file.md) | Implemented | Persist the audit ring into a mounted file |
+| [0022](0022-say-whose-number-a-descriptor-is.md) | Draft | Say whose number a descriptor is |
 <!-- rfcs-table:end -->
 
 The table is generated from the documents between the two markers above.  Each
