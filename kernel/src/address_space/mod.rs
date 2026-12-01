@@ -1045,4 +1045,31 @@ mod tests {
             "three are not, so the range starts below it"
         );
     }
+
+    /// The cursor goes back up to the lowest page still mapped, and no further
+    /// than the ceiling, so what an unmap freed can be reserved again.
+    #[test]
+    fn an_unmap_gives_the_addresses_back() {
+        use super::space::place;
+        use super::space::raised;
+
+        let floor = 16 * PAGE;
+        let ceiling = 64 * PAGE;
+        let taken = |page: usize| page == 62 * PAGE;
+        assert_eq!(raised(60 * PAGE, ceiling, taken), 62 * PAGE);
+        assert_eq!(
+            raised(62 * PAGE, ceiling, taken),
+            62 * PAGE,
+            "a cursor at a mapping stays"
+        );
+        assert_eq!(raised(60 * PAGE, ceiling, |_| false), ceiling);
+
+        // Far more rounds than the window has pages.
+        let mut cursor = ceiling;
+        for _ in 0..1000 {
+            let (start, next) = place(0, PAGE, floor, cursor, |_| false).expect("nothing is held");
+            assert_eq!(start, 63 * PAGE);
+            cursor = raised(next, ceiling, |_| false);
+        }
+    }
 }

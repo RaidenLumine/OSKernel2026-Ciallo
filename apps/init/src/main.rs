@@ -2843,6 +2843,13 @@ fn unmapped_pages_are_gone() {
     if insist(user_abi::sys_munmap(page, MMAP_BYTES)) != 1 || !refused_as_a_buffer(page) {
         sys_exit(361);
     }
+    // The addresses come back as well as the page, and the page is a fresh one.
+    let again = one_page();
+    // SAFETY: mapped readable one line above.
+    if again != page || unsafe { core::ptr::read_volatile(again as *const u8) } != 0 {
+        sys_exit(362);
+    }
+    insist(user_abi::sys_munmap(again, MMAP_BYTES));
 
     let region = insist(sys_shm_get(
         user_abi::IPC_PRIVATE,

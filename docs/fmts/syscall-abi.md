@@ -281,6 +281,7 @@ The calls a ring-3 program can make today, and the slots each carries:
   is not honoured, and the answer is an address elsewhere.
 - **`Munmap`**, `a0` the address; `a1` the length in bytes; `a2`-`a5` reserved
   zero.  Both are rounded to pages, and the answer is how many were taken away.
+  The addresses are free to be answered by a later `Mmap`.
   In a process with threads it answers `Busy`, with nothing taken, when another
   thread does not finish the call it is in, and so do `Mmap`, `Brk` and `ShmDt`.
 - **`Brk`**, `a0` the new break, or zero to ask what it is; `a1`-`a5` reserved

@@ -498,6 +498,22 @@ impl AddressSpace {
                 self.retired.push(frame);
             }
         }
+        self.raise_cursor();
+    }
+
+    /// Let the next reservation use the addresses an unmap has just freed.
+    ///
+    /// The cursor only moved down, so a program that mapped and unmapped in a
+    /// loop was refused once it had walked through its window, holding nothing.
+    fn raise_cursor(&mut self) {
+        if self.map_cursor == 0 {
+            return;
+        }
+        let guard = TABLES.lock();
+        let root = self.root;
+        self.map_cursor = raised(self.map_cursor, self.window.1, |page| {
+            super::table::is_mapped(&guard, root, page)
+        });
     }
 
     /// The frames an unmap took out of this space, for the scheduler to give
@@ -621,6 +637,7 @@ impl AddressSpace {
                 frames.push(frame);
             }
         }
+        self.raise_cursor();
         Some((identifier, frames))
     }
 
@@ -737,6 +754,7 @@ impl AddressSpace {
                 self.retired.push(frame);
             }
         }
+        self.raise_cursor();
         taken
     }
 
@@ -1128,6 +1146,20 @@ pub(crate) fn place(
         run = if mapped(start) { 0 } else { run + page };
     }
     Some((start, start))
+}
+
+/// Where the cursor belongs once pages have been taken away: the lowest
+/// address at or above it that something is mapped at, or the ceiling.
+#[cfg(any(target_os = "none", test))]
+pub(crate) fn raised(
+    mut cursor: usize,
+    ceiling: usize,
+    mut mapped: impl FnMut(usize) -> bool,
+) -> usize {
+    while cursor < ceiling && !mapped(cursor) {
+        cursor += paging::PAGE_SIZE;
+    }
+    cursor
 }
 
 /// Free every table a space's own mappings built beneath its root.

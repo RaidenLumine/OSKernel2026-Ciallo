@@ -123,6 +123,9 @@ This section is the record of what a contributor reported and what closed it.
 - **`ShmGet` with `IPC_PRIVATE` answered a word that reads as an error**, and the
   pool lost the region's frames.  Found by writing that exercise.
 
+- **`Munmap` gave back the pages and not the addresses**, so a program that
+  mapped and unmapped in a loop was refused once it had walked its window.
+
 - **The pipe demonstration's ordering is a time window, not an event.**  Fixed
   without adding a syscall flag or touching any other pipe in the system:
 
