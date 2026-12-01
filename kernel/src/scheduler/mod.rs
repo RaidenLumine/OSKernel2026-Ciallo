@@ -1459,8 +1459,39 @@ pub(crate) fn map_current(
         // reading at this instant, so the entries it changes are ones no
         // instruction is mid-way through.  A stale TLB entry for them cannot
         // exist, because nothing had mapped them.
-        unsafe { space.map_anonymous(base, length, writable, executable) }.then_some(base)
+        let mapped = unsafe { space.map_anonymous(base, length, writable, executable) };
+        retire_frames(scheduler, task);
+        mapped.then_some(base)
     })
+}
+
+/// The running process's pid, when another thread of it could be in a call.
+#[cfg(target_os = "none")]
+pub(crate) fn current_pid_if_threaded() -> Option<u32> {
+    let cpu = this_cpu();
+    with_scheduler(|scheduler| {
+        let scheduler = scheduler.as_ref()?;
+        let task = scheduler.running.get(cpu).copied().flatten()?;
+        let pid = scheduler.tasks.get(task)?.pid();
+        scheduler.surviving_thread(task, pid).map(|_| pid)
+    })
+}
+
+/// Take what an unmap retired from a task's space and give it back, or hold it
+/// when another thread of the process could still reach it.
+///
+/// Called by every operation that can unmap, with the lock it already holds.
+/// The holding half is settled by the trap path once the lock is down.
+#[cfg(target_os = "none")]
+fn retire_frames(scheduler: &mut Scheduler, task: usize) {
+    let Some(pid) = scheduler.tasks.get(task).map(Task::pid) else {
+        return;
+    };
+    let threaded = scheduler.surviving_thread(task, pid).is_some();
+    if let Some(space) = scheduler.space_of(task) {
+        let frames = space.take_retired();
+        crate::address_space::retire(frames, threaded);
+    }
 }
 
 /// Unmap a range from the running process's space, answering the page count.
@@ -1480,7 +1511,9 @@ pub(crate) fn unmap_current(cpu: usize, base: usize, length: usize) -> Option<us
             return None;
         }
         // SAFETY: as `map_current`.
-        Some(unsafe { space.unmap_range(base, length) })
+        let taken = unsafe { space.unmap_range(base, length) };
+        retire_frames(scheduler, task);
+        Some(taken)
     })
 }
 
@@ -1537,18 +1570,24 @@ pub(crate) fn attach_shared(
 ///
 /// The frames are answered rather than released, because releasing one takes
 /// the page-table lock and this function holds the scheduler's; the caller
-/// drops each after this returns, which is the order `map_current`'s note
-/// states.
+/// retires each after this returns, with the third answer, whether another
+/// thread of the process could still reach them.
 #[cfg(target_os = "none")]
-pub(crate) fn detach_shared(cpu: usize, address: usize) -> Option<(i32, alloc::vec::Vec<usize>)> {
+pub(crate) fn detach_shared(
+    cpu: usize,
+    address: usize,
+) -> Option<(i32, alloc::vec::Vec<usize>, bool)> {
     with_scheduler(|scheduler| {
         let scheduler = scheduler.as_mut()?;
         let task = scheduler.running.get(cpu).copied().flatten()?;
+        let pid = scheduler.tasks.get(task)?.pid();
+        let threaded = scheduler.surviving_thread(task, pid).is_some();
         let space = scheduler.space_of(task)?;
         // SAFETY: the space is the running task's and the address is one it
         // names; a `ShmDt` of an address this task is executing from is the
         // program's own mistake, and the machine reports it as a fault.
-        unsafe { space.unmap_shared(address) }
+        let (identifier, frames) = unsafe { space.unmap_shared(address) }?;
+        Some((identifier, frames, threaded))
     })
 }
 
@@ -1565,7 +1604,9 @@ pub(crate) fn brk_current(cpu: usize, requested: usize) -> Option<usize> {
         let space = scheduler.space_of(task)?;
         // SAFETY: as `map_current`, the space is the running task's and the
         // pages a break adds are above every address it is using.
-        unsafe { space.set_break(requested) }
+        let answer = unsafe { space.set_break(requested) };
+        retire_frames(scheduler, task);
+        answer
     })
 }
 

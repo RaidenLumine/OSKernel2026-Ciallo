@@ -2798,7 +2798,7 @@ pub extern "C" fn _start() -> ! {
 #[cfg(target_os = "none")]
 #[inline(never)]
 fn calls_an_audit_found() {
-    a_hint_replaces_nothing();
+    unmapped_pages_are_gone();
     a_child_keeps_what_is_its_own();
     an_interest_does_not_follow_a_number();
     a_process_with_threads_keeps_its_own();
@@ -2816,17 +2816,42 @@ fn one_page() -> usize {
     ))
 }
 
-/// A private region, and an `Mmap` hint.
+/// Whether the kernel refuses `page` as a buffer, which it does when nothing is
+/// mapped there.  The refusal and not a load, because a load that faults would
+/// end the program that is asking.
+#[cfg(target_os = "none")]
+fn refused_as_a_buffer(page: usize) -> bool {
+    let answer = user_abi::sys_current_dir_at(page, 16);
+    user_abi::is_error_status(answer)
+}
+
+/// `Munmap`, `ShmDt` and an `Mmap` hint.
 #[cfg(target_os = "none")]
 #[inline(never)]
-fn a_hint_replaces_nothing() {
+fn unmapped_pages_are_gone() {
+    let page = one_page();
+    // SAFETY: mapped writable one line above.
+    unsafe { core::ptr::write_volatile(page as *mut u8, 0x5a) };
+    if refused_as_a_buffer(page) {
+        sys_exit(360);
+    }
+    if insist(user_abi::sys_munmap(page, MMAP_BYTES)) != 1 || !refused_as_a_buffer(page) {
+        sys_exit(361);
+    }
+
     let region = insist(sys_shm_get(
         user_abi::IPC_PRIVATE,
         MMAP_BYTES,
         user_abi::IPC_CREAT,
     ));
     let attached = insist(sys_shm_at(region, 0, PROT_READ_WRITE));
+    if refused_as_a_buffer(attached) {
+        sys_exit(363);
+    }
     insist(sys_shm_dt(attached));
+    if !refused_as_a_buffer(attached) {
+        sys_exit(364);
+    }
     insist(sys_shm_remove(region));
 
     // A hint that names a live heap page is answered with another address, and
@@ -2845,6 +2870,7 @@ fn a_hint_replaces_nothing() {
     if placed == heap || unsafe { core::ptr::read_volatile(heap as *const u8) } != 0x77 {
         sys_exit(365);
     }
+    insist(user_abi::sys_munmap(placed, MMAP_BYTES));
 }
 
 /// What a fork carries, what a child holds that its parent may not touch, and
@@ -2928,6 +2954,7 @@ fn a_child_keeps_what_is_its_own() {
         insist(sys_close(pipe & 0xffff));
         insist(sys_close(pipe >> 16));
     }
+    insist(user_abi::sys_munmap(page, MMAP_BYTES));
 }
 
 /// An epoll interest is about an object.  Another object at the same number is
@@ -2969,7 +2996,42 @@ extern "C" fn a_thread_that_leaves(_argument: usize) -> ! {
     sys_exit(0)
 }
 
-/// What a process keeps when a thread of it leaves.
+/// A thread that hands the kernel one page until the kernel refuses it.
+///
+/// `control` is a page: the word at its start is what this thread says, and
+/// the word eight bytes in is the page to hand over.
+#[cfg(target_os = "none")]
+extern "C" fn a_thread_that_uses_a_page(control: usize) -> ! {
+    // SAFETY: the page is this process's own, mapped and filled before the
+    // thread was made, and both words are inside it and aligned.
+    let target = unsafe { core::ptr::read_volatile((control + 8) as *const usize) };
+    while !refused_as_a_buffer(target) {
+        // SAFETY: as above.
+        unsafe { core::ptr::write_volatile(control as *mut u32, 1) };
+    }
+    // SAFETY: as above.
+    unsafe { core::ptr::write_volatile(control as *mut u32, 2) };
+    sys_exit(0)
+}
+
+/// Wait until the thread has said `word`, and answer whether it did.
+#[cfg(target_os = "none")]
+fn said(control: usize, word: u32) -> bool {
+    for _ in 0..2000 {
+        // SAFETY: the control page is mapped for as long as the process runs.
+        if unsafe { core::ptr::read_volatile(control as *const u32) } == word {
+            return true;
+        }
+        insist(user_abi::sys_sleep(1000));
+    }
+    false
+}
+
+/// What a process keeps when a thread of it leaves, and what it may not do
+/// beside one: replace its image, or have a page back before the thread's CPU
+/// has let go of it.
+///
+/// In a child, because a refusal that did not come replaces the caller.
 #[cfg(target_os = "none")]
 #[inline(never)]
 fn a_process_with_threads_keeps_its_own() {
@@ -2981,7 +3043,11 @@ fn a_process_with_threads_keeps_its_own() {
         }
         return;
     }
+    let control = one_page();
     let stack = one_page();
+    let target = one_page();
+    // SAFETY: mapped writable above, and the word is inside the page.
+    unsafe { core::ptr::write_volatile((control + 8) as *mut usize, target) };
     let event = insist(user_abi::sys_event_fd(5));
 
     insist(user_abi::sys_thread_spawn(
@@ -2993,6 +3059,26 @@ fn a_process_with_threads_keeps_its_own() {
     let mut count = [0u8; 8];
     if user_abi::is_error_status(sys_read(event, &mut count)) || u64::from_le_bytes(count) != 5 {
         sys_exit(1);
+    }
+
+    insist(user_abi::sys_thread_spawn(
+        a_thread_that_uses_a_page,
+        control,
+        stack + THREAD_STACK_TOP_OFFSET,
+    ));
+    if !said(control, 1) {
+        sys_exit(2);
+    }
+    let path = SHELL_PATH.as_ptr() as usize;
+    if !user_abi::is_error_status(user_abi::sys_exec(path, 0)) {
+        sys_exit(3);
+    }
+    // One page, and not `Busy`: the thread leaves its call in time.
+    if user_abi::sys_munmap(target, MMAP_BYTES) != 1 {
+        sys_exit(4);
+    }
+    if !said(control, 2) {
+        sys_exit(5);
     }
     sys_exit(0)
 }

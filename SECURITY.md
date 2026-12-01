@@ -23,7 +23,9 @@ plans around it.
   address the program never mapped is refused rather than dereferenced by the
   kernel.  A write is admitted only on a page that is writable or one a fork
   left copy-on-write.  A program's pages are `user: true` while the kernel's are
-  not.  In `kernel/src/address_space/`.
+  not.  The check holds for the length of the call: a thread that unmaps memory
+  waits for its siblings' calls to finish first.  In
+  `kernel/src/address_space/` and `kernel/src/shootdown.rs`.
 
 - **W^X, of the pages as well as the segments.**  An image segment that is both
   writable and executable is refused rather than mapped, and the loader is not

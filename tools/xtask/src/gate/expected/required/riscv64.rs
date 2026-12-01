@@ -785,11 +785,11 @@ pub(crate) fn lines() -> &'static [(&'static str, bool)] {
             "protofire: refused six hostile programs, each for the reason it was malformed",
             true,
         ),
-        // The calls an outside audit found broken, made by a program: a
-        // private region, a hint, a fork's
+        // The calls an outside audit found broken, made by a program: an
+        // unmap, a detach, a hint, a fork's
         // directory, five calls on another process's descriptor, a kernel
         // store into a shared page, an epoll interest whose number was
-        // reused, and what a process keeps when a thread leaves.  A
+        // reused, and what a process with threads keeps and may not do.  A
         // step that fails exits with its own status instead.
         (
             "protofire: the calls an audit found answer as documented",
@@ -868,6 +868,15 @@ pub(crate) fn lines() -> &'static [(&'static str, bool)] {
             true,
         ),
         ("protofire: address spaces reaped at switch = 28", true),
+        // `init` unmaps one page beside a live thread.  The other CPU
+        // answered twice: once to say that no call of the process held
+        // the page, and once before its frame went back.  Both numbers
+        // are answers and not sends, so a call that asked nobody prints
+        // a zero here.
+        (
+            "protofire: unmaps beside a thread, 1 answer(s) to the hold, 1 to the release, 0 refused",
+            true,
+        ),
         // No invalidation, and that is this machine's fact rather than
         // a gap.  Its ECAM window is at `0x3000_0000`, inside the four
         // gigabyte identity map, so the boot finds it already mapped

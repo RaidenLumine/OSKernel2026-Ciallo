@@ -36,7 +36,7 @@ pub(crate) fn serve_memory(
         let mut context = syscall::SyscallContext::new(number, call.arguments)
             .with_identity(security::mac::MAC_TYPE_SYSTEM)
             .with_caller(crate::scheduler::current_pid().unwrap_or(crate::programs::BOOT_PROCESS));
-        let outcome = through_registry(&mut context, None, None, None);
+        let outcome = change_mappings(&mut context);
         // The answer, printed by the kernel because a program has no way to
         // print one: `Write` prints a fixed line, so a value a program obtained
         // would otherwise reach this log only through its exit status, and an
@@ -68,7 +68,7 @@ pub(crate) fn serve_memory(
         let mut context = syscall::SyscallContext::new(number, call.arguments)
             .with_identity(security::mac::MAC_TYPE_SYSTEM)
             .with_caller(crate::scheduler::current_pid().unwrap_or(crate::programs::BOOT_PROCESS));
-        let outcome = through_registry(&mut context, None, None, None);
+        let outcome = change_mappings(&mut context);
         if let CallOutcome::Return(answer) = outcome
             && !abi::syscall::is_error_status(answer)
         {
@@ -120,4 +120,26 @@ pub(crate) fn serve_memory(
     }
 
     None
+}
+
+/// Serve a call that may unmap, with the process's other threads kept out.
+///
+/// A process with one thread has nobody to keep out and takes the first path.
+/// One with more holds its siblings' calls for the length of the change, a
+/// failed `Mmap` or `Brk` included, because each takes back the pages it had
+/// made; and what was taken is given back to the pool after every lock is
+/// down, which is what the shootdown needs.
+fn change_mappings(context: &mut syscall::SyscallContext) -> arch::CallOutcome {
+    let threaded = crate::scheduler::current_pid_if_threaded();
+    if let Some(pid) = threaded
+        && !crate::shootdown::hold_calls(pid)
+    {
+        return arch::CallOutcome::Return(abi::syscall::encode_error(abi::Error::Busy));
+    }
+    let outcome = through_registry(context, None, None, None);
+    if threaded.is_some() {
+        crate::shootdown::release_calls();
+    }
+    crate::address_space::settle_retired();
+    outcome
 }

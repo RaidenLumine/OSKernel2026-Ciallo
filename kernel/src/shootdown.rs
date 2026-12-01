@@ -185,6 +185,85 @@ pub fn invalidate_others() -> Report {
     }
 }
 
+/// Answers the other CPUs gave to [`hold_calls`].
+static HOLD_ANSWERS: AtomicUsize = AtomicUsize::new(0);
+
+/// Answers they gave before retired frames went back to the pool.
+static RELEASE_ANSWERS: AtomicUsize = AtomicUsize::new(0);
+
+/// Holds that a CPU did not answer in time.
+static REFUSED_HOLDS: AtomicUsize = AtomicUsize::new(0);
+
+/// Record what the other CPUs answered before retired frames went back.
+pub fn note_release(report: Report) {
+    RELEASE_ANSWERS.fetch_add(report.acknowledged, Ordering::Relaxed);
+}
+
+/// Answers to a hold, answers to a release, and holds refused.
+pub fn unmap_totals() -> (usize, usize, usize) {
+    (
+        HOLD_ANSWERS.load(Ordering::Acquire),
+        RELEASE_ANSWERS.load(Ordering::Acquire),
+        REFUSED_HOLDS.load(Ordering::Acquire),
+    )
+}
+
+/// The process whose calls are held at the door, or zero when none is.
+static HELD: AtomicUsize = AtomicUsize::new(0);
+
+/// Wait until no other CPU is inside a call of process `pid`, and keep new ones
+/// out until [`release_calls`].
+///
+/// A call checks the program's pointer once and then uses it, with interrupts
+/// masked from the trap to the return.  Another thread that unmaps the page in
+/// between leaves the kernel storing through an address that no longer
+/// translates, and a fault the kernel takes stops the machine.  So an unmap in
+/// a process with threads is made while none of them is in that window.
+///
+/// The acknowledgement is what shows it.  A CPU answers the interrupt only
+/// with interrupts enabled, which is in a program or in an idle wait, and a
+/// call that idled was parked: its retry starts at the trap and checks again.
+/// The calls that answer from inside their own wait, this one and
+/// [`wait_for_release`], have no pointer in hand there.
+///
+/// `false` when a CPU did not answer in time, with nothing held: the caller
+/// refuses the unmap, because a busy process can try again and a stopped
+/// machine cannot.
+pub fn hold_calls(pid: u32) -> bool {
+    while HELD
+        .compare_exchange(0, pid as usize, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        // Another CPU holds, and it is waiting for this one to answer.
+        acknowledge();
+        core::hint::spin_loop();
+    }
+    let report = invalidate_others();
+    if report.timed_out {
+        REFUSED_HOLDS.fetch_add(1, Ordering::Relaxed);
+        release_calls();
+        return false;
+    }
+    HOLD_ANSWERS.fetch_add(report.acknowledged, Ordering::Relaxed);
+    true
+}
+
+/// Let the held process's calls in again.
+pub fn release_calls() {
+    HELD.store(0, Ordering::SeqCst);
+}
+
+/// Stay at the door of a call while `pid`'s are held.
+///
+/// Made before a call reads its first argument, so a CPU waiting here answers
+/// the holder's interrupt with nothing of the program's in hand.
+pub fn wait_for_release(pid: u32) {
+    while pid != 0 && HELD.load(Ordering::SeqCst) == pid as usize {
+        acknowledge();
+        core::hint::spin_loop();
+    }
+}
+
 /// The host form: a host has no other CPU, so there is nothing to tell.
 #[cfg(not(target_os = "none"))]
 pub fn invalidate_others() -> Report {
@@ -366,5 +445,28 @@ mod tests {
         let acks = [5, 5, 0];
         let online = [true, true, false];
         assert!(every_target_answered(2, 5, &acks, &online));
+    }
+
+    /// A hold names one process: its own calls wait, another's do not, and a
+    /// release lets the next holder in.
+    #[test]
+    fn a_hold_keeps_out_one_process_and_ends() {
+        use super::HELD;
+        use super::hold_calls;
+        use super::release_calls;
+        use super::wait_for_release;
+        use core::sync::atomic::Ordering;
+
+        assert!(hold_calls(5), "nobody else to wait for on a host");
+        assert_eq!(HELD.load(Ordering::SeqCst), 5);
+        // Returning at all is the assertion: a wait for a process that is not
+        // held, or for no process, is not a wait.
+        wait_for_release(6);
+        wait_for_release(0);
+
+        release_calls();
+        wait_for_release(5);
+        assert!(hold_calls(6), "a released hold is free to take");
+        release_calls();
     }
 }

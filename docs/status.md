@@ -87,9 +87,6 @@ This section is the record of what a contributor reported and what closed it.
 - **`Dup2` replaces another process's slot.**  It closes what its target holds
   and never asks who holds it.
 
-- **An unmap stops one level short**, so `Munmap` and `ShmDt` take nothing away
-  while answering as if they had.
-
 - **A mapping that fails partway loses a page.**  The frame that could not be
   recorded or mapped is dropped, and nothing has a name for it.
 
@@ -119,6 +116,8 @@ This section is the record of what a contributor reported and what closed it.
   - *An `exec` left sibling threads running* in the new image.
   - *A tick counted a task pinned to another CPU* as work for this one.
   - *An `Mmap` hint replaced a live page.*
+  - *An unmap stopped one level short*, so `Munmap` and `ShmDt` took nothing
+    away.  `kernel/src/shootdown.rs` carries what taking something away needs.
 
   `init` now makes the calls that one program can make, and the gate requires
   its line.
@@ -3728,7 +3727,9 @@ demoting them with the private pages.  Exit and `exec` remove the region
 attachments before releasing the old space; the switch that leaves the space
 installs the next task's root or the kernel root first.  Generic `Munmap`
 refuses a range that overlaps a shared attachment, so `ShmDt` remains the one
-path that updates both the page table and the region count.
+path that updates both the page table and the region count.  In a process with
+threads each of these calls waits for its siblings to leave theirs, and answers
+`Busy`, with nothing changed, when one does not leave in time.
 
 **The file interface.**  A program can write, measure, list, move and remove.
 Eleven numbers serve the filesystem now, `Write` (6), `CreateDir` (19),

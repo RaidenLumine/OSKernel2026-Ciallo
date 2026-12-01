@@ -519,6 +519,58 @@ pub(crate) unsafe fn free_frame(frame: usize) -> bool {
     tables.frames.deallocate(frame as *mut u8, 1)
 }
 
+/// Frames an unmap took from a process with threads, waiting for a shootdown.
+#[cfg(target_os = "none")]
+static RETIRED: sync::Mutex<alloc::vec::Vec<usize>> = sync::Mutex::new(alloc::vec::Vec::new());
+
+/// Give back frames an unmap took, or hold them until every CPU has flushed.
+///
+/// A process with one thread has one CPU that can reach its pages, and that
+/// one flushed when it cleared the entry, so the frames go back here.  A
+/// process with more has CPUs that may still translate to them, and the
+/// shootdown that ends that cannot run here: the caller holds the scheduler's
+/// lock, and a CPU spinning on it with interrupts masked cannot answer.
+#[cfg(target_os = "none")]
+pub(crate) fn retire(frames: alloc::vec::Vec<usize>, threaded: bool) {
+    if threaded {
+        RETIRED.lock().extend(frames);
+    } else {
+        give_back(&frames);
+    }
+}
+
+/// Make every CPU drop its translations and give the held frames back.
+///
+/// Called with no lock held.  A shootdown somebody did not answer frees
+/// nothing: the frames are held for the next call, because a frame that is
+/// late costs a page and a frame that is early is another program's memory
+/// behind a translation that still works.
+#[cfg(target_os = "none")]
+pub(crate) fn settle_retired() {
+    let frames = core::mem::take(&mut *RETIRED.lock());
+    if frames.is_empty() {
+        return;
+    }
+    let report = crate::shootdown::invalidate_others();
+    if report.timed_out {
+        RETIRED.lock().extend(frames);
+    } else {
+        crate::shootdown::note_release(report);
+        give_back(&frames);
+    }
+}
+
+/// Drop one reference to each frame, and free the ones that was the last of.
+#[cfg(target_os = "none")]
+fn give_back(frames: &[usize]) {
+    let mut tables = TABLES.lock();
+    for frame in frames {
+        if tables.frames.release_reference(*frame) {
+            let _ = tables.frames.deallocate(*frame as *mut u8, 1);
+        }
+    }
+}
+
 pub mod space;
 pub mod table;
 

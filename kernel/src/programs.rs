@@ -705,6 +705,17 @@ pub fn report_and_finish() -> ! {
     arch::serial::write_u32(crate::scheduler::spaces_reaped_at_switch() as u32);
     arch::serial::write_str("\n");
 
+    // What the other CPUs said to the unmaps made beside a thread.  The boot's
+    // own shootdown line is printed before any program runs, so it cannot.
+    let (held, released, refused) = crate::shootdown::unmap_totals();
+    arch::serial::write_str("protofire: unmaps beside a thread, ");
+    arch::serial::write_u32(held as u32);
+    arch::serial::write_str(" answer(s) to the hold, ");
+    arch::serial::write_u32(released as u32);
+    arch::serial::write_str(" to the release, ");
+    arch::serial::write_u32(refused as u32);
+    arch::serial::write_str(" refused\n");
+
     // The device's completion messages, taken from the trap path.
     //
     // The count is here rather than beside the wiring because it is a total,

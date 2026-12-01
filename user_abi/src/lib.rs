@@ -238,8 +238,12 @@ pub const SYS_SET_SIGNAL_HANDLER: usize = SyscallNumber::SetSignalHandler as usi
 pub const SYS_SIGRETURN: usize = SyscallNumber::SigReturn as usize;
 /// `WaitProcessOf`, one named process's exit status.
 pub const SYS_WAIT_PROCESS_OF: usize = SyscallNumber::WaitProcessOf as usize;
+/// `ExecProcess`, this process's image replaced.
+pub const SYS_EXEC_PROCESS: usize = SyscallNumber::ExecProcess as usize;
 /// `Mmap`, anonymous private memory.
 pub const SYS_MMAP: usize = SyscallNumber::Mmap as usize;
+/// `Munmap`, a range of pages taken away.
+pub const SYS_MUNMAP: usize = SyscallNumber::Munmap as usize;
 /// `Brk`, the program's break.
 pub const SYS_BRK: usize = SyscallNumber::Brk as usize;
 /// `ShmGet`, a shared region named by a key, or made if the caller asked.
@@ -1263,6 +1267,15 @@ pub fn sys_spawn_with(path: usize, arguments: usize) -> usize {
     syscall6(SYS_SPAWN_PROCESS, path, arguments, 0, 0, 0, 0)
 }
 
+/// `exec(path, arguments)`: this process's image replaced, or an error.
+///
+/// Both are NUL-terminated and `arguments` may be zero.  Answering at all is
+/// the failure: a call that worked has no caller left to answer.
+#[cfg(target_os = "none")]
+pub fn sys_exec(path: usize, arguments: usize) -> usize {
+    syscall6(SYS_EXEC_PROCESS, path, arguments, 0, 0, 0, 0)
+}
+
 /// `fork()`: the child learns zero, the parent learns the child's pid.
 #[cfg(target_os = "none")]
 pub fn sys_fork() -> usize {
@@ -2066,6 +2079,22 @@ pub const PROT_WRITE: usize = abi::memory::PROT_WRITE;
 #[cfg(target_os = "none")]
 pub fn sys_mmap(hint: usize, length: usize, protection: usize, flags: usize) -> usize {
     syscall6(SYS_MMAP, hint, length, protection, flags, 0, 0)
+}
+
+/// `current_dir` into an address that may not be mapped.
+///
+/// The address is a word and not a slice, because a slice over a page that is
+/// not there may not exist.  What a caller learns is whether the kernel admits
+/// the address, which it checks before it writes.
+#[cfg(target_os = "none")]
+pub fn sys_current_dir_at(address: usize, length: usize) -> usize {
+    syscall6(SYS_CURRENT_DIR, address, length, 0, 0, 0, 0)
+}
+
+/// `munmap(address, length)`: how many pages were taken away.
+#[cfg(target_os = "none")]
+pub fn sys_munmap(address: usize, length: usize) -> usize {
+    syscall6(SYS_MUNMAP, address, length, 0, 0, 0, 0)
 }
 
 /// `brk(new_break)`: the break the kernel now holds.

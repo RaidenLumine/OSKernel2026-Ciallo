@@ -243,12 +243,14 @@ fn abort_pending_attach(identifier: i32, region: &Arc<sync::Mutex<Region>>) {
 /// frame another process may write through an address nothing owns.
 #[cfg(target_os = "none")]
 pub(crate) fn detach(address: usize) -> bool {
-    let Some((identifier, frames)) =
+    let Some((identifier, frames, threaded)) =
         crate::scheduler::detach_shared(crate::per_cpu::current_slot(), address)
     else {
         return false;
     };
-    let _ = release_all(&frames);
+    // The mapping's own references.  The region keeps its, so a frame held for
+    // a shootdown outlives a region that is destroyed below.
+    crate::address_space::retire(frames, threaded);
     let (marked, vacant) = release_attachment(identifier);
     if vacant && marked {
         // The last attach of a region `IPC_RMID` marked.  The region leaves the

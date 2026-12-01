@@ -143,6 +143,14 @@ pub struct AddressSpace {
     /// per-address-space bound: a fifth attach is refused rather than resized
     /// mid-syscall, and the bound is visible to the caller as `OutOfMemory`.
     attaches: [Option<(usize, i32, usize)>; MAX_SHARED_ATTACHES],
+    /// Frames an unmap took out of this space and nobody has given back yet.
+    ///
+    /// An unmap clears the entry and flushes **this** CPU.  A thread of the
+    /// same process on another CPU may still reach the frame through a
+    /// translation that CPU has not dropped, so the frame may not go to the
+    /// pool until it has.  Only the scheduler knows whether there is such a
+    /// thread, so the frames wait here for it to take them.
+    retired: alloc::vec::Vec<usize>,
 }
 
 /// How many shared regions one space may have mapped at once.
@@ -194,6 +202,7 @@ impl AddressSpace {
             map_cursor: 0,
             window: (0, 0),
             attaches: [const { None }; MAX_SHARED_ATTACHES],
+            retired: alloc::vec::Vec::new(),
         })
     }
 
@@ -328,10 +337,11 @@ impl AddressSpace {
     ///
     /// # Safety
     ///
-    /// `self` must not be the installed address space: clearing an entry this
-    /// CPU is translating through is a fault on the next instruction.  The
-    /// caller also owns the frame that was returned, and owns the decision
-    /// about when it may be freed.
+    /// Nothing the kernel is executing from or writing through may be inside
+    /// the page.  The entry is cleared and this CPU's translations dropped
+    /// before the call returns; another CPU's are not.  The caller owns the
+    /// frame that was returned, and with it the decision about when it may be
+    /// freed, which is not before every CPU that could reach it has flushed.
     pub unsafe fn unmap_page(&mut self, virtual_address: usize) -> Option<usize> {
         if virtual_address < USER_BASE || !virtual_address.is_multiple_of(GRANULE) {
             return None;
@@ -356,7 +366,7 @@ impl AddressSpace {
         let _ = tables;
 
         let mut current = second.address;
-        for level in [Level::Second, Level::Third] {
+        for level in [Level::Second, Level::Third, Level::Leaf] {
             // SAFETY: `current` is a table this walk reached through an entry
             // that was present, so it is a frame the space owns.
             let table = unsafe { &*(current as *const PageTable) };
@@ -366,10 +376,7 @@ impl AddressSpace {
                 return None;
             }
             let entry = arch::paging::decode(word, level);
-            if level == Level::Third {
-                if !entry.is_leaf {
-                    return None;
-                }
+            if level == Level::Leaf {
                 // The write the whole function exists for.  `encode` answers
                 // zero for a non-present entry on all three machines, which is
                 // how "clear this" is spelled without a machine-specific word.
@@ -460,6 +467,9 @@ impl AddressSpace {
 
     /// Take back the first `pages` pages of a mapping that failed partway.
     ///
+    /// The frames are retired rather than freed: the pages were live while
+    /// this call ran, and a thread on another CPU may have touched one.
+    ///
     /// # Safety
     ///
     /// The pages must be ones this space mapped and owns, which is the state
@@ -471,8 +481,15 @@ impl AddressSpace {
             let frame = unsafe { self.unmap_page(address) };
             if let Some(frame) = frame {
                 let _ = self.disown(frame);
+                self.retired.push(frame);
             }
         }
+    }
+
+    /// The frames an unmap took out of this space, for the scheduler to give
+    /// back once no CPU can reach them.
+    pub fn take_retired(&mut self) -> alloc::vec::Vec<usize> {
+        core::mem::take(&mut self.retired)
     }
 
     /// Map `frames` into this space at `base`, page by page.
@@ -675,15 +692,16 @@ impl AddressSpace {
         attached
     }
 
-    /// Unmap everything in `[base, base + length)` and give its frames back.
+    /// Unmap everything in `[base, base + length)` and retire its frames.
     ///
     /// Answers how many pages were taken away, which is zero for a range
     /// nothing was mapped in, an unmapped range is not an error, for the
     /// reason [`unmap_page`](Self::unmap_page) gives.
     ///
-    /// The frames go back through the pool's co-owner count, so a page a fork
-    /// shares is released from this space and kept for the other, which is the
-    /// whole reason `disown` and `unmap_page` are separate.
+    /// The frames go back through the pool's co-owner count when the scheduler
+    /// takes them, so a page a fork shares is released from this space and kept
+    /// for the other, which is the whole reason `disown` and `unmap_page` are
+    /// separate.
     ///
     /// # Safety
     ///
@@ -698,12 +716,11 @@ impl AddressSpace {
             let Some(frame) = frame else {
                 continue;
             };
+            // A frame this space never recorded is not its to give back: the
+            // record is what holds the reference an unmap drops.
             if self.disown(frame) {
                 taken += 1;
-            }
-            let mut guard = TABLES.lock();
-            if guard.frames.release_reference(frame) {
-                let _ = guard.frames.deallocate(frame as *mut u8, 1);
+                self.retired.push(frame);
             }
         }
         taken
@@ -1051,7 +1068,7 @@ impl AddressSpace {
         {
             let mut guard = TABLES.lock();
             let tables = &mut *guard;
-            for frame in &self.frames {
+            for frame in self.frames.iter().chain(&self.retired) {
                 // The protocol, in two lines: release asks whether this was the
                 // last owner, and only a `true` returns the frame.  A frame no
                 // fork ever shared counts zero co-owners, so its first release
