@@ -238,7 +238,12 @@ run_p1() {
     else
         for machine in $BOOTABLE_MACHINES; do
             step "cargo xtask check --machine $machine"
+            # The check default is sixty seconds, and the boot source records
+            # that window losing one run in seven (tools/xtask/src/build.rs).
+            # A longer window lets this gate finish the assertions it already
+            # makes; it does not make any one of them weaker.
             cargo run --offline --quiet -p xtask -- check --machine "$machine" \
+                --timeout 180 \
                 || fail "the $machine image did not print its required lines"
         done
         # The unplug, and the device that comes back.
