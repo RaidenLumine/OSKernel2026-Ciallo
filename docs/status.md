@@ -3643,6 +3643,21 @@ The store is the other half: init writes a byte into the page it was given, and
 the boot reaches its exit status.  A mapping the kernel reported but did not make
 would fault there instead.
 
+**The page below the stack is the image's own last page, not a gap.**  An
+outside audit read that the page under the user stack is readable, and writable
+on x86_64, as a missing guard page.  In the image the probe ran, that page holds
+the program's own last segment bytes: `kernel/src/scheduler/core/life.rs` puts
+the stack at `image_top + PAGE_SIZE` rounded down to a page boundary, and the
+image ends inside that page, so the read is of mapped program bytes.  The store
+that faulted on aarch64 and riscv64 is a write to a read-only page, which is the
+protection working.  The x86_64 store that appeared to pass was the clear
+`CR0.WP` recorded under Fixed: a ring-0 store skipped copy-on-write and landed
+in a frame another process still maps.  `e4946adb` sets `CR0.WP` on every CPU,
+and its external probe changed the other process's page in 10 of 10 boots before
+and none after.  The observation is mapped image bytes plus a defect already
+fixed, not an unguarded gap.  No layout change, guard page or RFC follows from
+it.
+
 `AddressSpace` changed to make room: the frame list was a fixed array sized by
 what an **image** may weigh, and a heap has nothing to do with an image's size.
 It is a `Vec` now and the bounds are two, `MAX_IMAGE_FRAMES` (65) for the
