@@ -619,6 +619,15 @@ against the record -- not a commit that serves the number.
   for a context nothing created.
 - **`ServiceDeclare` and `ServiceStartAll`**: the table's freeze is a decision
   and a supervisor's runbook is user space's; RFC 0005 records both.
+- **A larger bound on the pages a fork may carry**: `fork_from`'s page list is
+  sized by `MAX_IMAGE_FRAMES` (65) and lives on the kernel stack.  Raising that
+  bound once put a 98 KiB array there, and every riscv64 boot died with a store
+  page fault three frames below `USER_BASE`, as
+  [recorded in `docs/status.md`](status.md#what-the-user-space-half-needed-and-what-it-got).
+  A program whose `Mmap` and `Brk` pages bring it past 65 is answered
+  `OutOfMemory` instead.  Lifting it means moving the array off the stack and
+  re-measuring all four machines, which is an RFC against this record and not a
+  commit that serves a number.
 
 ### Not in this tree
 
