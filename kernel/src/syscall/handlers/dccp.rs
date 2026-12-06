@@ -185,6 +185,10 @@ pub fn dccp_close(table: &mut SyscallTable, arguments: &mut Arguments<'_>) -> Re
         .dccp_connection(descriptor, arguments.context.caller_pid)
         .ok_or(Error::InvalidArgument)?;
     crate::net::dccp_close(id)?;
-    table.close(descriptor)?;
+    // The number is the caller's; `close` takes a slot.  Passing the number
+    // there would ask the kernel-side close to find an owner by indexing the
+    // pool, which after a process's numbers have diverged from the slots is
+    // another process's descriptor.
+    table.close_for(descriptor, arguments.context.caller_pid)?;
     Ok(Dispatch::complete(0))
 }

@@ -4425,3 +4425,48 @@ fn a_full_table_refuses_and_takes_nothing() {
         "a freed slot is available to another process's number zero"
     );
 }
+
+/// `DccpClose` closes the caller's number, not the slot whose index happens
+/// to equal it.  A number of 7's can name a slot of 8's after both have
+/// opened and closed at different times.
+#[test]
+fn dccp_close_names_only_the_callers_number() {
+    let mut table = mounted();
+    table.register(SyscallNumber::DccpClose, crate::syscall::dccp_close);
+    let first = open_as(&mut table, "/greeting.txt", fs_abi::OPEN_FLAG_READ, 7).expect("open");
+    assert_eq!(table.close_for(first, Some(7)), Ok(()));
+    let other = open_as(&mut table, "/greeting.txt", fs_abi::OPEN_FLAG_READ, 8).expect("open");
+    assert_eq!(first, other, "both name their first open zero");
+
+    let id = crate::net::DCCP
+        .lock()
+        .connect(1234, net::address::Address::V4([127, 0, 0, 1]), 4321, 0, 1)
+        .expect("connection");
+    let number = table.insert_dccp_connection(id, 7).expect("insert");
+    assert_ne!(
+        table.slot_of(number, Some(7)).expect("the caller's slot"),
+        number,
+        "the number is not the slot"
+    );
+
+    let mut context =
+        SyscallContext::new(SyscallNumber::DccpClose as usize, [number, 0, 0, 0, 0, 0])
+            .with_caller(7);
+    let mut arguments = Arguments {
+        context: &mut context,
+        path: None,
+        second_path: None,
+        buffer: None,
+        second_buffer: None,
+    };
+    assert_eq!(table.dispatch(&mut arguments).expect("close").value, 0);
+
+    let mut buffer = [0u8; 4];
+    assert_eq!(
+        table.read_at(other, READ_OFFSET_CURRENT, &mut buffer, Some(8)),
+        Ok(4),
+        "8 still reads its own file"
+    );
+    assert_eq!(table.dccp_connection(number, Some(7)), None, "7's is gone");
+    assert_eq!(table.open_descriptors(), 1);
+}
