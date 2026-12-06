@@ -2832,6 +2832,7 @@ fn calls_an_audit_found() {
     a_failed_mapping_gives_back_every_page();
     a_child_keeps_what_is_its_own();
     an_interest_does_not_follow_a_number();
+    a_forked_instance_keeps_its_adder_numbering();
     a_process_with_threads_keeps_its_own();
     a_child_closes_only_its_own_number();
     user_abi::sys_write_debug(b"protofire: the calls an audit found answer as documented\n");
@@ -3051,6 +3052,38 @@ fn an_interest_does_not_follow_a_number() {
             insist(sys_close(descriptor));
         }
     }
+}
+
+/// A fork shares an epoll instance's list but not a number table.
+#[cfg(target_os = "none")]
+#[inline(never)]
+fn a_forked_instance_keeps_its_adder_numbering() {
+    let interest = insist(user_abi::sys_epoll_create(0));
+    let event = insist(user_abi::sys_event_fd(1));
+    insist(user_abi::sys_epoll_ctl(interest, 1, event, 1, 0));
+    let child = insist(sys_fork());
+    let mut events = [0u8; 32];
+    if child == 0 {
+        // The child's number is its own: close its copy and put a different
+        // event at the same number.  The interest still names the parent's.
+        insist(sys_close(event));
+        let replacement = insist(user_abi::sys_event_fd(0));
+        if replacement != event {
+            sys_exit(384);
+        }
+        if insist(user_abi::sys_epoll_wait(interest, &mut events, 1, 0)) != 1 {
+            sys_exit(385);
+        }
+        insist(sys_close(replacement));
+        sys_exit(0);
+    }
+    insist(sys_wait_process_of(child));
+    if insist(user_abi::sys_epoll_wait(interest, &mut events, 1, 0)) != 1 {
+        sys_exit(386);
+    }
+    insist(sys_close(event));
+    insist(sys_close(interest));
+    sys_write_debug(b"protofire: a forked epoll instance read the adder's number\n");
 }
 
 /// A thread that is gone as soon as it runs.

@@ -70,10 +70,10 @@ pub(crate) fn lines() -> &'static [(&'static str, bool)] {
         // after installing the next or kernel root, not by the
         // final fallback sweep.
         (
-            "protofire: address spaces reaped 29, 16384 frame(s) free",
+            "protofire: address spaces reaped 30, 16384 frame(s) free",
             true,
         ),
-        ("protofire: address spaces reaped at switch = 29", true),
+        ("protofire: address spaces reaped at switch = 30", true),
         // `init` unmaps one page beside a live thread.  The other CPU
         // answered twice: once to say that no call of the process held
         // the page, and once before its frame went back.  Both numbers
@@ -324,6 +324,12 @@ pub(crate) fn lines() -> &'static [(&'static str, bool)] {
         // parent still reads and writes through the number it knows.
         (
             "protofire: a child closed its own number, not its parent's",
+            true,
+        ),
+        // An interest belongs to the number table of the process that
+        // added it, even when another process waits on the same instance.
+        (
+            "protofire: a forked epoll instance read the adder's number",
             true,
         ),
         // RFC 0018's proof, as a line only a real second task could

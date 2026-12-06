@@ -42,8 +42,14 @@ use crate::scheduler::task::WaitKey;
 /// carriage a signal's payload gets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Interest {
-    /// The descriptor the interest names, in the holder's own numbering.
+    /// The descriptor the interest names, in the process that added it.
     pub descriptor: usize,
+    /// The process whose table that number belongs to.
+    ///
+    /// A fork shares the instance's `Arc`, so the process that waits need
+    /// not be the one that added the interest.  Translating the number in
+    /// the waiter's table would name a different descriptor, or none.
+    pub caller: Option<u32>,
     /// The events asked for, the ABI's own bits.
     pub events: u32,
     /// One word the caller chose, and the kernel never reads.
@@ -161,8 +167,10 @@ impl Epoll {
             Some(held) => held,
             None => return false,
         };
+        held.caller = interest.caller;
         held.events = interest.events;
         held.data = interest.data;
+        held.object = interest.object;
         true
     }
 
@@ -395,12 +403,14 @@ mod tests {
         let instance = Epoll::new();
         let first = Interest {
             descriptor: 3,
+            caller: None,
             events: 1,
             data: 0x41,
             object: None,
         };
         let second = Interest {
             descriptor: 4,
+            caller: None,
             events: 4,
             data: 0x42,
             object: None,
@@ -416,6 +426,7 @@ mod tests {
 
         let changed = Interest {
             descriptor: 3,
+            caller: None,
             events: 4,
             data: 0x43,
             object: None,
@@ -426,6 +437,7 @@ mod tests {
         assert!(
             !instance.modify(Interest {
                 descriptor: 9,
+                caller: None,
                 events: 1,
                 data: 0,
                 object: None,

@@ -157,6 +157,7 @@ fn ctl(call: arch::CallFrame, caller: Option<u32>) -> CallOutcome {
     };
     let interest = crate::epoll::Interest {
         descriptor: fd,
+        caller,
         events,
         data,
         object,
@@ -272,7 +273,7 @@ fn wait(call: arch::CallFrame, frame: &mut arch::Context, caller: Option<u32>) -
     let key = epoll.key();
     let outcome = loop {
         let seen = epoll.wakes();
-        let found = scan(&epoll, caller, &mut ready[..max_events]);
+        let found = scan(&epoll, &mut ready[..max_events]);
         // A zero timeout answers now rather than parking; anything else with
         // nothing ready parks, and the wake or the expiry retries the call.
         // The expiry's own answer is the re-entry's, through the wait slot the
@@ -333,8 +334,8 @@ fn wait(call: arch::CallFrame, frame: &mut arch::Context, caller: Option<u32>) -
 /// An entry whose descriptor names nothing any more, or names another object,
 /// is dropped and its registration taken back: a descriptor number a later
 /// open reuses is a stranger.  The key the entry kept is what makes the taking
-/// back possible.
-fn scan(epoll: &crate::epoll::Epoll, caller: Option<u32>, ready: &mut [Ready]) -> usize {
+/// back possible, and the adder's pid is the table the number is read in.
+fn scan(epoll: &crate::epoll::Epoll, ready: &mut [Ready]) -> usize {
     let mut found = 0usize;
     for interest in epoll.interest() {
         if found >= ready.len() {
@@ -343,7 +344,7 @@ fn scan(epoll: &crate::epoll::Epoll, caller: Option<u32>, ready: &mut [Ready]) -
         let readiness = crate::syscall::table::readiness_of_interest(
             interest.descriptor,
             interest.object,
-            caller,
+            interest.caller,
         );
         if readiness == abi::fs::POLL_ERR {
             let removed = epoll.remove(interest.descriptor);
