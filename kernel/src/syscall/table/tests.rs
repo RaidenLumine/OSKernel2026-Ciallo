@@ -2312,13 +2312,12 @@ fn a_relative_path_resolves_against_the_descriptor_it_names() {
     );
 }
 
-/// The `AT_FDCWD` sentinel anchors at the root, the one base every
-/// process shares.
+/// The `AT_FDCWD` sentinel anchors at the caller's current directory.
 ///
-/// This tree has no per-process current directory yet, so the sentinel
-/// cannot mean "wherever I am", it means the root, and the test pins
-/// that reading so the day a current directory arrives it has to argue
-/// with this test rather than drift past it.
+/// A task starts at `/`, which is what this test pins: without a
+/// `SetCurrentDir` in front of it, the sentinel cannot mean anywhere
+/// else, and an anchor that moved on its own would leave a caller's
+/// relative paths resolving under the wrong directory.
 #[test]
 fn at_fdcwd_anchors_at_the_root() {
     let mut table = writable();

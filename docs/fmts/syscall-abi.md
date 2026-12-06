@@ -456,9 +456,9 @@ the whole context is the difference.
 
 The `*At` anchor readings, once, because all five share them: an **absolute**
 path is anchored at the root and the descriptor is bypassed; **`AT_FDCWD`**
-anchors at `/`, the one base every process shares, because there is no
-per-process current directory yet; anything else resolves against the
-directory the descriptor was opened from.  A descriptor that names no file of
+anchors at the caller's own current directory, which starts at `/` and is
+what `SetCurrentDir` moves; anything else resolves against the directory
+the descriptor was opened from.  A descriptor that names no file of the
 the caller's, a pipe end, or a file that is not a directory is refused before
 the path is looked at.
 
