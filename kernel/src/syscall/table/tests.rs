@@ -2945,8 +2945,7 @@ fn dup_answers_the_lowest_free_slot_on_the_same_node() {
     assert_eq!(bytes, [b'x'], "and it read the file's first byte");
 }
 
-/// `Dup` of a number that names nothing is refused, and so is a duplicate of
-/// another process's descriptor.
+/// `Dup` of a number that names nothing is refused.
 ///
 /// Both answers are `InvalidArgument`, and for the same reason: a number that
 /// is not this caller's descriptor is not a descriptor to it at all, and a
@@ -4239,6 +4238,31 @@ mod rights_tests {
         assert_eq!(mask_of(&table, number, 2), Some(rights::HANDLE_RIGHT_READ));
     }
 
+    /// `F_DUPFD` makes a copy, so the flags and the mask travel with it.
+    #[test]
+    fn a_duplicate_from_a_floor_carries_flags_and_rights() {
+        let mut table = SyscallTable::new();
+        let source = table
+            .insert_with_rights(
+                Descriptor::Event {
+                    event: Arc::new(crate::eventfd::EventFd::new()),
+                    owner: 7,
+                },
+                rights::HANDLE_RIGHT_READ,
+            )
+            .expect("source");
+        table
+            .set_descriptor_flags_at(source, abi::fs::FD_CLOEXEC as u8, Some(7))
+            .expect("mark");
+        let placed = table.duplicate_from_for(source, 10, Some(7)).expect("copy");
+        assert!(placed >= 10, "the floor is kept");
+        assert_eq!(
+            table.descriptor_flags_at(placed, Some(7)),
+            Ok(abi::fs::FD_CLOEXEC as u8)
+        );
+        assert_eq!(mask_of(&table, placed, 7), Some(rights::HANDLE_RIGHT_READ));
+    }
+
     /// An explicit mask lands on the slot the number resolves to, not on the
     /// slot whose index happens to equal the number.  Two processes name
     /// their first open zero, so the second one's number does not.
@@ -4327,23 +4351,24 @@ fn an_interest_does_not_follow_a_descriptor_to_another_object() {
     let first = Arc::new(crate::eventfd::EventFd::new());
     let key = Some(first.key());
     first.add(1).expect("a counter takes one");
-    let slot = table
+    let number = table
         .insert(Descriptor::Event {
             event: first,
             owner: 7,
         })
         .expect("room");
+    let slot = table.slot_of(number, Some(7)).expect("the slot");
     assert_ne!(
-        table.readiness_of_interest(slot, key, Some(7)) & fs_abi::POLL_IN,
+        table.readiness_of_interest(number, key, Some(7)) & fs_abi::POLL_IN,
         0,
         "the object it was added for is ready"
     );
 
-    table.close(slot).expect("close");
+    table.close_for(number, Some(7)).expect("close");
     assert_eq!(
-        table.readiness_of_interest(slot, key, Some(7)),
+        table.readiness_of_interest(number, key, Some(7)),
         fs_abi::POLL_ERR,
-        "an empty slot"
+        "an empty number"
     );
 
     let second = Arc::new(crate::eventfd::EventFd::new());
@@ -4354,20 +4379,24 @@ fn an_interest_does_not_follow_a_descriptor_to_another_object() {
             owner: 7,
         })
         .expect("room");
-    assert_eq!(reused, slot, "the lowest free slot is the one just closed");
     assert_eq!(
-        table.readiness_of_interest(slot, key, Some(7)),
+        reused, number,
+        "the lowest free number is the one just closed"
+    );
+    assert_eq!(table.slot_of(reused, Some(7)), Ok(slot));
+    assert_eq!(
+        table.readiness_of_interest(number, key, Some(7)),
         fs_abi::POLL_ERR,
         "a ready stranger in the slot is not the interest's object"
     );
 
-    table.close(slot).expect("close");
+    table.close_for(number, Some(7)).expect("close");
     let reused = table
         .insert(Descriptor::Signal { mask: 2, owner: 7 })
         .expect("room");
-    assert_eq!(reused, slot);
+    assert_eq!(reused, number);
     assert_eq!(
-        table.readiness_of_interest(slot, key, Some(7)),
+        table.readiness_of_interest(number, key, Some(7)),
         fs_abi::POLL_ERR,
         "and a descriptor no interest may name is never asked"
     );

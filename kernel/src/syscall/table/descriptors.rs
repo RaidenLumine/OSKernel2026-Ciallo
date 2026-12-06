@@ -170,11 +170,15 @@ impl SyscallTable {
                         }
                     }
                     Some(pid) => {
-                        let table = self.numbers.entry(pid).or_insert([None; MAX_DESCRIPTORS]);
-                        if table[target_number].is_some() {
+                        if self
+                            .numbers
+                            .get(&pid)
+                            .is_some_and(|table| table[target_number].is_some())
+                        {
                             return Err(Error::InvalidArgument);
                         }
-                        table[target_number] = Some(free);
+                        self.numbers.entry(pid).or_insert([None; MAX_DESCRIPTORS])[target_number] =
+                            Some(free);
                     }
                 }
                 free
@@ -259,6 +263,11 @@ impl SyscallTable {
             }
         };
         self.descriptors[free] = Some(copy);
+        // The copy carries the source's flags and mask, which is what one
+        // handle in two slots means.  A slot a previous close freed keeps
+        // neither, and a reused one may still hold them.
+        self.descriptor_flags[free] = self.descriptor_flags[slot];
+        self.descriptor_rights[free] = self.descriptor_rights[slot];
         Ok(placed)
     }
 

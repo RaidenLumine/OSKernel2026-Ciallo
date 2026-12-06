@@ -101,12 +101,16 @@ impl SyscallTable {
         let number = match caller {
             None | Some(crate::programs::BOOT_PROCESS) => slot,
             Some(pid) => {
-                let table = self.numbers.entry(pid).or_insert([None; MAX_DESCRIPTORS]);
-                let number = table
-                    .iter()
-                    .position(Option::is_none)
+                // The free number is found before an empty table is made:
+                // a full table refuses and takes nothing, not even the
+                // map entry a failed open would otherwise leave behind.
+                let number = self
+                    .numbers
+                    .get(&pid)
+                    .map(|table| table.iter().position(Option::is_none))
+                    .unwrap_or(Some(0))
                     .ok_or(Error::OutOfMemory)?;
-                table[number] = Some(slot);
+                self.numbers.entry(pid).or_insert([None; MAX_DESCRIPTORS])[number] = Some(slot);
                 number
             }
         };
@@ -140,11 +144,14 @@ impl SyscallTable {
                 }
             }
             Some(pid) => {
-                let table = self.numbers.entry(pid).or_insert([None; MAX_DESCRIPTORS]);
-                if table[number].is_some() {
+                if self
+                    .numbers
+                    .get(&pid)
+                    .is_some_and(|table| table[number].is_some())
+                {
                     return Err(Error::InvalidArgument);
                 }
-                table[number] = Some(slot);
+                self.numbers.entry(pid).or_insert([None; MAX_DESCRIPTORS])[number] = Some(slot);
             }
         }
         self.descriptors[slot] = Some(descriptor);

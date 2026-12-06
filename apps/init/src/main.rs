@@ -3014,6 +3014,7 @@ fn a_child_keeps_what_is_its_own() {
     if unsafe { core::ptr::read_volatile(page as *const u8) } != b'A' {
         sys_exit(368);
     }
+    insist(sys_close(event));
     for pipe in [there, back] {
         insist(sys_close(pipe & 0xffff));
         insist(sys_close(pipe >> 16));
