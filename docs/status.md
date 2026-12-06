@@ -91,7 +91,8 @@ This section is the record of what a contributor reported and what closed it.
   The lines are `PROBE T5 parent close of same fd` in the audit's evidence
   archive, at 308, 243 and 278 of `evidence/base/<machine>/suite00-run01.log`
   in that order of machines, and 18, 264 and 147 of its statistics file.
-  RFC 0022 is the draft of the decision.
+  RFC 0022 records the accepted decision; the code that closes the defect
+  has not landed yet.
 
 **Fixed.**
 

@@ -538,8 +538,9 @@ fails two of them by name.
 
 **One**, and `docs/status.md` carries it: a child's `Close` of an inherited
 number reaches its parent's slot, and closing that gap is a decision about
-descriptor numbering before it is a fix.  The sixteen an outside audit found
-beside it are fixed, and they are recorded there too.
+descriptor numbering before it is a fix.  RFC 0022 records the accepted
+decision; the commit that implements it has not landed.  The sixteen an outside audit
+found beside it are fixed, and they are recorded there too.
 
 Of the ones before those, four were found by reading the kernel after the synthetic
 filesystems landed, two more by reading the multi-stick refactor's own edges,

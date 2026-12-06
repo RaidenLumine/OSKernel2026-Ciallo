@@ -1,6 +1,6 @@
 # RFC 0022: Say whose number a descriptor is
 
-- **Status:** Draft
+- **Status:** Accepted
 - **Author(s):** comyugetsu <475567850@qq.com>
 - **Date:** 2026-12-01
 - **Supersedes:** none
@@ -117,10 +117,32 @@ translated would name the wrong slot.
   once it has closed it.  Today that step fails.
 - The audit's probe T5, before and after, on all three machines.
 
-## Unresolved questions
+## Decision
 
-- Whether threads of one process share one table.  This draft says they do,
-  because the pid is the key; RFC 0018 does not say otherwise.
-- Whether the stopgap above should land first.
-- Whether `MAX_DESCRIPTORS` should bound a process and the pool by the same
-  number.
+**Accepted on 2026-12-06.**  A number belongs to a process.  Each process
+keeps its own number-to-slot table, keyed by pid, and a fork copies the
+table at the parent's numbers.  Every lookup goes through
+`slot_of(caller, number)`, and `check_owner`'s ancestor rule goes away.
+The slots stay one machine-wide pool, and `MAX_DESCRIPTORS` bounds both a
+process's table and the pool in this change.  A pool per process is left
+as a separate decision about limits, as the alternatives say.
+
+Threads of one process share that table.  RFC 0018 makes identity one
+number shared by a process's tasks, so a per-thread table would make two
+tasks of one process disagree about what a number means.  `release_owned`
+gives the table back when the process's last thread ends.
+
+The stopgap is not taken, first or at all.  Refusing a child's `Close` of
+an ancestor's number would protect the parent but leave the child unable
+to close what it holds, so a reader would still wait for the child's exit.
+It is the fallback for a decision against the design above, not a step
+before it; landing it first would add a refusal this decision removes and
+would need a second change.
+
+The compatibility cost is accepted.  Section 3.2 of
+[`docs/fmts/syscall-abi.md`](../fmts/syscall-abi.md) permits a change of
+meaning before 1.0, and no syscall number or argument moves.  The gate
+asserts exact numbers, and those lines move once in the commit that
+translates the lookups.  That commit also adds the host tests, the step in
+`init` and the audit probe T5 that close the defect; until it lands,
+`docs/status.md` keeps the defect open.
