@@ -2895,11 +2895,11 @@ fn get_random_writes_nothing_for_a_zero_length() {
     assert_eq!(buffer, [0xAAu8; 8], "the buffer was not touched");
 }
 
-/// `Dup` answers the lowest free slot, and the copy is a second handle on the
-/// same node.
+/// `Dup` answers the caller's lowest free number, and the copy is a second
+/// handle on the same node.
 ///
 /// The two halves are what the call is for, and they are separate claims: a
-/// duplicate that answered a high number would be a table that leaked slots,
+/// duplicate that answered a high number would be a table that leaked numbers,
 /// and one that answered a low number but named a different node would be a
 /// second open.  The read-back is what tells them apart: a byte read through
 /// the copy is the byte the original would have read.
@@ -2973,7 +2973,7 @@ fn dup_refuses_a_number_that_is_not_the_callers() {
 /// `Dup2` places the copy on the number the caller names, and answers it.
 ///
 /// The placement is the whole difference from `Dup`: a caller naming three gets
-/// three, whatever the lowest free slot is.
+/// three, whatever the lowest free number is.
 #[test]
 fn dup2_places_the_copy_on_the_named_number() {
     let mut table = writable();

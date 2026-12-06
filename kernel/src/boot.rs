@@ -343,10 +343,10 @@ fn install_registry(namespace: alloc::sync::Arc<fs::MountTable>) {
     );
     table.register(::syscall::SyscallNumber::Sync, crate::syscall::sync);
     table.register(::syscall::SyscallNumber::Close, crate::syscall::close);
-    // The two duplicates.  `Dup` answers the lowest free slot and `Dup2` places
-    // the copy on a number the caller names, closing whatever was there: the
-    // pair is how a program puts a file on standard output without a window in
-    // which the number is free.
+    // The two duplicates.  `Dup` answers the caller's lowest free number,
+    // `Dup2` places the copy on a number the caller names and closes
+    // whatever was there: the pair is how a program puts a file on standard
+    // output without a window in which the number is free.
     table.register(::syscall::SyscallNumber::Dup, crate::syscall::dup);
     table.register(::syscall::SyscallNumber::Dup2, crate::syscall::dup2);
     // The descriptor control call.  One number and a command word, carrying the

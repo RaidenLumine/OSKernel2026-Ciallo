@@ -293,7 +293,7 @@ pub fn close(table: &mut SyscallTable, arguments: &mut Arguments<'_>) -> Result<
     Ok(Dispatch::complete(0))
 }
 
-/// Duplicate a descriptor into the lowest free slot.
+/// Duplicate a descriptor to the caller's lowest free number.
 ///
 /// Arguments: the descriptor, then five reserved slots that must be zero.
 /// Answers the new descriptor's number.
@@ -305,8 +305,8 @@ pub fn close(table: &mut SyscallTable, arguments: &mut Arguments<'_>) -> Result<
 /// reader sees end-of-file only after the last handle goes.
 ///
 /// The number is **not** necessarily above the original: the answer is the
-/// lowest free slot, which is what makes this the call a program uses to learn
-/// whether a number is in use at all.
+/// caller's lowest free number, which is what makes this the call a program
+/// uses to learn whether a number is in use at all.
 pub fn dup(table: &mut SyscallTable, arguments: &mut Arguments<'_>) -> Result<Dispatch> {
     let descriptor = arguments.context.arg(0);
     validate_zeroed_args(arguments.context, 1)?;

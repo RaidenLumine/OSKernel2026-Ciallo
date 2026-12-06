@@ -2094,11 +2094,11 @@ pub fn signal_return(_frame: &mut arch::Context, _resume: usize) -> bool {
     false
 }
 
-/// The process id of the running task, if a scheduler is installed.
 /// Whether `ancestor` started `descendant`, directly or through more forks.
 ///
-/// The descriptor table asks this so a child can name what it inherited by the
-/// number its parent held.
+/// The descriptor table's ancestor rule used this until RFC 0022 gave each
+/// process its own number-to-slot table; the walk remains a fact a caller of
+/// the scheduler can ask for.
 pub fn is_ancestor_of(ancestor: u32, descendant: u32) -> bool {
     with_scheduler(|scheduler| {
         scheduler

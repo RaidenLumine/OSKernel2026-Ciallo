@@ -115,11 +115,12 @@ pub enum Handler {
 
 /// What a descriptor number names.
 ///
-/// One table, one numbering: a pipe end and an open file are both "a thing a
-/// descriptor holds", and two tables numbering from zero would make a file's
-/// descriptor 0 and a pipe's descriptor 0 the same word meaning two things
-/// which is exactly the ambiguity a caller cannot be asked to resolve.  A
-/// descriptor is a descriptor, and this is the one table that numbers them.
+/// One slot pool for the machine, and one numbering per process: a pipe end
+/// and an open file are both "a thing a descriptor holds".  Two numberings
+/// in one process would make a file's number 0 and a pipe's number 0 the same
+/// word meaning two things, which is exactly the ambiguity a caller cannot
+/// be asked to resolve.  A descriptor is a descriptor, and this is the one
+/// pool that holds them.
 pub(crate) enum Descriptor {
     /// An open node and the rights it was opened with.
     File {

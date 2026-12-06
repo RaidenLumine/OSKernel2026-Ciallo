@@ -95,7 +95,8 @@ impl SyscallTable {
         closed
     }
 
-    /// Duplicate a descriptor into the lowest free slot, and answer its number.
+    /// Duplicate a descriptor into a free slot, and answer the caller's
+    /// lowest free number.
     ///
     /// `Dup`'s whole operation.  The caller keeps the original; the table gains
     /// a second handle on the same thing, which for a file is the same node at

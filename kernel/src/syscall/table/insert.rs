@@ -51,20 +51,16 @@ impl SyscallTable {
 
     /// Register one end of a pipe and answer its descriptor.
     ///
-    /// The same table, the same first-free-slot rule, one numbering: a pipe
-    /// end a caller holds by descriptor 3 and a file a caller holds by
-    /// descriptor 3 cannot both exist, which is the whole property two tables
-    /// could not give.
+    /// One table, one numbering for the caller: a pipe end a caller holds
+    /// by number 3 and a file a caller holds by number 3 cannot both exist.
     pub(crate) fn insert_pipe(&mut self, end: pipe::End, owner: u32) -> Result<usize> {
         self.insert(Descriptor::Pipe { end, owner })
     }
 
     /// Register a bound datagram socket and answer its descriptor.
     ///
-    /// The same table, the same first-free-slot rule, one numbering: a
-    /// socket a caller holds by descriptor 3 and a file a caller holds by
-    /// descriptor 3 cannot both exist, which is the property that makes a
-    /// descriptor a descriptor.
+    /// One table, one numbering for the caller: a socket a caller holds by
+    /// number 3 and a file a caller holds by number 3 cannot both exist.
     pub(crate) fn insert_udp_socket(
         &mut self,
         socket: Arc<crate::net::UdpSocket>,
@@ -75,9 +71,8 @@ impl SyscallTable {
 
     /// Register a listening port and answer its descriptor.
     ///
-    /// The same table, the same first-free-slot rule: a listener a caller
-    /// holds by descriptor 3 and a file a caller holds by descriptor 3
-    /// cannot both exist.
+    /// One table, one numbering for the caller: a listener a caller holds
+    /// by number 3 and a file a caller holds by number 3 cannot both exist.
     pub(crate) fn insert_tcp_listener(&mut self, listener: usize, owner: u32) -> Result<usize> {
         self.insert(Descriptor::TcpListener { listener, owner })
     }

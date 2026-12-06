@@ -1013,9 +1013,10 @@ the network.  Five decision records survive:
 
 - **Reservations count down from the window's top** and the image with its
   stack owns the bottom, so a program's `Mmap` cannot grow into its own code.
-- **A descriptor is a number the table issues**, not an index into the
-  process, which is why a fork copies its descriptors into free slots rather
-  than handing the child the parent's numbers.
+- **A descriptor is a number the process's table issues**, not an index into
+  the process, and a fork copies the parent's numbers so the child names its
+  own copies by them, as
+  [RFC 0022](rfcs/0022-say-whose-number-a-descriptor-is.md) decided.
 - **A clock id the machine does not have is `NotFound`**, and one the machine
   has but that is unknown is the other error: `GetTimeOfDay` separates the
   two because a caller acts differently on each.

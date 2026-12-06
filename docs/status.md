@@ -596,14 +596,15 @@ mapped segment by segment at the addresses the loader accepted, with a
 writable-executable segment refused by name.  The task keeps its pid, and the
 exec'd program opens the boot's own file through `Open`/`Read`/`Close` and
 exits with the first byte it read, `116`, the `t` of "the quick brown pyrofox".
-Pipes and files share one descriptor numbering, and a descriptor belongs to
-the process that holds it: the end of its last thread, by `Exit` or by a fault,
-releases every slot it owned, which for a
-pipe end is the close that ends a reader's wait.  Every operation checks the
-owner, so another process's number is `InvalidArgument`, the same answer as a
-number that names nothing, because "denied" would tell a caller which slots
-exist.  A `fork` copies the parent's descriptors to the child, owned by the
-child; a pipe end copies as a **handle**, so the pipe's count rises and
+Pipes and files share one descriptor numbering per process, and the slots
+are one pool for the machine: a per-pid table takes a number to its slot.  The
+end of a process's last thread, by `Exit` or by a fault, gives back the table
+and every slot it owned, which for a pipe end is the close that ends a
+reader's wait.  Every lookup goes through that table, so another process's
+number is `InvalidArgument`, the same answer as a number that names nothing,
+because "denied" would tell a caller what exists.  A `fork` copies the
+parent's descriptors into the child's table at the parent's numbers, owned by
+the child; a pipe end copies as a **handle**, so the pipe's count rises and
 end-of-file waits for both processes.  The boot's own programs remain
 machine code, and `/bin/init` is the workspace's first compiled ring-3 program.
 
@@ -623,8 +624,9 @@ the reusable slot, retaining the boot report after the zombie itself is gone.
 
 **Descriptor duplication** is served, `Dup` and `Dup2`, and the pair is what a
 program uses to give one handle to a child and keep reading through another.
-`Dup` answers the lowest free slot, which is also the answer to "is this number
-in use": a program that wants the next free descriptor asks by duplicating one.
+`Dup` answers the caller's lowest free number and takes the first free slot,
+which is also the answer to "is this number in use": a program that wants the
+next free descriptor asks by duplicating one.
 `Dup2` places the copy on a number the caller names and closes whatever that
 number held first, which is what makes it succeed on a full table -- the slot
 the target occupied is the one the copy takes -- and what lets a program put a
@@ -827,16 +829,18 @@ a waiter that read first could park after the wake it wanted had fired.  The
 word disagreeing is `WouldBlock`, the error `244b51ce` added, because the call
 was well formed and lost a race rather than being malformed.
 
-**A descriptor has a number, and a `fork` does not give the child the same one.**
-Found while adding the first object that a program waits on through a
-descriptor, and recorded here because every later object inherits it.
+**A descriptor number is the process's.**  Found while adding the first
+object that a program waits on through a descriptor, and recorded here
+because every later object inherits it.
 
-The table is **one global one** with one numbering
+The slots are **one pool for the machine**
 (`kernel/src/syscall/table/mod.rs`), and a descriptor's `owner` is a single
-`u32`.  So `inherit` copies each of the parent's descriptors and inserts the
-copy at the first free slot, which need not be the number the parent held.  A
+`u32`.  Each process with anything open has a table from its numbers to those
+slots.  `inherit` copies each of the parent's descriptors into a free slot
+and enters the copy at the **parent's number** in the child's table, so a
 program that makes an object before a `fork` and reads it in the child through
-the number the parent was given is then reading a **different** slot.
+the number the parent was given reaches the child's copy.  One `slot_of`
+translates every lookup.
 
 What is measured, and what is not:
 
@@ -849,12 +853,15 @@ What is measured, and what is not:
   where the investigation stopped.
 
 The two facts together said the defect was not in sharing a region and not in
-the write.  It was in the **table**, and the fix is in `check_owner`.  `fork`
-copies each descriptor into a free slot, so the copy is not at the number the
-parent held; a child that names the descriptor by that number was refused by a
-rule that only accepted the owner.  It now accepts an **ancestor**: a child may
-use what its parent opened, which is what inheriting means, and a sibling still
-may not.
+the write.  It was in the **table**.  `fork` copied each descriptor into a
+free slot, so the copy was not at the number the parent held; a child that
+named the descriptor by that number was refused by a rule that only accepted
+the owner.  The first fix widened `check_owner` to accept an **ancestor**, so
+a child could use what its parent opened and a sibling still could not.  RFC
+0022 then replaced that answer: a number belongs to a process now, `fork`
+copies the parent's numbers, and the ancestor rule is gone.  The first of the
+[three defects that were open](#the-three-defects-that-were-open) records the
+rate and the proof.
 
 Three more defects were found on the way, each by a boot that failed rather
 than by reading:
@@ -3799,9 +3806,9 @@ impossible.
 The `*At` forms anchor on a descriptor, and the anchor is the descriptor's
 record: every open now records the path it resolved to, because a node knows
 its own last component and nothing of the namespace above it.  An absolute
-path bypasses the anchor; the `AT_FDCWD` sentinel anchors at `/`, the one
-base every process shares, because there is no per-process current directory
-yet; anything else resolves against the directory the descriptor was opened
+path bypasses the anchor; the `AT_FDCWD` sentinel anchors at the caller's own
+current directory, which starts at `/` and is what `SetCurrentDir` moves;
+anything else resolves against the directory the descriptor was opened
 from.  A file, a pipe end, or another process's descriptor is not an anchor.
 
 Two defects the first ring-3 exercise found, both recorded because a gate

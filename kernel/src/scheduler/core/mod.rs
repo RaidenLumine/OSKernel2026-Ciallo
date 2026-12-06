@@ -784,16 +784,13 @@ impl Scheduler {
     /// Whether `ancestor` started `descendant`, directly or through more
     /// forks.
     ///
-    /// Used by the descriptor table, and the rule it serves is `fork`'s: a
-    /// child inherits its parent's descriptors, so a descriptor the parent
-    /// opened is one the child may name **by the number the parent was
-    /// given**.  The child also gets its own copy under a free number, which
-    /// is what keeps the reference counts right; this is what lets it name the
-    /// original, and a child that could not would be a child holding a
-    /// descriptor it cannot use.
+    /// The descriptor table's ancestor rule used this, and RFC 0022 removed
+    /// that rule: a number is the process's now, and `fork` copies the
+    /// parent's numbers.  A parent chain is still a fact a reader of the
+    /// scheduler may ask about, so the walk stays.
     ///
-    /// A process is not its own ancestor: a task cannot use another task's
-    /// descriptor by being itself.
+    /// A process is not its own ancestor: the walk answers ancestry, not
+    /// identity, and a pid reached only by being the start is not a child.
     pub fn is_ancestor_of(&self, ancestor: u32, descendant: u32) -> bool {
         if ancestor == descendant {
             return false;
