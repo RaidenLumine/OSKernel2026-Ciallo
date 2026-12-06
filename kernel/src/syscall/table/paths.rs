@@ -16,8 +16,8 @@ impl SyscallTable {
     /// Three readings, in the order they are decided: an absolute path is
     /// anchored at the root and the descriptor is bypassed, a caller that
     /// named `/x` from where it was meant `/x`; the `AT_FDCWD` sentinel asks
-    /// for the caller's own base, and this tree has no per-process current
-    /// directory yet, so the base is `/`, the one base every process shares;
+    /// for the caller's own current directory, which starts at `/` and is
+    /// what `SetCurrentDir` moves;
     /// anything else resolves against the directory the descriptor was
     /// opened from, which is what makes the descriptor the anchor.
     ///
@@ -94,8 +94,7 @@ impl SyscallTable {
         }
     }
 
-    /// Put one descriptor in a free slot and answer its index.
-    /// The rights a descriptor carries.
+    /// The rights the slot's descriptor carries, if the slot is occupied.
     #[cfg(any(test, target_os = "none"))]
     pub(crate) fn rights_at(&self, descriptor: usize) -> Option<u32> {
         if self.descriptors.get(descriptor)?.is_none() {

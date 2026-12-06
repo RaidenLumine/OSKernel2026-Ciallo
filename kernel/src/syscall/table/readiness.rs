@@ -48,9 +48,9 @@ impl SyscallTable {
         object: Option<crate::scheduler::task::WaitKey>,
         caller: Option<u32>,
     ) -> u16 {
-        // The interest holds a number, not a slot.  It is re-read after a
-        // park with the waiting process's caller, which is the table the
-        // number belongs to.
+        // The interest holds a number, not a slot, and the caller that
+        // added it.  A fork shares an epoll instance but not the adder's
+        // number table, so the waiter's pid cannot translate it.
         let Ok(slot) = self.slot_of(descriptor, caller) else {
             return fs_abi::POLL_ERR;
         };
@@ -65,10 +65,10 @@ impl SyscallTable {
         }
     }
 
-    /// How ready a descriptor is, without the ownership check.
+    /// How ready a slot is, once its number has been translated.
     ///
-    /// The two callers have made theirs: [`Self::readiness_at`] one line
-    /// above, and an epoll scan where the interest was added.
+    /// The two callers have done that: [`Self::readiness_at`] above, and an
+    /// epoll scan that resolved the interest's number.
     pub(crate) fn readiness_of(&self, descriptor: usize, caller: Option<u32>) -> u16 {
         let Some(slot) = self
             .descriptors

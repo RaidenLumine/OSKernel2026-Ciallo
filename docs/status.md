@@ -1,6 +1,6 @@
 # Status
 
-This document is the per-machine census: for each of the three machines, what
+This document is the per-machine census: for each machine, what
 the code does today and what it does not do yet.  It deliberately carries no
 line counts, file counts, test counts, or completion percentages, those change
 with every commit, and a number maintained by hand is a number that will
@@ -803,8 +803,8 @@ Two things a wait does not promise, one of which is now answered:
   that sees the closed end.  That is a short read working as the contract says,
   but an image that wants both in one call needs a loop, and this one has none.
 
-A wake reports its count whether or not it woke anyone, because zero is a fact
-, a reader already awake is still a reader the bytes reached, and a line that
+A wake reports its count whether or not it woke anyone, because zero is a fact,
+a reader already awake is still a reader the bytes reached, and a line that
 printed only the non-zero case made the gate depend on an interleaving.
 Measured: 120 aarch64 boots with the wake line required, and 60 more with the
 wait line required as well, all clean.

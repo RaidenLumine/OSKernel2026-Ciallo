@@ -63,10 +63,10 @@ T: the VFS contract, PyroFS, tmpfs, ISO 9660, and the mount table.  A new
 SCHEDULER AND PROCESSES
 M: Raiden Lumine <2557597107@qq.com>
 F: kernel/src/scheduler/
-F: kernel/src/process.rs
+F: kernel/src/process/
 F: kernel/src/cpus.rs
 F: kernel/src/per_cpu.rs
-T: placement, preemption, waits, and the second CPU.  `docs/migration.md` has
+T: placement, preemption, waits, and the second CPU.  `docs/parity.md` has
    the arguments; a change to the placement rule has to bring a measurement
 
 SYSCALLS AND THE ABI

@@ -29,13 +29,13 @@ cargo install just        # or: apt install just / dnf install just
 # 3. QEMU, only for the tiers that boot something.
 #    `cargo test --workspace` and `sh scripts/verify.sh p0` need neither QEMU
 #    nor a boot: they build every crate and run its tests on the host.
-# 
+#
 #    Debian / Ubuntu
 apt install qemu-system-x86 qemu-system-arm qemu-system-misc
-# 
+#
 #    Fedora / RHEL
 dnf install qemu-system-x86 qemu-system-arm qemu-system-misc
-# 
+#
 #    Arch Linux
 pacman -S qemu-system-x86 qemu-system-arm qemu-system-misc
 ```
@@ -73,7 +73,7 @@ sh scripts/verify.sh p3
 boot, of every machine that has an image, not just the first one whose console
 printed, and each machine's own claims: x86_64's disk write-back, aarch64's
 interrupt delivered through its controller.  `p2` adds three censuses,
-the architecture gates, the dependency layering, and the per-crate test counts. 
+the architecture gates, the dependency layering, and the per-crate test counts.
 `p3` adds clippy in every configuration.
 
 A census is a ratchet: it records a number, refuses growth, and refuses a

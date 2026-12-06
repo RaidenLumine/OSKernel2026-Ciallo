@@ -567,8 +567,8 @@ it has the same kind of check.
 every `target_arch = "x86_64" | "aarch64" | "riscv64"` in a `.rs` file outside
 `arch/`, per file, and compares the result with
 [`scripts/arch-fanout-baseline.txt`](../../scripts/arch-fanout-baseline.txt).
-A count that grows fails the gate; a count that drops has to be re-recorded in
-the same change.
+A count that grows fails `sh scripts/check-arch-fanout.sh`; a count that drops
+has to be re-recorded in the same change.
 
 **The number is zero, and it stays zero.**  The census's one historical row was
 `bootloader/src/main.rs`, and its reason said the entry symbol and the panic
@@ -577,23 +577,6 @@ question: the *symbol* is a binary's, but the *instruction* it reaches for is
 the machine's.  So the machine's entry assembly, its linker script and its stop
 instruction moved into `arch/<machine>/`, and `bootloader` defines one neutral
 symbol that every machine's assembly calls.
-
-The number is what porting costs.  An architecture is supposed to be
-`arch/<machine>/` and nothing else; every gate the census finds is a file the
-fourth architecture has to be taught as well.  The way down is to move the
-question behind `arch/`, where the machine answers it.
----
-
-## 14. Architecture gates
-
-Keeping hardware out of the kernel's own code is the same kind of budget, and
-it has the same kind of check.
-[`scripts/check-arch-fanout.sh`](../../scripts/check-arch-fanout.sh) counts
-every `target_arch = "x86_64" | "aarch64" | "riscv64"` in a `.rs` file outside
-`arch/`, per file, and compares the result with
-[`scripts/arch-fanout-baseline.txt`](../../scripts/arch-fanout-baseline.txt).
-A count that grows fails `sh scripts/check-arch-fanout.sh`; a count that drops
-has to be re-recorded in the same change.
 
 The number is what porting costs.  An architecture is supposed to be
 `arch/<arch>/` plus its `main.rs` entry point; every gate the census finds
