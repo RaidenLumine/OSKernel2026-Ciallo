@@ -795,6 +795,12 @@ pub(crate) fn lines() -> &'static [(&'static str, bool)] {
             "protofire: the calls an audit found answer as documented",
             true,
         ),
+        // RFC 0022: a child closes the copy at its own number, and a
+        // parent still reads and writes through the number it knows.
+        (
+            "protofire: a child closed its own number, not its parent's",
+            true,
+        ),
         // RFC 0018's proof, as a line only a real second task could
         // print: a thread the kernel spawned wrote a byte into a page
         // this process mapped, and the process read it back **after**
@@ -864,10 +870,10 @@ pub(crate) fn lines() -> &'static [(&'static str, bool)] {
         // other two machines, the supervisor's own two runs and the
         // transfer's receiver included.
         (
-            "protofire: address spaces reaped 28, 16384 frame(s) free",
+            "protofire: address spaces reaped 29, 16384 frame(s) free",
             true,
         ),
-        ("protofire: address spaces reaped at switch = 28", true),
+        ("protofire: address spaces reaped at switch = 29", true),
         // `init` unmaps one page beside a live thread.  The other CPU
         // answered twice: once to say that no call of the process held
         // the page, and once before its frame went back.  Both numbers

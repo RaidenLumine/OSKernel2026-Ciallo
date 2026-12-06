@@ -2794,6 +2794,32 @@ pub extern "C" fn _start() -> ! {
     sys_exit(first)
 }
 
+/// A child closing an inherited number closes its copy, not its parent's.
+#[cfg(target_os = "none")]
+#[inline(never)]
+fn a_child_closes_only_its_own_number() {
+    let pair = insist(user_abi::sys_pipe());
+    let read = pair & 0xFFFF;
+    let write = pair >> 16;
+    let child = insist(sys_fork());
+    if child == 0 {
+        insist(sys_close(write));
+        sys_exit(0);
+    }
+    insist(sys_wait_process_of(child));
+    insist(sys_write(write, b"z"));
+    insist(sys_close(write));
+    let mut buffer = [0u8; 1];
+    if insist(sys_read(read, &mut buffer)) != 1 || buffer[0] != b'z' {
+        sys_exit(382);
+    }
+    if insist(sys_read(read, &mut buffer)) != 0 {
+        sys_exit(383);
+    }
+    insist(sys_close(read));
+    sys_write_debug(b"protofire: a child closed its own number, not its parent's\n");
+}
+
 /// Call what an outside audit found broken, and hold each answer.
 ///
 /// Every defect in that list sat behind a green gate because no boot program
@@ -2807,6 +2833,7 @@ fn calls_an_audit_found() {
     a_child_keeps_what_is_its_own();
     an_interest_does_not_follow_a_number();
     a_process_with_threads_keeps_its_own();
+    a_child_closes_only_its_own_number();
     user_abi::sys_write_debug(b"protofire: the calls an audit found answer as documented\n");
 }
 
@@ -2964,13 +2991,18 @@ fn a_child_keeps_what_is_its_own() {
         user_abi::sys_timer_gettime(timer),
         user_abi::sys_mq_receive(queue, &mut bytes),
         user_abi::sys_epoll_ctl(interest, 1, there & 0xffff, 1, 0),
-        user_abi::sys_dup2(there & 0xffff, event),
         sys_read(signal, &mut bytes),
     ];
     for (step, answer) in answers.into_iter().enumerate() {
         if !user_abi::is_error_status(answer) {
             sys_exit(370 + step);
         }
+    }
+    // A number is the process's, so the child's number is a free number here
+    // rather than a slot the parent may not touch.  Dup2 onto it succeeds and
+    // places the parent's own pipe end there.
+    if insist(user_abi::sys_dup2(there & 0xffff, event)) != event {
+        sys_exit(375);
     }
 
     insist(sys_write(back >> 16, b"B"));

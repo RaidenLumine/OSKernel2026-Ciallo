@@ -41,7 +41,7 @@ impl SyscallTable {
                 .unwrap_or_else(|| alloc::string::String::from("/"));
             return fs::path::normalize_path(path, &base);
         }
-        self.check_owner(dirfd, caller)?;
+        let dirfd = self.slot_of(dirfd, caller)?;
         let descriptor = self
             .descriptors
             .get(dirfd)
@@ -81,7 +81,7 @@ impl SyscallTable {
         descriptor: usize,
         caller: Option<u32>,
     ) -> Result<alloc::string::String> {
-        self.check_owner(descriptor, caller)?;
+        let descriptor = self.slot_of(descriptor, caller)?;
         let descriptor = self
             .descriptors
             .get(descriptor)

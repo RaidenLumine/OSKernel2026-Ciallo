@@ -12,7 +12,7 @@ use super::*;
 impl SyscallTable {
     /// The port a bound DCCP descriptor names.
     pub(crate) fn dccp_bound_port(&self, descriptor: usize, caller: Option<u32>) -> Option<u16> {
-        self.check_owner(descriptor, caller).ok()?;
+        let descriptor = self.slot_of(descriptor, caller).ok()?;
         match self.descriptors.get(descriptor)? {
             Some(Descriptor::DccpBound { port, .. }) => Some(*port),
             _ => None,
@@ -21,7 +21,7 @@ impl SyscallTable {
 
     /// The port a DCCP listener descriptor names.
     pub(crate) fn dccp_listener_port(&self, descriptor: usize, caller: Option<u32>) -> Option<u16> {
-        self.check_owner(descriptor, caller).ok()?;
+        let descriptor = self.slot_of(descriptor, caller).ok()?;
         match self.descriptors.get(descriptor)? {
             Some(Descriptor::DccpListener { port, .. }) => Some(*port),
             _ => None,
@@ -30,7 +30,7 @@ impl SyscallTable {
 
     /// The connection id a DCCP connection descriptor names.
     pub(crate) fn dccp_connection(&self, descriptor: usize, caller: Option<u32>) -> Option<usize> {
-        self.check_owner(descriptor, caller).ok()?;
+        let descriptor = self.slot_of(descriptor, caller).ok()?;
         match self.descriptors.get(descriptor)? {
             Some(Descriptor::DccpConnection { connection, .. }) => Some(*connection),
             _ => None,
@@ -44,7 +44,7 @@ impl SyscallTable {
         descriptor: usize,
         caller: Option<u32>,
     ) -> Option<Arc<crate::net::RawSocket>> {
-        self.check_owner(descriptor, caller).ok()?;
+        let descriptor = self.slot_of(descriptor, caller).ok()?;
         match self.descriptors.get(descriptor)? {
             Some(Descriptor::Raw { socket, .. }) => Some(Arc::clone(socket)),
             _ => None,
@@ -63,7 +63,7 @@ impl SyscallTable {
         descriptor: usize,
         caller: Option<u32>,
     ) -> Option<crate::local::Halves> {
-        self.check_owner(descriptor, caller).ok()?;
+        let descriptor = self.slot_of(descriptor, caller).ok()?;
         match self.descriptors.get(descriptor)? {
             Some(Descriptor::Local { halves, .. }) => Some(halves.clone()),
             _ => None,
@@ -77,7 +77,7 @@ impl SyscallTable {
         descriptor: usize,
         caller: Option<u32>,
     ) -> Option<alloc::string::String> {
-        self.check_owner(descriptor, caller).ok()?;
+        let descriptor = self.slot_of(descriptor, caller).ok()?;
         match self.descriptors.get(descriptor)? {
             Some(Descriptor::LocalListener { name, .. }) => Some(name.clone()),
             _ => None,
@@ -105,7 +105,7 @@ impl SyscallTable {
     /// `Arc` inside is what makes the clone cheap and what keeps the pipe
     /// alive while the caller works.
     pub(crate) fn pipe_end(&self, descriptor: usize, caller: Option<u32>) -> Option<pipe::End> {
-        self.check_owner(descriptor, caller).ok()?;
+        let descriptor = self.slot_of(descriptor, caller).ok()?;
         match self.descriptors.get(descriptor)? {
             Some(Descriptor::Pipe { end, .. }) => Some(end.clone()),
             _ => None,
@@ -125,7 +125,7 @@ impl SyscallTable {
         descriptor: usize,
         caller: Option<u32>,
     ) -> Option<Arc<crate::net::UdpSocket>> {
-        self.check_owner(descriptor, caller).ok()?;
+        let descriptor = self.slot_of(descriptor, caller).ok()?;
         match self.descriptors.get(descriptor)? {
             Some(Descriptor::UdpSocket { socket, .. }) => Some(Arc::clone(socket)),
             _ => None,
@@ -135,7 +135,7 @@ impl SyscallTable {
     /// The listener a descriptor names, if it names one and the caller owns
     /// it.
     pub(crate) fn tcp_listener(&self, descriptor: usize, caller: Option<u32>) -> Option<usize> {
-        self.check_owner(descriptor, caller).ok()?;
+        let descriptor = self.slot_of(descriptor, caller).ok()?;
         match self.descriptors.get(descriptor)? {
             Some(Descriptor::TcpListener { listener, .. }) => Some(*listener),
             _ => None,
@@ -145,7 +145,7 @@ impl SyscallTable {
     /// The stream a descriptor names, if it names one and the caller owns
     /// it.
     pub(crate) fn tcp_stream(&self, descriptor: usize, caller: Option<u32>) -> Option<usize> {
-        self.check_owner(descriptor, caller).ok()?;
+        let descriptor = self.slot_of(descriptor, caller).ok()?;
         match self.descriptors.get(descriptor)? {
             Some(Descriptor::TcpStream { stream, .. }) => Some(*stream),
             _ => None,

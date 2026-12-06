@@ -1,6 +1,6 @@
 # RFC 0022: Say whose number a descriptor is
 
-- **Status:** Accepted
+- **Status:** Implemented
 - **Author(s):** comyugetsu <475567850@qq.com>
 - **Date:** 2026-12-01
 - **Supersedes:** none
@@ -143,6 +143,21 @@ The compatibility cost is accepted.  Section 3.2 of
 [`docs/fmts/syscall-abi.md`](../fmts/syscall-abi.md) permits a change of
 meaning before 1.0, and no syscall number or argument moves.  The gate
 asserts exact numbers, and those lines move once in the commit that
-translates the lookups.  That commit also adds the host tests, the step in
-`init` and the audit probe T5 that close the defect; until it lands,
-`docs/status.md` keeps the defect open.
+translates the lookups.  That commit also adds the host tests and the step
+in `init` that close the defect; `docs/status.md` records what each proved.
+
+## Implementation
+
+Landed in one commit on 2026-12-06.  `SyscallTable` holds a per-pid array
+from number to slot, and `slot_of` is the one translation every lookup takes.
+`insert` derives the owner from the descriptor and installs the number in
+that process's table; the boot process keeps naming slots directly.  `fork`
+copies the parent's numbers, `Close` and `Dup2` name only the caller's
+numbers, and `release_owned` drops the table with the process.
+
+The proof is threefold.  Host tests in `syscall::table::tests` cover the
+child's close, a number freed in one process only, and a full table taking
+nothing.  `init` forks a child that closes its inherited number, then writes
+and reads end of file through the parent's own number; the gate requires
+that line on all four machines.  Before the change the same boot failed
+with `init` exiting 200 and no such line.

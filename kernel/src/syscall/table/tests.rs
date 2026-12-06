@@ -1489,29 +1489,36 @@ fn open_as(table: &mut SyscallTable, path: &str, flags: usize, pid: u32) -> Resu
     Ok(table.dispatch(&mut arguments)?.value)
 }
 
-/// A process cannot use a descriptor another process opened.
+/// A number is a process's, so two processes may both call theirs zero.
 ///
-/// The whole point of an owner on a descriptor.  A number is a number, so a
-/// process that guessed one would otherwise read another's file or close
-/// its pipe end, a reach into a process it never touched, which is exactly
-/// the power a bad pointer would give it.  The refusal is `InvalidArgument`
-/// and not `PermissionDenied`: a caller told "denied" learns the slot is in
-/// use and can probe for which numbers are.
+/// RFC 0022 moved the meaning out of the slot and into a per-pid table.  A
+/// number that is not in this caller's table names nothing to it, which is
+/// the same refusal the owner check gave without letting a caller learn
+/// whose slot it probed.
 #[test]
 fn one_process_cannot_close_another_process_descriptor() {
     let mut table = mounted();
     let mine = open_as(&mut table, "/greeting.txt", fs_abi::OPEN_FLAG_READ, 7).expect("open");
     let theirs = open_as(&mut table, "/greeting.txt", fs_abi::OPEN_FLAG_READ, 8).expect("open");
+    assert_eq!(mine, theirs, "both processes number their first open zero");
 
+    // The same word closes 7's descriptor when 7 names it, and 8's when 8
+    // does.  Neither reaches through the other's table.
+    assert_eq!(table.close_for(theirs, Some(7)), Ok(()));
+    assert_eq!(table.open_descriptors(), 1, "8's descriptor is still open");
+    let mut buffer = [0u8; 4];
     assert_eq!(
-        table.close_for(theirs, Some(7)),
-        Err(Error::InvalidArgument),
-        "another process's descriptor is not this process's to close"
+        table
+            .read_at(theirs, READ_OFFSET_CURRENT, &mut buffer, Some(8))
+            .expect("8 still reads its own"),
+        4
     );
-    assert_eq!(table.open_descriptors(), 2, "and the refusal left it open");
+    assert_eq!(
+        table.read_at(theirs, READ_OFFSET_CURRENT, &mut buffer, Some(7)),
+        Err(Error::InvalidArgument)
+    );
 
     assert_eq!(table.close_for(theirs, Some(8)), Ok(()), "its own is");
-    assert_eq!(table.close_for(mine, Some(7)), Ok(()));
     assert_eq!(table.open_descriptors(), 0);
 }
 
@@ -1558,12 +1565,11 @@ fn a_caller_with_no_pid_is_allowed() {
     assert_eq!(table.close_for(descriptor, None), Ok(()));
 }
 
-/// A fork's child starts with its parent's descriptors, as its own.
+/// A fork's child starts with its parent's descriptors, at the same numbers.
 ///
-/// The inheritance `fork` promises.  A child that got nothing would find
-/// every inherited number refused, because the table checks the owner; a
-/// child that got the **same slots** rather than copies would close its
-/// parent's file.
+/// The inheritance `fork` promises.  The copy is at the parent's number, so
+/// the child can close what it does not need without reaching the parent's
+/// slot, which is the defect RFC 0022 closes.
 #[test]
 fn a_child_inherits_its_parents_descriptors_as_its_own() {
     let mut table = mounted();
@@ -1572,21 +1578,31 @@ fn a_child_inherits_its_parents_descriptors_as_its_own() {
     assert_eq!(table.inherit(7, 8), 1, "one descriptor copied");
     assert_eq!(table.open_descriptors(), 2, "the child's slot is its own");
 
-    let child = (0..MAX_DESCRIPTORS)
-        .find(|index| *index != parent && table.owner_of(*index) == Some(8))
-        .expect("the child has one");
     let mut buffer = [0u8; 4];
     assert_eq!(
         table
-            .read_at(child, READ_OFFSET_CURRENT, &mut buffer, Some(8))
-            .expect("the child reads its own"),
+            .read_at(parent, READ_OFFSET_CURRENT, &mut buffer, Some(8))
+            .expect("the child knows the parent's number"),
         4
     );
     assert_eq!(
-        table.read_at(child, READ_OFFSET_CURRENT, &mut buffer, Some(7)),
-        Err(Error::InvalidArgument),
-        "and the parent cannot use the child's"
+        table
+            .read_at(parent, READ_OFFSET_CURRENT, &mut buffer, Some(7))
+            .expect("and the parent keeps its own"),
+        4
     );
+    assert_eq!(
+        table.close_for(parent, Some(8)),
+        Ok(()),
+        "the child closes its copy"
+    );
+    assert_eq!(
+        table
+            .read_at(parent, READ_OFFSET_CURRENT, &mut buffer, Some(7))
+            .expect("the parent's descriptor survived the child's close"),
+        4
+    );
+    assert_eq!(table.open_descriptors(), 1, "only the copy went");
 }
 
 /// A pipe end copied by a fork keeps the pipe alive until **both** are
@@ -4215,20 +4231,29 @@ mod rights_tests {
     }
 }
 
-/// `Dup2` replaces its target, so a target another process holds is refused
-/// and left as it was.
+/// `Dup2` names a target in the caller's table, so another process's number
+/// is simply a free number here rather than a slot to refuse.
 #[test]
-fn dup2_refuses_a_target_another_process_holds() {
+fn dup2_names_only_the_callers_numbers() {
     let mut table = mounted();
     let mine = open_as(&mut table, "/greeting.txt", fs_abi::OPEN_FLAG_READ, 7).expect("open");
     let own = open_as(&mut table, "/greeting.txt", fs_abi::OPEN_FLAG_READ, 7).expect("open");
     let theirs = open_as(&mut table, "/greeting.txt", fs_abi::OPEN_FLAG_READ, 8).expect("open");
 
+    assert_eq!(mine, theirs, "both processes number their first open zero");
     assert_eq!(
         table.duplicate_onto_for(mine, theirs, Some(7)),
-        Err(Error::InvalidArgument)
+        Ok(theirs),
+        "zero is 7's own number too"
     );
-    assert_eq!(table.owner_of(theirs), Some(8), "the slot is still theirs");
+    let child_slot = table
+        .slot_of(theirs, Some(8))
+        .expect("8 still has its slot");
+    assert_eq!(
+        table.owner_of(child_slot),
+        Some(8),
+        "the other process is untouched"
+    );
 
     assert_eq!(
         table.duplicate_onto_for(mine, own, Some(7)),
@@ -4293,5 +4318,58 @@ fn an_interest_does_not_follow_a_descriptor_to_another_object() {
         table.readiness_of_interest(slot, key, Some(7)),
         fs_abi::POLL_ERR,
         "and a descriptor no interest may name is never asked"
+    );
+}
+
+/// Closing a number frees it in that process and in no other.
+#[test]
+fn a_number_is_free_only_in_the_process_that_closed_it() {
+    let mut table = mounted();
+    let mine = open_as(&mut table, "/greeting.txt", fs_abi::OPEN_FLAG_READ, 7).expect("open");
+    let theirs = open_as(&mut table, "/greeting.txt", fs_abi::OPEN_FLAG_READ, 8).expect("open");
+    assert_eq!(mine, theirs);
+
+    assert_eq!(table.close_for(mine, Some(7)), Ok(()));
+    let mut buffer = [0u8; 4];
+    assert_eq!(
+        table.read_at(theirs, READ_OFFSET_CURRENT, &mut buffer, Some(8)),
+        Ok(4)
+    );
+    assert_eq!(
+        open_as(&mut table, "/greeting.txt", fs_abi::OPEN_FLAG_READ, 7),
+        Ok(mine)
+    );
+    assert_eq!(
+        open_as(&mut table, "/greeting.txt", fs_abi::OPEN_FLAG_READ, 8),
+        Ok(theirs + 1)
+    );
+}
+
+/// A full process table takes nothing on the open it refuses.
+#[test]
+fn a_full_table_refuses_and_takes_nothing() {
+    let mut table = mounted();
+    for _ in 0..MAX_DESCRIPTORS {
+        open_as(&mut table, "/greeting.txt", fs_abi::OPEN_FLAG_READ, 7).expect("open");
+    }
+    let held = table.open_descriptors();
+    assert_eq!(held, MAX_DESCRIPTORS);
+    assert!(open_as(&mut table, "/greeting.txt", fs_abi::OPEN_FLAG_READ, 7).is_err());
+    assert_eq!(
+        table.open_descriptors(),
+        held,
+        "the refused open took no slot"
+    );
+    // The slots stay one machine-wide pool, so another process also runs out
+    // of room.  Its own number table is untouched by 7's failed open.
+    assert_eq!(
+        open_as(&mut table, "/greeting.txt", fs_abi::OPEN_FLAG_READ, 8),
+        Err(Error::OutOfMemory)
+    );
+    assert_eq!(table.close_for(0, Some(7)), Ok(()));
+    assert_eq!(
+        open_as(&mut table, "/greeting.txt", fs_abi::OPEN_FLAG_READ, 8),
+        Ok(0),
+        "a freed slot is available to another process's number zero"
     );
 }

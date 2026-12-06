@@ -15,6 +15,7 @@ impl SyscallTable {
         Self {
             slots: [Handler::Unimplemented; MAX_SYSCALLS],
             descriptors: [const { None }; MAX_DESCRIPTORS],
+            numbers: BTreeMap::new(),
             descriptor_flags: [0; MAX_DESCRIPTORS],
             descriptor_rights: [0; MAX_DESCRIPTORS],
             namespace: None,

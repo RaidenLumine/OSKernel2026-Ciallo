@@ -536,11 +536,12 @@ fails two of them by name.
 
 ### Open defects
 
-**One**, and `docs/status.md` carries it: a child's `Close` of an inherited
-number reaches its parent's slot, and closing that gap is a decision about
-descriptor numbering before it is a fix.  RFC 0022 records the accepted
-decision; the commit that implements it has not landed.  The sixteen an outside audit
-found beside it are fixed, and they are recorded there too.
+**None.**  The last one was a child's `Close` of an inherited number reaching
+its parent's slot.  RFC 0022 decided that a number belongs to a process, and
+the registry now translates every number through a per-pid table; `init`
+closes the copy and still writes through the parent's number, which that
+step's required line proves on all four machines.  The sixteen an outside
+audit found beside it are fixed and recorded in `docs/status.md` too.
 
 Of the ones before those, four were found by reading the kernel after the synthetic
 filesystems landed, two more by reading the multi-stick refactor's own edges,

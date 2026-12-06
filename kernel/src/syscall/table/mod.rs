@@ -13,6 +13,7 @@
 //! written once by the boot, before any call can arrive, and read by every call
 //! after.
 
+use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
@@ -465,6 +466,14 @@ impl Descriptor {
 pub struct SyscallTable {
     slots: [Handler; MAX_SYSCALLS],
     descriptors: [Option<Descriptor>; MAX_DESCRIPTORS],
+    /// Each process's number-to-slot table, keyed by pid.
+    ///
+    /// A number is a process's, so the same word can name different slots in
+    /// two processes.  The boot process (pid 0) has none: the kernel names its
+    /// own slots directly, and a caller without a pid keeps that privilege.
+    /// An entry is dropped when its process holds nothing, so an idle process
+    /// costs nothing here.
+    numbers: BTreeMap<u32, [Option<usize>; MAX_DESCRIPTORS]>,
     /// The per-descriptor flags, one byte beside each slot.
     ///
     /// A parallel array rather than a field on [`Descriptor`] because the flag
@@ -588,7 +597,7 @@ pub fn attach_pipe(end: pipe::End, owner: u32) -> Option<usize> {
 pub fn event_at(descriptor: usize, caller: Option<u32>) -> Option<Arc<crate::eventfd::EventFd>> {
     let table = REGISTRY.lock();
     let table = table.as_ref()?;
-    table.check_owner(descriptor, caller).ok()?;
+    let descriptor = table.slot_of(descriptor, caller).ok()?;
     let slot = table.descriptors.get(descriptor)?.as_ref()?;
     match slot {
         Descriptor::Event { event, .. } => Some(Arc::clone(event)),
@@ -619,7 +628,9 @@ pub fn service_at(
     caller: Option<u32>,
 ) -> Option<(crate::service::table::Shared, alloc::string::String)> {
     let table = REGISTRY.lock();
-    let slot = table.as_ref()?.descriptors.get(descriptor)?.as_ref()?;
+    let table = table.as_ref()?;
+    let descriptor = table.slot_of(descriptor, caller).ok()?;
+    let slot = table.descriptors.get(descriptor)?.as_ref()?;
     match slot {
         Descriptor::Service { service, name, .. } => {
             if let Some(holder) = caller {
@@ -664,9 +675,10 @@ pub(crate) fn insert_unowned(mut descriptor: Descriptor, owner: u32) -> Option<u
 pub(crate) fn rights_of(descriptor: usize, caller: Option<u32>) -> Option<u32> {
     let table = REGISTRY.lock();
     let table = table.as_ref()?;
+    let slot = table.slot_of(descriptor, caller).ok()?;
     table
-        .rights_at(descriptor)
-        .filter(|_| caller.is_none_or(|holder| table.owner_of(descriptor) == Some(holder)))
+        .rights_at(slot)
+        .filter(|_| caller.is_none_or(|holder| table.owner_of(slot) == Some(holder)))
 }
 
 /// Install a descriptor with `owner` as its holder and `rights` as its mask.
@@ -724,7 +736,7 @@ pub fn attach_service(
 pub fn timer_at(descriptor: usize, caller: Option<u32>) -> Option<Arc<crate::timer::Timer>> {
     let table = REGISTRY.lock();
     let table = table.as_ref()?;
-    table.check_owner(descriptor, caller).ok()?;
+    let descriptor = table.slot_of(descriptor, caller).ok()?;
     let slot = table.descriptors.get(descriptor)?.as_ref()?;
     match slot {
         Descriptor::Timer { timer, .. } => Some(Arc::clone(timer)),
@@ -750,7 +762,7 @@ pub fn attach_timer(timer: Arc<crate::timer::Timer>, owner: u32) -> Option<usize
 pub fn mq_at(descriptor: usize, caller: Option<u32>) -> Option<Arc<crate::mq::Queue>> {
     let table = REGISTRY.lock();
     let table = table.as_ref()?;
-    table.check_owner(descriptor, caller).ok()?;
+    let descriptor = table.slot_of(descriptor, caller).ok()?;
     let slot = table.descriptors.get(descriptor)?.as_ref()?;
     match slot {
         Descriptor::Mq { queue, .. } => Some(Arc::clone(queue)),
@@ -869,7 +881,7 @@ pub fn attach_mq(queue: Arc<crate::mq::Queue>, owner: u32) -> Option<usize> {
 pub fn signalfd_mask_at(descriptor: usize, caller: Option<u32>) -> Option<u32> {
     let table = REGISTRY.lock();
     let table = table.as_ref()?;
-    table.check_owner(descriptor, caller).ok()?;
+    let descriptor = table.slot_of(descriptor, caller).ok()?;
     let slot = table.descriptors.get(descriptor)?.as_ref()?;
     match slot {
         Descriptor::Signal { mask, .. } => Some(*mask),
@@ -906,7 +918,7 @@ pub fn readiness_for(descriptor: usize, caller: Option<u32>) -> u16 {
 pub fn epoll_at(descriptor: usize, caller: Option<u32>) -> Option<Arc<crate::epoll::Epoll>> {
     let table = REGISTRY.lock();
     let table = table.as_ref()?;
-    table.check_owner(descriptor, caller).ok()?;
+    let descriptor = table.slot_of(descriptor, caller).ok()?;
     let slot = table.descriptors.get(descriptor)?.as_ref()?;
     match slot {
         Descriptor::Epoll { epoll, .. } => Some(Arc::clone(epoll)),
@@ -942,7 +954,7 @@ pub fn interest_key_at(
 ) -> Result<Option<crate::scheduler::task::WaitKey>> {
     let table = REGISTRY.lock();
     let table = table.as_ref().ok_or(abi::Error::NotFound)?;
-    table.check_owner(descriptor, caller)?;
+    let descriptor = table.slot_of(descriptor, caller)?;
     let slot = table
         .descriptors
         .get(descriptor)

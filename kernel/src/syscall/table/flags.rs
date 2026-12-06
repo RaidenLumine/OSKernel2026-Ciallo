@@ -17,7 +17,7 @@ impl SyscallTable {
     /// gives: a number that is not a descriptor to the caller is not one at
     /// all.
     pub fn descriptor_flags_at(&self, descriptor: usize, caller: Option<u32>) -> Result<u8> {
-        self.check_owner(descriptor, caller)?;
+        let descriptor = self.slot_of(descriptor, caller)?;
         if self
             .descriptors
             .get(descriptor)
@@ -41,7 +41,7 @@ impl SyscallTable {
         flags: u8,
         caller: Option<u32>,
     ) -> Result<()> {
-        self.check_owner(descriptor, caller)?;
+        let descriptor = self.slot_of(descriptor, caller)?;
         if self
             .descriptors
             .get(descriptor)
@@ -66,7 +66,7 @@ impl SyscallTable {
     /// reader to find: every node that never blocks answers false, so nothing
     /// observes it.
     pub fn status_flags_at(&self, descriptor: usize, caller: Option<u32>) -> Result<usize> {
-        self.check_owner(descriptor, caller)?;
+        let descriptor = self.slot_of(descriptor, caller)?;
         let slot = self
             .descriptors
             .get(descriptor)
@@ -74,7 +74,10 @@ impl SyscallTable {
             .as_ref()
             .ok_or(Error::InvalidArgument)?;
         let Descriptor::File {
-            readable, writable, ..
+            readable,
+            writable,
+            node,
+            ..
         } = slot
         else {
             return Err(Error::InvalidArgument);
@@ -86,7 +89,6 @@ impl SyscallTable {
         } else {
             fs_abi::OPEN_FLAG_READ
         };
-        let node = self.file_node(descriptor, caller)?;
         if node.is_nonblocking() {
             flags |= fs_abi::O_NONBLOCK;
         }
@@ -123,7 +125,7 @@ impl SyscallTable {
         descriptor_index: usize,
         caller: Option<u32>,
     ) -> Result<u32> {
-        self.check_owner(descriptor_index, caller)?;
+        let descriptor_index = self.slot_of(descriptor_index, caller)?;
         let descriptor = self
             .descriptors
             .get(descriptor_index)
@@ -155,7 +157,7 @@ impl SyscallTable {
         clear: u32,
         caller: Option<u32>,
     ) -> Result<()> {
-        self.check_owner(descriptor_index, caller)?;
+        let descriptor_index = self.slot_of(descriptor_index, caller)?;
         let descriptor = self
             .descriptors
             .get(descriptor_index)

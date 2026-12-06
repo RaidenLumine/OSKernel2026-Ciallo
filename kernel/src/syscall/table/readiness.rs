@@ -34,7 +34,7 @@ impl SyscallTable {
     /// miss what arrived: `POLL_ERR` is the honest answer for "this kernel
     /// cannot say".
     pub(crate) fn readiness_at(&self, descriptor: usize, caller: Option<u32>) -> u16 {
-        let Ok(()) = self.check_owner(descriptor, caller) else {
+        let Ok(descriptor) = self.slot_of(descriptor, caller) else {
             return fs_abi::POLL_ERR;
         };
         self.readiness_of(descriptor, caller)
@@ -48,13 +48,19 @@ impl SyscallTable {
         object: Option<crate::scheduler::task::WaitKey>,
         caller: Option<u32>,
     ) -> u16 {
+        // The interest holds a number, not a slot.  It is re-read after a
+        // park with the waiting process's caller, which is the table the
+        // number belongs to.
+        let Ok(slot) = self.slot_of(descriptor, caller) else {
+            return fs_abi::POLL_ERR;
+        };
         let held = self
             .descriptors
-            .get(descriptor)
-            .and_then(|slot| slot.as_ref())
+            .get(slot)
+            .and_then(|cell| cell.as_ref())
             .map(Descriptor::interest_key);
         match held {
-            Some(Ok(key)) if key == object => self.readiness_of(descriptor, caller),
+            Some(Ok(key)) if key == object => self.readiness_of(slot, caller),
             _ => fs_abi::POLL_ERR,
         }
     }
@@ -211,10 +217,15 @@ impl SyscallTable {
     /// from the node's `pipe_capacity`, which exists for the filesystems that
     /// model a pipe as a file.
     pub fn pipe_capacity_at(&self, descriptor: usize, caller: Option<u32>) -> Result<usize> {
-        self.check_owner(descriptor, caller)?;
-        let end = self
-            .pipe_end(descriptor, caller)
-            .ok_or(Error::InvalidArgument)?;
+        let slot = self.slot_of(descriptor, caller)?;
+        let Descriptor::Pipe { end, .. } = self
+            .descriptors
+            .get(slot)
+            .and_then(|cell| cell.as_ref())
+            .ok_or(Error::InvalidArgument)?
+        else {
+            return Err(Error::InvalidArgument);
+        };
         Ok(end.pipe().capacity())
     }
 
@@ -231,10 +242,15 @@ impl SyscallTable {
         capacity: usize,
         caller: Option<u32>,
     ) -> Result<usize> {
-        self.check_owner(descriptor, caller)?;
-        let end = self
-            .pipe_end(descriptor, caller)
-            .ok_or(Error::InvalidArgument)?;
+        let slot = self.slot_of(descriptor, caller)?;
+        let Descriptor::Pipe { end, .. } = self
+            .descriptors
+            .get(slot)
+            .and_then(|cell| cell.as_ref())
+            .ok_or(Error::InvalidArgument)?
+        else {
+            return Err(Error::InvalidArgument);
+        };
         let pipe = end.pipe();
         pipe.resize(capacity)?;
         Ok(pipe.capacity())

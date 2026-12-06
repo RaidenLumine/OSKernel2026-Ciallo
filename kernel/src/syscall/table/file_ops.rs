@@ -18,7 +18,7 @@ impl SyscallTable {
         buffer: &mut [u8],
         caller: Option<u32>,
     ) -> Result<usize> {
-        self.check_owner(descriptor_index, caller)?;
+        let descriptor_index = self.slot_of(descriptor_index, caller)?;
         let descriptor = self
             .descriptors
             .get_mut(descriptor_index)
@@ -79,7 +79,7 @@ impl SyscallTable {
         buffer: &[u8],
         caller: Option<u32>,
     ) -> Result<usize> {
-        self.check_owner(descriptor_index, caller)?;
+        let descriptor_index = self.slot_of(descriptor_index, caller)?;
         let descriptor = self
             .descriptors
             .get_mut(descriptor_index)
@@ -138,7 +138,7 @@ impl SyscallTable {
         length: u64,
         caller: Option<u32>,
     ) -> Result<()> {
-        self.check_owner(descriptor_index, caller)?;
+        let descriptor_index = self.slot_of(descriptor_index, caller)?;
         let descriptor = self
             .descriptors
             .get_mut(descriptor_index)
@@ -193,7 +193,7 @@ impl SyscallTable {
         whence: usize,
         caller: Option<u32>,
     ) -> Result<u64> {
-        self.check_owner(descriptor_index, caller)?;
+        let descriptor_index = self.slot_of(descriptor_index, caller)?;
         let descriptor = self
             .descriptors
             .get_mut(descriptor_index)
@@ -272,7 +272,7 @@ impl SyscallTable {
         data_only: bool,
         caller: Option<u32>,
     ) -> Result<()> {
-        self.check_owner(descriptor_index, caller)?;
+        let descriptor_index = self.slot_of(descriptor_index, caller)?;
         let descriptor = self
             .descriptors
             .get(descriptor_index)
@@ -319,7 +319,7 @@ impl SyscallTable {
         length: u64,
         caller: Option<u32>,
     ) -> Result<()> {
-        self.check_owner(descriptor_index, caller)?;
+        let descriptor_index = self.slot_of(descriptor_index, caller)?;
         let descriptor = self
             .descriptors
             .get(descriptor_index)

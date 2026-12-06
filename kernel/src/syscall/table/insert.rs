@@ -27,26 +27,19 @@ impl SyscallTable {
     }
 
     pub(crate) fn insert(&mut self, descriptor: Descriptor) -> Result<usize> {
-        // Read before the slot takes ownership: the mask is the variant's
-        // meaning, and the variant is moved into the table below.
+        // Read before the slot takes ownership: the mask and the owner are
+        // the variant's meaning, and the variant moves into the table below.
         let mask = default_rights(&descriptor);
-        for (index, slot) in self.descriptors.iter_mut().enumerate() {
-            if slot.is_none() {
-                *slot = Some(descriptor);
-                // A fresh descriptor starts with no flags.  The cell may hold
-                // a previous occupant's byte, and a new handle that inherited
-                // one would be a descriptor closed on an exec it never asked
-                // to be.
-                self.descriptor_flags[index] = 0;
-                // The mask the variant's own meaning gives it: a file's from
-                // the open's flags, a service's read, and everything else the
-                // full set, because a variant with no narrower meaning hands
-                // the holder what it always could do.
-                self.descriptor_rights[index] = mask;
-                return Ok(index);
-            }
-        }
-        Err(Error::OutOfMemory)
+        let owner = handle_owner(&descriptor);
+        let caller = (owner != crate::programs::BOOT_PROCESS).then_some(owner);
+        let (number, slot) = self.reserve(caller)?;
+        self.descriptors[slot] = Some(descriptor);
+        // A fresh descriptor starts with no flags.  The cell may hold a
+        // previous occupant's byte, and a new handle that inherited one would
+        // be a descriptor closed on an exec it never asked to be.
+        self.descriptor_flags[slot] = 0;
+        self.descriptor_rights[slot] = mask;
+        Ok(number)
     }
 
     /// Register one end of a pipe and answer its descriptor.
@@ -140,5 +133,28 @@ impl SyscallTable {
         owner: u32,
     ) -> Result<usize> {
         self.insert(Descriptor::LocalListener { name, owner })
+    }
+}
+
+/// The process a new handle belongs to, read before the handle is moved in.
+fn handle_owner(descriptor: &Descriptor) -> u32 {
+    match descriptor {
+        Descriptor::File { owner, .. }
+        | Descriptor::Pipe { owner, .. }
+        | Descriptor::UdpSocket { owner, .. }
+        | Descriptor::TcpListener { owner, .. }
+        | Descriptor::TcpStream { owner, .. }
+        | Descriptor::Local { owner, .. }
+        | Descriptor::LocalListener { owner, .. }
+        | Descriptor::Event { owner, .. }
+        | Descriptor::Timer { owner, .. }
+        | Descriptor::Signal { owner, .. }
+        | Descriptor::Epoll { owner, .. }
+        | Descriptor::Mq { owner, .. }
+        | Descriptor::Raw { owner, .. }
+        | Descriptor::DccpBound { owner, .. }
+        | Descriptor::DccpListener { owner, .. }
+        | Descriptor::DccpConnection { owner, .. }
+        | Descriptor::Service { owner, .. } => *owner,
     }
 }

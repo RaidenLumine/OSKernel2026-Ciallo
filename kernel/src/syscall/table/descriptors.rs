@@ -15,22 +15,24 @@ impl SyscallTable {
     /// Refused for a descriptor another process opened: a `Close` a program did
     /// not own would end a reader's wait in a process it never touched, which
     /// is the same cross-process reach a bad pointer would give it.
-    pub fn close_for(&mut self, descriptor: usize, caller: Option<u32>) -> Result<()> {
-        self.check_owner(descriptor, caller)?;
-        let slot = self
+    pub fn close_for(&mut self, number: usize, caller: Option<u32>) -> Result<()> {
+        let slot = self.slot_of(number, caller)?;
+        let taken = self
             .descriptors
-            .get_mut(descriptor)
-            .ok_or(Error::InvalidArgument)?;
-        let taken = slot.take().map(|_| ()).ok_or(Error::InvalidArgument);
+            .get_mut(slot)
+            .ok_or(Error::InvalidArgument)?
+            .take()
+            .ok_or(Error::InvalidArgument);
         // The flags are the descriptor's, so closing it clears them.  A slot
         // that kept them would hand the next occupant an `FD_CLOEXEC` nobody
         // set, which `insert` also guards against and this makes redundant
         // rather than merely unlikely.
-        self.descriptor_flags[descriptor] = 0;
+        self.descriptor_flags[slot] = 0;
         // The rights go with the slot, for the reason the flags do: a number
         // a later open reuses must not arrive carrying a stranger's mask.
-        self.descriptor_rights[descriptor] = 0;
-        taken
+        self.descriptor_rights[slot] = 0;
+        self.clear_number(caller, number);
+        taken.map(|_| ())
     }
 
     /// Close a descriptor with no ownership check.
@@ -38,8 +40,18 @@ impl SyscallTable {
     /// The kernel's own release paths, which already know whose slot they are
     /// taking: `release_owned` walks by owner and the pipe's error path closes
     /// a descriptor it just made.
-    pub fn close(&mut self, descriptor: usize) -> Result<()> {
-        self.close_for(descriptor, None)
+    pub fn close(&mut self, slot: usize) -> Result<()> {
+        // The kernel-side close names a slot, not a process's number.  Find
+        // who owns it so the owner's number is cleared too: a slot whose
+        // number entry survives a close would make the next open hand back
+        // a number the process still thinks is in use.
+        let caller = self
+            .owner_of(slot)
+            .filter(|owner| *owner != crate::programs::BOOT_PROCESS)
+            .map(Some)
+            .unwrap_or(None);
+        let number = self.number_of(caller, slot).unwrap_or(slot);
+        self.close_for(number, caller)
     }
 
     /// The number of descriptors in use, for a boot line that reports it.
@@ -65,15 +77,19 @@ impl SyscallTable {
     /// it.
     pub fn close_on_exec(&mut self, owner: u32) -> usize {
         let mut closed = 0;
-        for index in 0..MAX_DESCRIPTORS {
-            if self.descriptor_flags[index] & fs_abi::FD_CLOEXEC as u8 == 0 {
+        for slot in 0..MAX_DESCRIPTORS {
+            if self.descriptor_flags[slot] & fs_abi::FD_CLOEXEC as u8 == 0 {
                 continue;
             }
-            if self.descriptors[index].is_none() || self.owner_of(index) != Some(owner) {
+            if self.descriptors[slot].is_none() || self.owner_of(slot) != Some(owner) {
                 continue;
             }
-            self.descriptors[index] = None;
-            self.descriptor_flags[index] = 0;
+            let caller = (owner != crate::programs::BOOT_PROCESS).then_some(owner);
+            if let Some(number) = self.number_of(caller, slot) {
+                self.clear_number(caller, number);
+            }
+            self.descriptors[slot] = None;
+            self.descriptor_flags[slot] = 0;
             closed += 1;
         }
         closed
@@ -91,12 +107,12 @@ impl SyscallTable {
     /// The owner is the caller's, not the original's: a descriptor a process
     /// duplicates is that process's, and a table that kept the original's owner
     /// would hand the copy to a process that no longer exists.
-    pub fn duplicate_for(&mut self, descriptor: usize, caller: Option<u32>) -> Result<usize> {
-        self.check_owner(descriptor, caller)?;
+    pub fn duplicate_for(&mut self, number: usize, caller: Option<u32>) -> Result<usize> {
+        let slot = self.slot_of(number, caller)?;
         let source = self
             .descriptors
-            .get(descriptor)
-            .and_then(|slot| slot.as_ref())
+            .get(slot)
+            .and_then(|cell| cell.as_ref())
             .ok_or(Error::InvalidArgument)?;
         let owner = caller.unwrap_or(crate::programs::BOOT_PROCESS);
         let copy = source.for_owner(owner);
@@ -105,7 +121,7 @@ impl SyscallTable {
         // narrowed from: a `Dup` of a read-only view would hand back the
         // writable right it was granted away from, measured by
         // `a_duplicate_copies_the_mask` failing with 3 where it wanted 1.
-        let mask = self.descriptor_rights[descriptor];
+        let mask = self.descriptor_rights[slot];
         self.insert_with_rights(copy, mask)
     }
 
@@ -124,48 +140,68 @@ impl SyscallTable {
     /// descriptor it asked about.
     pub fn duplicate_onto_for(
         &mut self,
-        descriptor: usize,
-        target: usize,
+        number: usize,
+        target_number: usize,
         caller: Option<u32>,
     ) -> Result<usize> {
-        self.check_owner(descriptor, caller)?;
-        if target >= MAX_DESCRIPTORS {
+        let slot = self.slot_of(number, caller)?;
+        if target_number >= MAX_DESCRIPTORS {
             return Err(Error::InvalidArgument);
         }
-        if target == descriptor {
-            return Ok(target);
+        if target_number == number {
+            return Ok(target_number);
         }
-        // The target is replaced, so it has to be the caller's own.  Not
-        // `check_owner`'s answer, which admits an ancestor's number: a child
-        // may read through what its parent opened, and that is no right to
-        // close it under the parent and leave its own copy in the slot.
-        if let Some(caller) = caller
-            && self.owner_of(target).is_some_and(|owner| owner != caller)
-        {
-            return Err(Error::InvalidArgument);
-        }
+        // The target is a number in the caller's table.  If it is free, a
+        // slot is taken for it here; if it is in use, that slot is replaced.
+        // Either way another process's number cannot name it: the caller's
+        // table has no entry for a number it does not own.
+        let target_slot = match self.slot_of(target_number, caller) {
+            Ok(existing) => existing,
+            Err(_) => {
+                let free = self
+                    .descriptors
+                    .iter()
+                    .position(Option::is_none)
+                    .ok_or(Error::OutOfMemory)?;
+                match caller {
+                    None | Some(crate::programs::BOOT_PROCESS) => {
+                        if free != target_number {
+                            return Err(Error::InvalidArgument);
+                        }
+                    }
+                    Some(pid) => {
+                        let table = self.numbers.entry(pid).or_insert([None; MAX_DESCRIPTORS]);
+                        if table[target_number].is_some() {
+                            return Err(Error::InvalidArgument);
+                        }
+                        table[target_number] = Some(free);
+                    }
+                }
+                free
+            }
+        };
         // Close what the target holds before the copy is made, so a table with
         // no free slot still succeeds: the slot the target occupied is the one
         // the copy goes into, which is what makes `Dup2` usable when the table
         // is full.
-        self.descriptors[target] = None;
-        self.descriptor_flags[target] = 0;
+        self.descriptors[target_slot] = None;
+        self.descriptor_flags[target_slot] = 0;
         let source = self
             .descriptors
-            .get(descriptor)
-            .and_then(|slot| slot.as_ref())
+            .get(slot)
+            .and_then(|cell| cell.as_ref())
             .ok_or(Error::InvalidArgument)?;
         let owner = caller.unwrap_or(crate::programs::BOOT_PROCESS);
-        self.descriptors[target] = Some(source.for_owner(owner));
+        self.descriptors[target_slot] = Some(source.for_owner(owner));
         // The copy carries the flags it was duplicated from: a caller that
         // marked a descriptor close-on-exec and then duplicated it to hand it
         // to a child's exec has marked both, which is what one handle means in
         // two slots.
-        self.descriptor_flags[target] = self.descriptor_flags[descriptor];
+        self.descriptor_flags[target_slot] = self.descriptor_flags[slot];
         // A duplicate is a copy and never a grant: it carries the mask it was
         // duplicated from, which is what one handle in two slots means.
-        self.descriptor_rights[target] = self.descriptor_rights[descriptor];
-        Ok(target)
+        self.descriptor_rights[target_slot] = self.descriptor_rights[slot];
+        Ok(target_number)
     }
 
     /// Duplicate a descriptor onto the lowest free number **at or above**
@@ -182,28 +218,48 @@ impl SyscallTable {
     /// hand back a descriptor the caller did not ask for.
     pub fn duplicate_from_for(
         &mut self,
-        descriptor: usize,
+        number: usize,
         floor: usize,
         caller: Option<u32>,
     ) -> Result<usize> {
-        self.check_owner(descriptor, caller)?;
+        let slot = self.slot_of(number, caller)?;
         if floor >= MAX_DESCRIPTORS {
             return Err(Error::InvalidArgument);
         }
         let source = self
             .descriptors
-            .get(descriptor)
-            .and_then(|slot| slot.as_ref())
+            .get(slot)
+            .and_then(|cell| cell.as_ref())
             .ok_or(Error::InvalidArgument)?;
         let owner = caller.unwrap_or(crate::programs::BOOT_PROCESS);
         let copy = source.for_owner(owner);
-        for (index, slot) in self.descriptors.iter_mut().enumerate().skip(floor) {
-            if slot.is_none() {
-                *slot = Some(copy);
-                return Ok(index);
+        let kernel = matches!(caller, None | Some(crate::programs::BOOT_PROCESS));
+        let free = if kernel {
+            self.descriptors
+                .iter()
+                .enumerate()
+                .skip(floor)
+                .find_map(|(index, cell)| cell.is_none().then_some(index))
+                .ok_or(Error::OutOfMemory)?
+        } else {
+            self.descriptors
+                .iter()
+                .position(Option::is_none)
+                .ok_or(Error::OutOfMemory)?
+        };
+        let placed = match caller {
+            None | Some(crate::programs::BOOT_PROCESS) => free,
+            Some(pid) => {
+                let table = self.numbers.entry(pid).or_insert([None; MAX_DESCRIPTORS]);
+                let placed = (floor..MAX_DESCRIPTORS)
+                    .find(|number| table[*number].is_none())
+                    .ok_or(Error::OutOfMemory)?;
+                table[placed] = Some(free);
+                placed
             }
-        }
-        Err(Error::OutOfMemory)
+        };
+        self.descriptors[free] = Some(copy);
+        Ok(placed)
     }
 
     /// Whether a descriptor names an open file, and if so the node.
@@ -215,13 +271,13 @@ impl SyscallTable {
     /// the handler names what it wants instead of reaching into a variant.
     pub(super) fn file_node(
         &self,
-        descriptor: usize,
+        number: usize,
         caller: Option<u32>,
     ) -> Result<&Arc<dyn fs::VNode>> {
-        self.check_owner(descriptor, caller)?;
+        let slot = self.slot_of(number, caller)?;
         let slot = self
             .descriptors
-            .get(descriptor)
+            .get(slot)
             .ok_or(Error::InvalidArgument)?
             .as_ref()
             .ok_or(Error::InvalidArgument)?;

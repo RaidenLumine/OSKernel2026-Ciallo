@@ -34,32 +34,123 @@ impl SyscallTable {
         }
     }
 
-    /// Whether `caller` may use `descriptor`, or the error to answer with.
+    /// The slot `number` names to this caller, or the error to answer with.
     ///
-    /// A descriptor belongs to the process that opened it, so another process
-    /// naming it is naming something that is not its own.  The answer is
-    /// `InvalidArgument` rather than `PermissionDenied`: the number is not a
-    /// **descriptor** to this caller at all, and the difference matters, a
-    /// caller told "denied" learns that the slot exists and can probe for
-    /// which numbers are in use.
+    /// RFC 0022 makes a number a process's: the caller's table is the only
+    /// route from a number to a slot, and a child's copy sits at the number
+    /// its parent held.  There is no ancestor rule to reach through, because
+    /// a number that is not in this caller's table names nothing to it.
+    /// `InvalidArgument` and not `PermissionDenied` for the same reason the
+    /// ownership check used: a caller told "denied" learns that the slot
+    /// exists and can probe which numbers are in use.
     ///
-    /// A caller with no pid is the kernel's own, which is allowed: the boot
-    /// reads a file through the table before any program exists.
-    pub(super) fn check_owner(&self, descriptor: usize, caller: Option<u32>) -> Result<()> {
-        let Some(caller) = caller else {
-            return Ok(());
-        };
-        match self.owner_of(descriptor) {
-            Some(owner) if owner == caller => Ok(()),
-            // A **child** may name a descriptor its ancestor opened, by the
-            // number the ancestor held.  `fork` copies the descriptor so the
-            // reference counts are right, and copies it into a free slot, so
-            // the copy is not at the number the parent had: without this the
-            // child would hold a descriptor it could not name, which is what a
-            // boot measured before this was added.
-            Some(owner) if crate::scheduler::is_ancestor_of(owner, caller) => Ok(()),
-            _ => Err(Error::InvalidArgument),
+    /// A caller with no pid, and the boot process, name slots directly.  The
+    /// kernel reads a file through the table before any program exists.
+    pub(super) fn slot_of(&self, number: usize, caller: Option<u32>) -> Result<usize> {
+        if number >= MAX_DESCRIPTORS {
+            return Err(Error::InvalidArgument);
         }
+        match caller {
+            None | Some(crate::programs::BOOT_PROCESS) => Ok(number),
+            Some(pid) => self
+                .numbers
+                .get(&pid)
+                .and_then(|table| table[number])
+                .filter(|slot| *slot < MAX_DESCRIPTORS && self.descriptors[*slot].is_some())
+                .ok_or(Error::InvalidArgument),
+        }
+    }
+
+    /// Clear one number from a caller's table, dropping an empty table.
+    pub(super) fn clear_number(&mut self, caller: Option<u32>, number: usize) {
+        let Some(pid) = caller.filter(|pid| *pid != crate::programs::BOOT_PROCESS) else {
+            return;
+        };
+        let Some(table) = self.numbers.get_mut(&pid) else {
+            return;
+        };
+        table[number] = None;
+        if table.iter().all(Option::is_none) {
+            self.numbers.remove(&pid);
+        }
+    }
+
+    /// The number a caller names `slot` by, if it does.
+    pub(super) fn number_of(&self, caller: Option<u32>, slot: usize) -> Option<usize> {
+        let pid = caller?;
+        if pid == crate::programs::BOOT_PROCESS {
+            return Some(slot);
+        }
+        self.numbers
+            .get(&pid)?
+            .iter()
+            .position(|entry| *entry == Some(slot))
+    }
+
+    /// Reserve a free slot and the caller's lowest free number for it.
+    ///
+    /// A new slot first, then a number: a table with a free number but no
+    /// free slot takes nothing, and the reverse leaves a number pointing at
+    /// no descriptor.  The boot process keeps naming slots directly.
+    pub(super) fn reserve(&mut self, caller: Option<u32>) -> Result<(usize, usize)> {
+        let slot = self
+            .descriptors
+            .iter()
+            .position(Option::is_none)
+            .ok_or(Error::OutOfMemory)?;
+        let number = match caller {
+            None | Some(crate::programs::BOOT_PROCESS) => slot,
+            Some(pid) => {
+                let table = self.numbers.entry(pid).or_insert([None; MAX_DESCRIPTORS]);
+                let number = table
+                    .iter()
+                    .position(Option::is_none)
+                    .ok_or(Error::OutOfMemory)?;
+                table[number] = Some(slot);
+                number
+            }
+        };
+        Ok((number, slot))
+    }
+
+    /// Install a descriptor at a caller-chosen number.
+    ///
+    /// `Dup2` and `fork` need this rather than [`Self::reserve`]: their number
+    /// is fixed by the call or by the parent's table.  A slot is still taken
+    /// from the machine-wide pool.
+    pub(super) fn install_at(
+        &mut self,
+        caller: Option<u32>,
+        number: usize,
+        descriptor: Descriptor,
+        rights: u32,
+    ) -> Result<()> {
+        if number >= MAX_DESCRIPTORS {
+            return Err(Error::InvalidArgument);
+        }
+        let slot = self
+            .descriptors
+            .iter()
+            .position(Option::is_none)
+            .ok_or(Error::OutOfMemory)?;
+        match caller {
+            None | Some(crate::programs::BOOT_PROCESS) => {
+                if number != slot {
+                    return Err(Error::InvalidArgument);
+                }
+            }
+            Some(pid) => {
+                let table = self.numbers.entry(pid).or_insert([None; MAX_DESCRIPTORS]);
+                if table[number].is_some() {
+                    return Err(Error::InvalidArgument);
+                }
+                table[number] = Some(slot);
+            }
+        }
+        self.descriptors[slot] = Some(descriptor);
+        self.descriptor_flags[slot] = 0;
+        self.descriptor_rights[slot] = rights;
+        Ok(())
     }
 
     /// Copy every descriptor `parent` holds to `child`, answering how many.
@@ -73,44 +164,34 @@ impl SyscallTable {
     /// Answers the count so the boot can report it; `0` for a parent with
     /// nothing open.
     pub(crate) fn inherit(&mut self, parent: u32, child: u32) -> usize {
-        // Collected first: `insert` borrows the array mutably while the
-        // sources are read from it.
+        // Collected first: `install_at` borrows the table mutably while the
+        // sources are read from it.  The parent's numbers, not its slots, are
+        // what the child must inherit, because a number is a process's.
         let mut inherited = alloc::vec::Vec::new();
-        for (index, slot) in self.descriptors.iter().enumerate() {
-            if let Some(descriptor) = slot
-                && let Descriptor::File { owner, .. }
-                | Descriptor::Pipe { owner, .. }
-                | Descriptor::UdpSocket { owner, .. }
-                | Descriptor::TcpListener { owner, .. }
-                | Descriptor::TcpStream { owner, .. }
-                | Descriptor::Local { owner, .. }
-                | Descriptor::LocalListener { owner, .. }
-                | Descriptor::Event { owner, .. }
-                | Descriptor::Timer { owner, .. }
-                | Descriptor::Signal { owner, .. }
-                | Descriptor::Epoll { owner, .. }
-                | Descriptor::Mq { owner, .. }
-                | Descriptor::Raw { owner, .. }
-                | Descriptor::DccpBound { owner, .. }
-                | Descriptor::DccpListener { owner, .. }
-                | Descriptor::DccpConnection { owner, .. }
-                | Descriptor::Service { owner, .. } = descriptor
-                && *owner == parent
-            {
+        if let Some(table) = self.numbers.get(&parent) {
+            for (number, slot) in table.iter().enumerate() {
+                let Some(slot) = *slot else {
+                    continue;
+                };
+                let Some(descriptor) = self.descriptors[slot].as_ref() else {
+                    continue;
+                };
                 // The mask travels with the copy, for `duplicate_for`'s
-                // reason: `insert` would derive the wider default from the
-                // variant and hand a child a right its parent had been
-                // granted away from.
+                // reason: deriving the variant's default would hand a child
+                // a right its parent had been granted away from.
                 inherited.push((
-                    index,
+                    number,
                     descriptor.for_owner(child),
-                    self.descriptor_rights[index],
+                    self.descriptor_rights[slot],
                 ));
             }
         }
         let mut copied = 0;
-        for (_, descriptor, mask) in inherited {
-            if self.insert_with_rights(descriptor, mask).is_ok() {
+        for (number, descriptor, mask) in inherited {
+            if self
+                .install_at(Some(child), number, descriptor, mask)
+                .is_ok()
+            {
                 copied += 1;
             } else {
                 // The table is full.  What was copied stays and the count says
@@ -133,19 +214,16 @@ impl SyscallTable {
     /// are in use.
     #[cfg(target_os = "none")]
     #[cfg(target_os = "none")]
-    pub(crate) fn take_owned(
-        &mut self,
-        descriptor: usize,
-        caller: Option<u32>,
-    ) -> Result<Descriptor> {
-        if self.check_owner(descriptor, caller).is_err() {
-            return Err(Error::InvalidArgument);
-        }
-        self.descriptors
-            .get_mut(descriptor)
+    pub(crate) fn take_owned(&mut self, number: usize, caller: Option<u32>) -> Result<Descriptor> {
+        let slot = self.slot_of(number, caller)?;
+        let taken = self
+            .descriptors
+            .get_mut(slot)
             .ok_or(Error::InvalidArgument)?
             .take()
-            .ok_or(Error::InvalidArgument)
+            .ok_or(Error::InvalidArgument)?;
+        self.clear_number(caller, number);
+        Ok(taken)
     }
 
     /// Release everything `owner` still holds, answering how many were closed.
@@ -201,6 +279,8 @@ impl SyscallTable {
         for name in names {
             crate::local::release(name.as_bytes());
         }
+        // The process is gone, so no number of its may name a slot again.
+        self.numbers.remove(&owner);
         released
     }
 }

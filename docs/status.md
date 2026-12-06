@@ -74,27 +74,19 @@ fixed and host-tested; the [device
 lifecycle](roadmap.md#the-device-lifecycle-which-no-level-names) carries them.
 This section is the record of what a contributor reported and what closed it.
 
-**Open, and reproduced.**
-
-- **A child's `Close` of an inherited number closes its parent's slot.**  A
-  `fork` copies each descriptor into a free slot, so the copy is not at the
-  number the child knows, and `check_owner` lets a child name what an ancestor
-  opened.  A `Close` through that rule takes the ancestor's slot and leaves the
-  child's copy open.  The two halves are both recorded decisions, so which one
-  gives way is an RFC's question and not a fix's.
-
-  Reproduced in every boot that reached the probe: 10 of 10 on riscv64, 10 of
-  10 on aarch64 and 9 of 9 on x86_64 (a tenth boot did not reach it).  The
-  probe forks a child that closes a descriptor it inherited, and the parent's
-  own `Close` of the same number then answers `0xffffffffffffffff`.  With a
-  child that only exits, the same `Close` answers zero in every one of them.
-  The lines are `PROBE T5 parent close of same fd` in the audit's evidence
-  archive, at 308, 243 and 278 of `evidence/base/<machine>/suite00-run01.log`
-  in that order of machines, and 18, 264 and 147 of its statistics file.
-  RFC 0022 records the accepted decision; the code that closes the defect
-  has not landed yet.
-
 **Fixed.**
+
+- **A child's `Close` of an inherited number closed its parent's slot.**
+  RFC 0022 made a number a process's.  The registry keeps a per-pid table
+  from number to slot, `fork` copies the parent's numbers into the child's
+  table, one `slot_of` translates every lookup, and the ancestor rule is
+  gone.  Before the change the audit's T5 probe closed the parent's slot
+  in 10 of 10 boots on riscv64, 10 of 10 on aarch64 and 9 of 9 on x86_64.
+  A boot step in `init` now closes the copy, writes through the parent's
+  number and reads end of file; host tests cover the translation, a number
+  freed in one process only, and a full table taking nothing.  The step is
+  required on all four machines.  Without the fix the x86_64 boot printed
+  no such line and `init` exited 200 at the parent's write.
 
 - **Sixteen defects an outside audit found, none of which a gate could see.**
   Each is named at the code that changed, and the list is here because what
