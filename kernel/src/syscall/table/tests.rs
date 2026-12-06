@@ -4021,6 +4021,11 @@ mod rights_tests {
 
     /// A node a `File` descriptor can hold, from the synthetic volume every
     /// test here builds.
+    /// `rights_at` names a slot; these tests hold numbers, so translate first.
+    fn mask_of(table: &SyscallTable, number: usize, owner: u32) -> Option<u32> {
+        table.rights_at(table.slot_of(number, Some(owner)).ok()?)
+    }
+
     fn a_node() -> Arc<dyn fs::VNode> {
         fs::StaticFileSystem::with_entries(
             "rights",
@@ -4100,7 +4105,7 @@ mod rights_tests {
             })
             .expect("insert");
         assert_eq!(
-            table.rights_at(descriptor),
+            mask_of(&table, descriptor, 1),
             Some(rights::HANDLE_RIGHT_READ | rights::HANDLE_RIGHT_WRITE)
         );
         // The narrowing's shape in the tree is the move's: the donor builds a
@@ -4118,7 +4123,10 @@ mod rights_tests {
                 rights::HANDLE_RIGHT_READ,
             )
             .expect("insert");
-        assert_eq!(table.rights_at(narrowed), Some(rights::HANDLE_RIGHT_READ));
+        assert_eq!(
+            mask_of(&table, narrowed, 2),
+            Some(rights::HANDLE_RIGHT_READ)
+        );
     }
 
     /// Every way a handle multiplies is a copy rather than a grant.
@@ -4143,14 +4151,14 @@ mod rights_tests {
             .expect("insert");
         let copy = table.duplicate_for(narrowed, Some(1)).expect("duplicate");
         assert_eq!(
-            table.rights_at(copy),
+            mask_of(&table, copy, 1),
             Some(rights::HANDLE_RIGHT_READ),
             "a duplicate never widens"
         );
         let onto = table
             .duplicate_onto_for(narrowed, copy + 1, Some(1))
             .expect("duplicate onto");
-        assert_eq!(table.rights_at(onto), Some(rights::HANDLE_RIGHT_READ));
+        assert_eq!(mask_of(&table, onto, 1), Some(rights::HANDLE_RIGHT_READ));
     }
 
     /// A fork's copy carries the mask too: `inherit` goes through `insert`,
@@ -4206,8 +4214,9 @@ mod rights_tests {
                 owner: 1,
             })
             .expect("insert");
+        let slot = table.slot_of(descriptor, Some(1)).expect("slot");
         table.close_for(descriptor, Some(1)).expect("close");
-        assert_eq!(table.rights_at(descriptor), None);
+        assert_eq!(table.rights_at(slot), None);
     }
 
     /// A moved handle installed with an explicit mask carries that mask, not
@@ -4227,7 +4236,50 @@ mod rights_tests {
         let number = table
             .insert_with_rights(descriptor, rights::HANDLE_RIGHT_READ)
             .expect("insert");
-        assert_eq!(table.rights_at(number), Some(rights::HANDLE_RIGHT_READ));
+        assert_eq!(mask_of(&table, number, 2), Some(rights::HANDLE_RIGHT_READ));
+    }
+
+    /// An explicit mask lands on the slot the number resolves to, not on the
+    /// slot whose index happens to equal the number.  Two processes name
+    /// their first open zero, so the second one's number does not.
+    #[test]
+    fn an_install_with_rights_uses_the_resolved_slot() {
+        let mut table = SyscallTable::new();
+        let wide = table
+            .insert(Descriptor::File {
+                node: a_node(),
+                readable: true,
+                writable: true,
+                offset: 0,
+                path: alloc::string::String::from("/wide"),
+                owner: 1,
+            })
+            .expect("wide insert");
+        let wide_slot = table.slot_of(wide, Some(1)).expect("wide slot");
+        let narrow = table
+            .insert_with_rights(
+                Descriptor::File {
+                    node: a_node(),
+                    readable: true,
+                    writable: true,
+                    offset: 0,
+                    path: alloc::string::String::from("/narrow"),
+                    owner: 2,
+                },
+                rights::HANDLE_RIGHT_READ,
+            )
+            .expect("narrow insert");
+        let narrow_slot = table.slot_of(narrow, Some(2)).expect("narrow slot");
+        assert_ne!(wide_slot, narrow_slot, "the slots are distinct");
+        assert_eq!(
+            table.rights_at(narrow_slot),
+            Some(rights::HANDLE_RIGHT_READ)
+        );
+        assert_eq!(
+            table.rights_at(wide_slot),
+            Some(rights::HANDLE_RIGHT_READ | rights::HANDLE_RIGHT_WRITE),
+            "the narrow install must not overwrite the wide slot's mask"
+        );
     }
 }
 

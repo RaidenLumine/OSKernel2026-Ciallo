@@ -21,9 +21,16 @@ impl SyscallTable {
         descriptor: Descriptor,
         rights: u32,
     ) -> Result<usize> {
-        let index = self.insert(descriptor)?;
-        self.descriptor_rights[index] = rights;
-        Ok(index)
+        let owner = handle_owner(&descriptor);
+        let caller = (owner != crate::programs::BOOT_PROCESS).then_some(owner);
+        let number = self.insert(descriptor)?;
+        // `insert` answers a number, and the rights sit beside a slot.  A
+        // process whose table has diverged from the pool has a number that is
+        // not its slot, so writing the grant beside the number would give it
+        // to whichever descriptor happens to hold that slot.
+        let slot = self.slot_of(number, caller)?;
+        self.descriptor_rights[slot] = rights;
+        Ok(number)
     }
 
     pub(crate) fn insert(&mut self, descriptor: Descriptor) -> Result<usize> {
