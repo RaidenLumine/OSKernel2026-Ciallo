@@ -21,12 +21,16 @@
 # The patterns that matter are extension and directory-name patterns (`*.log`,
 # `*.o`, `*.d`, `__pycache__/`), and git applies those at every depth from the
 # file that states them.  A copy in each crate would be fourteen copies of a rule
-# that already fires, and each copy is a file someone has to keep in step.  What
-# a second `.gitignore` buys is a rule scoped to one directory, and this tree has
-# no artifact scoped to one directory: cargo writes one `target/` at the root.
+# that already fires, and each copy is a file someone has to keep in step.
 #
-# So the question "does the ignore set still describe the tree" is asked once,
-# here, over the whole repository.
+# A second `.gitignore` is now allowed only for an artifact written in that
+# directory alone; RFC 0023 records why.  A root pattern copied into one is
+# still drift, so the third check refuses it.  cargo writes one `target/` at
+# the root, and that rule belongs here.
+#
+# The question "does the ignore set still describe the tree" is asked over the
+# whole repository here, and the local question is asked at the file that
+# answers it.
 #
 # That the patterns are *complete*.  A build product nobody has written a rule
 # for is invisible to the second check, because git has nothing to compare it
@@ -43,6 +47,9 @@ set -eu
 cd "$(dirname "$0")/.."
 
 GIT="${GIT:-git}"
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT INT TERM
 
 # Extensions and names a build of this tree writes.  Each is the output of a
 # command the gates run, and the list is closed on purpose: a new entry is a new
@@ -96,4 +103,94 @@ if [ -n "$tracked_products" ]; then
     exit 1
 fi
 
-printf 'check-repo-integrity: nothing ignored is tracked, no build product is tracked\n'
+# Check three: a nested ignore list is local.
+#
+# A nested list may add a rule for an artifact its directory writes, but it
+# may not repeat a root rule or override one with a negation.  The question
+# is asked with a root-only git view, so the nested file being inspected
+# cannot answer for itself.  RFC 0023 records the decision and its reason.
+"$GIT" ls-files | python3 - "$work" "$GIT" <<'PY'
+import os
+import re
+import subprocess
+import sys
+
+work, git = sys.argv[1], sys.argv[2]
+root_view = os.path.join(work, "root-only")
+os.mkdir(root_view)
+with open(".gitignore", "rb") as src:
+    data = src.read()
+with open(os.path.join(root_view, ".gitignore"), "wb") as dst:
+    dst.write(data)
+subprocess.run([git, "init", "-q"], cwd=root_view, check=True)
+
+wildcard = re.compile(r"(?:\*+|\?+|\[[^\]]*\])+")
+
+
+def probe_for(pattern):
+    # A representative path for an ordinary ignore pattern.
+    p = pattern.strip()
+    if p.startswith("/"):
+        p = p[1:]
+    if p.endswith("/"):
+        return p + "probe"
+    match = wildcard.search(p)
+    if match:
+        return p[: match.start()] + "probe" + p[match.end() :]
+    return p
+
+
+problems = []
+tracked = subprocess.check_output([git, "ls-files"], text=True).splitlines()
+for ignore_file in tracked:
+    if not ignore_file.endswith("/.gitignore"):
+        continue
+    directory = os.path.dirname(ignore_file)
+    kept = 0
+    with open(ignore_file, encoding="utf-8") as handle:
+        for lineno, raw in enumerate(handle, 1):
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("!"):
+                problems.append(
+                    "%s:%d: nested ignore rule is a negation: %s"
+                    % (ignore_file, lineno, line)
+                )
+                continue
+            probe = os.path.join(directory, probe_for(line))
+            result = subprocess.run(
+                [git, "-C", root_view, "check-ignore", "-q", "--no-index", probe]
+            )
+            if result.returncode not in (0, 1):
+                problems.append(
+                    "%s:%d: cannot check pattern %s" % (ignore_file, lineno, line)
+                )
+                continue
+            if result.returncode == 0:
+                problems.append(
+                    "%s:%d: pattern %s is already covered by the root ignore list"
+                    % (ignore_file, lineno, line)
+                )
+                continue
+            kept += 1
+    if kept == 0:
+        problems.append("%s: no pattern local to this directory" % ignore_file)
+
+if problems:
+    print("check-repo-integrity: nested ignore list is not local:", file=sys.stderr)
+    for problem in problems:
+        print("  " + problem, file=sys.stderr)
+    print(
+        "\nA nested list is for artifacts only that directory writes.",
+        file=sys.stderr,
+    )
+    print(
+        "Delete a root rule here; keep only patterns the root list does not apply.",
+        file=sys.stderr,
+    )
+    print("See RFC 0023 for the decision.", file=sys.stderr)
+    sys.exit(1)
+PY
+
+printf 'check-repo-integrity: nothing ignored is tracked, no build product is tracked, no root rule is copied\n'

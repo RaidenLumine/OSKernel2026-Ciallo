@@ -1,6 +1,6 @@
 # RFC 0023: Let a directory keep its own ignore list
 
-- **Status:** Accepted
+- **Status:** Implemented
 - **Author(s):** Raiden Lumine <2557597107@qq.com>
 - **Date:** 2026-12-08
 - **Supersedes:** none
@@ -110,3 +110,12 @@ git view.  Against PR #4's current file it fails on `.rag/`, `.env`,
 `*.db*` remains.  The full `sh scripts/verify.sh p3` runs that gate, so a
 nested rule that copies a root rule cannot land.  No boot line or syscall
 number changes, so no new machine evidence is required.
+
+## Implementation
+
+- `.gitignore` now states the split between global and local rules and points
+  at this RFC.
+- `scripts/check-repo-integrity.sh` asks the third question with a root-only
+  git view and reports the file, line and pattern when a nested list copies a
+  root rule or adds a negation.
+- `sh scripts/check-rfcs.sh --record` moves the index row to Implemented.

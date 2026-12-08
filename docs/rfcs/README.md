@@ -140,7 +140,7 @@ its status says which of the two happened.
 | [0020](0020-mount-a-volume-the-machine-found-after-it-booted.md) | Implemented | Mount a volume the machine found after it booted |
 | [0021](0021-persist-the-audit-ring-into-a-mounted-file.md) | Implemented | Persist the audit ring into a mounted file |
 | [0022](0022-say-whose-number-a-descriptor-is.md) | Implemented | Say whose number a descriptor is |
-| [0023](0023-let-a-directory-keep-its-own-ignore-list.md) | Accepted | Let a directory keep its own ignore list |
+| [0023](0023-let-a-directory-keep-its-own-ignore-list.md) | Implemented | Let a directory keep its own ignore list |
 <!-- rfcs-table:end -->
 
 The table is generated from the documents between the two markers above.  Each
