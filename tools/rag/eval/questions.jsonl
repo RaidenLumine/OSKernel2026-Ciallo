@@ -1,0 +1,20 @@
+{"q":"user_range 如何校验用户指针？","expect":["kernel/src/address_space/mod.rs"]}
+{"q":"exec 为什么清 image state？","expect":["kernel/src/scheduler/task.rs","kernel/src/scheduler/core/life.rs","kernel/src/scheduler/mod.rs"]}
+{"q":"descriptor 编号为什么按进程区分？","expect":["docs/rfcs/0022-say-whose-number-a-descriptor-is.md","kernel/src/syscall/table/ownership.rs"]}
+{"q":"x86_64 gate 期望的 mount 行是什么？","expect":["tools/xtask/src/gate/expected/required/x86_64.rs"]}
+{"q":"PyroFS 的两阶段提交在哪里？","expect":["fs/src/pyrofs/"]}
+{"q":"partition table 解析在哪个文件？","expect":["fs/src/partition.rs"]}
+{"q":"DCCP 连接表怎么组织？","expect":["net/src/dccp/"]}
+{"q":"TLS 1.3 handshake 在哪里实现？","expect":["net/src/tls.rs","net/src/x509.rs"]}
+{"q":"xHCI event ring 怎么消费？","expect":["kernel/src/xhci/","drivers/usb/xhci/"]}
+{"q":"btrfs 写 extent 的 RFC 是哪篇？","expect":["docs/rfcs/0012-let-btrfs-write-into-an-uncompressed-extent.md","fs/src/btrfs/"]}
+{"q":"erofs 怎么写 flat volume？","expect":["fs/src/erofs/","docs/rfcs/0009-let-erofs-write-on-the-volumes-it-can-read.md"]}
+{"q":"scheduler preempt 在哪里？","expect":["kernel/src/scheduler/"]}
+{"q":"frame pool 如何分配物理页？","expect":["memory/src/"]}
+{"q":"syscall table 如何分发？","expect":["kernel/src/syscall/"]}
+{"q":"init 程序启动时做什么？","expect":["apps/init/"]}
+{"q":"shell 的重定向怎么解析？","expect":["apps/shell/"]}
+{"q":"service manager 如何重启服务？","expect":["apps/service_manager/"]}
+{"q":"ACPI MADT 和 IOAPIC 在哪里解析？","expect":["arch/x86_64/"]}
+{"q":"GICv3 ITS 在哪里初始化？","expect":["arch/aarch64/"]}
+{"q":"RISC-V SBI console 怎么输出？","expect":["arch/riscv64/"]}

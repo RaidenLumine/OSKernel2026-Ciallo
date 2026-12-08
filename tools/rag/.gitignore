@@ -1,0 +1,4 @@
+# The SQLite index files rag.py writes when --db names a path here.
+*.db
+*.db-wal
+*.db-shm

@@ -193,7 +193,7 @@ inside `arch/` and on their own.
 
 ### The kernel and the image
 
-| crate | what it is |
+| crate / tool | what it is |
 |---|---|
 | `kernel` | boot, scheduler, processes, COW, pipes, the address space, the syscall registry, device discovery |
 | `bootloader` | the image entry: one symbol, a panic handler, and `kernel_main` |
@@ -201,6 +201,7 @@ inside `arch/` and on their own.
 | `shell` | the second program: a command loop over the console, with quoting, both redirections, a pipe, history, an environment and a prompt |
 | `service_manager` | the supervisor: starts the service `init` declares, answers its announcement, restarts it under a bounded policy, and gives up on the record |
 | `xtask` | the build and the gate |
+| `rag` | the hybrid code-search tool under `tools/rag` (Python; not a crate) |
 
 ---
 

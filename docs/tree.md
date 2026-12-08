@@ -73,7 +73,7 @@ protofire/
 ├── docs/            the documents: status, roadmap, architecture,
 │                    parity, async_io, rfcs/, fmts/, this file
 ├── scripts/         the gates: verify.sh, the checks, the baselines
-├── tools/           xtask, the build tool
+├── tools/           xtask, the build tool; rag, hybrid code search
 ├── vendor/           the registry's sources, so `--offline` means something
 ├── certs/           trust anchors
 └── LICENSES/
@@ -176,9 +176,10 @@ bounded policy, and gives up on the record.
 The parts that exist for the tree rather than in it.  `docs/` carries what
 is true and why: the status census, the roadmap, the architecture
 argument, the parity record, the async_io review, and `fmts/`, the
-formats other code is written against.  `scripts/` carries the gates, and
-`tools/xtask` is the build tool that drives them.  `certs/` holds the
-trust anchors; `LICENSES/` the licence texts.
+formats other code is written against.  `scripts/` carries the gates;
+`tools/xtask` is the build tool that drives them, and `tools/rag` is the
+hybrid code-search tool a reader uses against the tree, not a gate.  `certs/`
+holds the trust anchors; `LICENSES/` the licence texts.
 
 ## Where the truth goes from here
 
