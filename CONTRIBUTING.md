@@ -239,9 +239,23 @@ argue in, and the artifact in the one the tree reads.
 ## Becoming a maintainer
 
 [`MAINTAINERS`](MAINTAINERS) names one person for the whole tree today.  That is
-a fact about the tree's age, not a rule about who may join.
+a fact about the tree's age, not a rule about who may join.  There are two
+paths, because owning a path one change creates and joining an area that
+already has an owner ask different questions.
+[`RFC 0024`](docs/rfcs/0024-let-the-author-of-a-new-area-maintain-it.md) is the
+record of why they are separate.
 
-A contributor becomes a maintainer of a subsystem when all three hold:
+**A new area** is a directory, or a bounded set of files with a coherent
+purpose, that one change creates and that no existing entry names more
+specifically than the whole-tree fallback.  Its author is its maintainer if
+the author agrees.  The introducing change adds the `M:`, `F:` and `T:` lines
+that name the person, the paths and the area's relation to the gate.  An
+existing maintainer accepts the change under the normal review rule, and no
+other maintainer objects within seven days.  A new directory inside an
+existing subsystem is not a new area; neither is a split of an existing
+entry.  Those use the path below.
+
+**An existing subsystem** has a maintainer when all three hold:
 
 - they have landed **three changes** to it that a reviewer did not have to
   rewrite, which is the only measure of judgement this tree has;
