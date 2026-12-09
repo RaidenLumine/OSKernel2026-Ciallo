@@ -23,7 +23,8 @@
 #
 # Adding an entry: name the paths, name the person, and do not invent a role
 # you have not agreed to.  An entry that names nobody is worse than no entry:
-# it reads as coverage and answers nothing.
+# it reads as coverage and answers nothing.  A new area follows RFC 0024; an
+# existing area follows CONTRIBUTING's "Becoming a maintainer".
 
 THE WHOLE TREE
 M: Raiden Lumine <2557597107@qq.com>
@@ -84,6 +85,13 @@ F: tools/xtask/
 F: justfile
 T: what "green" means.  A gate that accepts more than it did yesterday is a
    change to this entry, not to the code it was written for
+
+RAG CODE SEARCH
+M: yeyu <2969033575@qq.com>
+F: tools/rag/
+T: the Python indexer, MCP server, eval questions and tests under tools/rag.
+   A change here is reviewed by the tool's maintainer; the tool is a reader
+   of the tree, not part of the gate
 
 DOCUMENTATION
 M: Raiden Lumine <2557597107@qq.com>
