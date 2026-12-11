@@ -142,6 +142,7 @@ its status says which of the two happened.
 | [0022](0022-say-whose-number-a-descriptor-is.md) | Implemented | Say whose number a descriptor is |
 | [0023](0023-let-a-directory-keep-its-own-ignore-list.md) | Implemented | Let a directory keep its own ignore list |
 | [0024](0024-let-the-author-of-a-new-area-maintain-it.md) | Implemented | Let the author of a new area maintain it |
+| [0025](0025-return-the-prose-to-cc-by-sa-4.0.md) | Implemented | Return the prose to CC BY-SA 4.0 |
 <!-- rfcs-table:end -->
 
 The table is generated from the documents between the two markers above.  Each
