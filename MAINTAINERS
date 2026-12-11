@@ -99,5 +99,5 @@ F: docs/
 F: README.md
 F: CONTRIBUTING.md
 F: AGENTS.md
-T: the prose, under CC BY 4.0, except `docs/fmts/` which other code is written
+T: the prose, under CC BY-SA 4.0, except `docs/fmts/` which other code is written
    against and changes with the code it constrains

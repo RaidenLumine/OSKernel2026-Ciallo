@@ -212,7 +212,7 @@ and a formatter reformatted is not: `cargo fmt` and `clippy` are part of the
 build, not collaborators.
 
 **Your contribution lands under this tree's licences.**  Code under Apache-2.0,
-prose under CC BY 4.0, as [`NOTICE`](NOTICE) states.  There is no separate
+prose under CC BY-SA 4.0, as [`NOTICE`](NOTICE) states.  There is no separate
 agreement to sign and no copyright assignment to make.
 
 Trailers come last, after one blank line, in the order the table lists them.
