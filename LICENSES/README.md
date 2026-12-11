@@ -4,8 +4,9 @@ Two licences cover this tree, and which one applies depends on what the file is.
 
 - **Source code**, every `.rs`, `.S`, `.ld`, `Cargo.toml`, `justfile` and
   script, is [Apache-2.0](Apache-2.0.txt).
-- **Prose**, every `.md`, this file included, is
-  [CC BY-SA 4.0](CC-BY-SA-4.0.txt).
+- **Prose this tree wrote**, every `.md`, this file included, is
+  [CC BY-SA 4.0](CC-BY-SA-4.0.txt).  The `.md` files under `vendor/` are
+  third-party crate documents and keep their own licences.
 - **The certificate fixtures under `certs/`** are under whatever their own
   files state.
 
