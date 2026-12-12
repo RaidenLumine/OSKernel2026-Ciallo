@@ -98,6 +98,26 @@ number is a change that argues for it in the baseline's own prose.
 - **How is participation expected to go?**
   [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md).
 
+## Contest submission
+
+This copy of the tree is the submission for the 2026 OS Kernel contest,
+middle-west and south China regional track.
+
+- Design and analysis: [docs/contest/design-and-analysis.md](docs/contest/design-and-analysis.md).
+- AI tool statement: [docs/contest/ai-usage.md](docs/contest/ai-usage.md).
+- Build environment: [Dockerfile](Dockerfile).
+- Build entry point: [Makefile](Makefile), whose `all` target produces the
+  `kernel-rv` and `kernel-la` ELFs the runner requires.  The LoongArch image
+  is a placeholder; the design document states the limit.
+- Demo video: to be uploaded to Baidu Netdisk.  The share link and extraction
+  code will be inserted here before submission.
+- Contest test-platform result record: to be inserted here after the first
+  complete functional and performance run.
+
+The clone the runner makes has no hidden files.  The Makefile restores the
+cargo configuration from `cargo-config.toml` and the vendor checksums from
+`vendor-checksums/` before it builds.
+
 ## Licence
 
 Source code is Apache-2.0; prose is CC BY-SA 4.0.  [`LICENSES/README.md`](LICENSES/README.md)

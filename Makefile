@@ -1,0 +1,60 @@
+# File: Makefile
+# Purpose: The build entry point used by the OS-kernel contest runner.
+#
+# The runner clones the repository, drops every hidden file and directory, and
+# runs `make all` in the root.  This tree keeps two things in hidden paths that
+# a build needs: the cargo target configuration and the checksum files cargo
+# uses to trust `vendor/`.  `prepare` restores both from non-hidden copies.
+# Nothing here needs `just`, a network connection, or an installed cargo cache.
+#
+# `kernel-rv` is the RISC-V kernel the tree implements in full.  `kernel-la` is
+# a minimal LoongArch ELF so that `make all` produces both files the runner
+# requires; the LoongArch port itself is not complete yet, which the contest
+# design document states rather than hides.
+#
+# Usage:
+#   make all             build both kernels
+#   make PROFILE=release all   build with the release profile
+#   make sync-config     refresh cargo-config.toml from the working tree
+#   make clean           remove the two delivered kernels
+
+SHELL := /bin/sh
+
+CARGO ?= cargo
+RUSTC ?= rustc
+RUSTUP_TOOLCHAIN ?= nightly-2026-11-02
+
+RV_TARGET := riscv64gc-unknown-none-elf
+LA_TARGET := loongarch64-unknown-none
+PROFILE ?= debug
+RV_PROFILE_DIR := $(if $(filter release,$(PROFILE)),release,debug)
+RV_PROFILE_FLAG := $(if $(filter release,$(PROFILE)),--release,)
+
+.PHONY: all prepare sync-config clean
+
+all: kernel-rv kernel-la
+
+prepare:
+	mkdir -p .cargo
+	cp cargo-config.toml .cargo/config.toml
+	@set -e; for checksum in vendor-checksums/*.json; do \
+		crate=$$(basename "$$checksum" .json); \
+		cp "$$checksum" "vendor/$$crate/.cargo-checksum.json"; \
+	done
+
+kernel-rv: prepare
+	$(CARGO) build --offline -p bootloader --target $(RV_TARGET) $(RV_PROFILE_FLAG)
+	cp target/$(RV_TARGET)/$(RV_PROFILE_DIR)/bootloader $@
+
+kernel-la: prepare
+	RUSTUP_TOOLCHAIN=$(RUSTUP_TOOLCHAIN) $(RUSTC) --edition 2024 \
+		--crate-type bin --target $(LA_TARGET) -C panic=abort \
+		-C relocation-model=static \
+		-C link-arg=-Tcontest/loongarch/linker.ld \
+		-o $@ contest/kernel-la.rs
+
+sync-config:
+	cp .cargo/config.toml cargo-config.toml
+
+clean:
+	rm -f kernel-rv kernel-la
