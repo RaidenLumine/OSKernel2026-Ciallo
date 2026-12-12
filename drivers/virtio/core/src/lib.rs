@@ -2,7 +2,7 @@
 //!
 //! The virtio framework: a split virtqueue, the feature bits a device and a
 //! driver negotiate, the status a device goes through before it may be used,
-//! and the PCI modern transport that carries all three.
+//! and the PCI and MMIO modern transports that carry all three.
 //!
 //! ## What "framework" means here
 //!
@@ -39,12 +39,14 @@
 extern crate alloc;
 
 pub mod features;
+pub mod mmio_transport;
 pub mod pci_transport;
 pub mod queue;
 pub mod status;
 pub mod transport;
 
 pub use features::Features;
+pub use mmio_transport::MmioTransport;
 pub use pci_transport::PciTransport;
 pub use pci_transport::RegisterFile;
 pub use queue::VirtQueue;

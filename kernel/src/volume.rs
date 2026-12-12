@@ -194,6 +194,9 @@ pub fn mount_everything() -> alloc::sync::Arc<fs::MountTable> {
     mount_disc(&mut namespace);
     mount_nvme(&mut namespace);
     mount_btrfs(&mut namespace);
+    // The runner's EXT4 volume is mounted after the boot's own.  A machine
+    // without a virtio-MMIO disk prints one line and boots as it did before.
+    crate::contest::mount_and_scan(&mut namespace);
     // The strong edge is created before the views are mounted: the table owns
     // them, and a view that held a strong edge back would be a cycle.  The
     // boot keeps this Arc until the registry takes it, so the weak edges are

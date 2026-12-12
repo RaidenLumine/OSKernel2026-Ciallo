@@ -97,6 +97,16 @@ pub use arch_aarch64::boot::boot_info;
 // What the machine's handshake contained, when the machine has a device tree.
 // Every machine answers the same question, `None` is an answer, so the kernel
 // prints one line and does not ask which machine it is running on.
+// Where a device-tree machine's virtio MMIO functions are.  A machine that
+// names none answers zero, which is a state a driver can act on rather than a
+// failure to compile.
+#[cfg(target_arch = "riscv64")]
+pub use arch_riscv64::boot::virtio_mmio_regions;
+#[cfg(not(target_arch = "riscv64"))]
+pub fn virtio_mmio_regions(_out: &mut [u64]) -> usize {
+    0
+}
+
 #[cfg(target_arch = "aarch64")]
 pub use arch_aarch64::boot::device_tree_summary;
 #[cfg(target_arch = "riscv64")]

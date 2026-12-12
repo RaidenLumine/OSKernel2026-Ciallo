@@ -464,26 +464,34 @@ impl Ext4Fs {
         let block_off = (offset % block_size) as usize;
         let mut bytes_read = 0;
         let mut remaining = max_bytes;
-        let total_blocks = start_block + (remaining + block_off).div_ceil(block_size as usize);
+        // The number of block windows this read spans, not the absolute
+        // block number of the last one.  Using `start_block +` here counted
+        // the blocks *before* the offset as well, which a non-zero offset
+        // then read twice; the `bytes_read >= max_bytes` break hid it for a
+        // read from zero.
+        let blocks_to_visit = (remaining + block_off).div_ceil(block_size as usize);
 
-        for rel_block in 0..total_blocks {
-            if bytes_read >= max_bytes {
+        for rel_block in 0..blocks_to_visit {
+            if remaining == 0 {
                 break;
             }
             let abs_block = start_block + rel_block;
-            let Some(phys_block) = self.map_inode_block(inode, abs_block)? else {
-                break;
-            };
-
-            let mut block_buf = vec![0_u8; block_size as usize];
-            self.read_block(phys_block, &mut block_buf)?;
-
             let copy_start = if rel_block == 0 { block_off } else { 0 };
             let copy_end = (copy_start + remaining).min(block_size as usize);
             let copy_len = copy_end - copy_start;
 
-            buffer[bytes_read..bytes_read + copy_len]
-                .copy_from_slice(&block_buf[copy_start..copy_start + copy_len]);
+            // An unmapped block is a hole in a sparse file, and its bytes
+            // read as zero.  The caller's buffer is zeroed by construction,
+            // so leaving it is the answer; what must not happen is stopping
+            // the read here, which would report a short read for every byte
+            // after the hole.  A program image with a hole in the middle of
+            // its data was read only up to the hole and refused as truncated.
+            if let Some(phys_block) = self.map_inode_block(inode, abs_block)? {
+                let mut block_buf = vec![0_u8; block_size as usize];
+                self.read_block(phys_block, &mut block_buf)?;
+                buffer[bytes_read..bytes_read + copy_len]
+                    .copy_from_slice(&block_buf[copy_start..copy_start + copy_len]);
+            }
             bytes_read += copy_len;
             remaining -= copy_len;
         }

@@ -18,11 +18,10 @@
 //!
 //! ## What this crate implements
 //!
-//! PCI modern only.  QEMU's `q35` puts `virtio-blk-pci` on the PCI bus, and
-//! that is the machine the boot gates run on.  The MMIO transport is what a
-//! device-tree machine (aarch64 `virt`, riscv64) uses, and it arrives with the
-//! device tree rather than before it, a transport with no configuration to
-//! find its registers from is a transport that cannot be used.
+//! Both modern transports.  QEMU's `q35` puts `virtio-blk-pci` on the PCI bus,
+//! and a device-tree machine names each function by an MMIO region.  The two
+//! transports differ in where the registers are, not in what the queues mean,
+//! which is why both implement this one trait.
 //!
 //! ## The register offsets are the specification's
 //!
@@ -244,6 +243,22 @@ pub trait Transport: Send + Sync {
     fn set_queue_vector(&self, queue: u16, vector: u16) -> bool {
         let _ = (queue, vector);
         false
+    }
+
+    /// Whether the device must offer `VIRTIO_F_VERSION_1`.
+    ///
+    /// A legacy MMIO device predates that bit and cannot offer it, so a
+    /// driver that required it would refuse every device QEMU's `virt`
+    /// machine attaches.  The default is the modern answer.
+    fn requires_version_one(&self) -> bool {
+        true
+    }
+
+    /// Whether the status byte has a `FEATURES_OK` bit to read back.
+    ///
+    /// Legacy MMIO has no such bit.  The default is the modern answer.
+    fn supports_features_ok(&self) -> bool {
+        true
     }
 }
 

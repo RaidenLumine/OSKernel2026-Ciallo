@@ -77,6 +77,30 @@ pub fn run() {
     // SAFETY: called once, before any program runs.
     unsafe { crate::scheduler::install(scheduler) };
 
+    // Contest programs, when the runner attached a disk.  The scan recorded
+    // their paths before the scheduler existed; now it does, and loading an
+    // ELF through the registry is possible.  Each is a Linux-ABI task, so its
+    // calls take the translation layer.  A boot with no disk finds an empty
+    // list and runs exactly the programs it always did.
+    for path in crate::contest::take_programs() {
+        match crate::scheduler::spawn_contest_process(&path, "") {
+            Ok(pid) => {
+                arch::serial::write_str("protofire: contest: started ");
+                arch::serial::write_str(&path);
+                arch::serial::write_str(" as process ");
+                arch::serial::write_u32(pid);
+                arch::serial::write_str("\n");
+            }
+            Err(error) => {
+                arch::serial::write_str("protofire: contest: could not start ");
+                arch::serial::write_str(&path);
+                arch::serial::write_str(": ");
+                arch::serial::write_str(error.as_str());
+                arch::serial::write_str("\n");
+            }
+        }
+    }
+
     // The boot CPU's own first task, claimed through the same call a started
     // CPU uses.  `enter_user_with_context` does not return: the first program's
     // trap brings us back into the kernel and the scheduler takes it from

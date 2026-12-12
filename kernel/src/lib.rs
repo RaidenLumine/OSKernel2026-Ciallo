@@ -64,6 +64,7 @@ pub mod boot;
 pub mod boot_pages;
 pub mod console;
 pub mod console_screen;
+pub mod contest;
 pub mod cpus;
 pub mod deferred;
 pub mod devfs;
@@ -104,6 +105,7 @@ pub mod usb_mouse;
 pub mod usb_msd;
 pub mod virtio_gpu;
 pub mod virtio_input;
+pub mod virtio_mmio;
 pub mod volume;
 pub mod xhci;
 

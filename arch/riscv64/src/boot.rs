@@ -87,6 +87,31 @@ pub fn device_tree() -> Option<fdt::Fdt<'static>> {
     }
 }
 
+/// The base addresses of the virtio MMIO functions the tree names.
+///
+/// A device-tree machine has no PCI capability list to walk.  Each virtio
+/// function is a node with a `virtio,mmio` compatible string, and its `reg`
+/// property names the register window.  Writing into a caller's buffer keeps
+/// the format crate out of the kernel's types: the machine answers with
+/// numbers, and the driver decides which of them is a disk.
+pub fn virtio_mmio_regions(out: &mut [u64]) -> usize {
+    let Some(tree) = device_tree() else {
+        return 0;
+    };
+    let mut count = 0;
+    for node in tree.all_compatible("virtio,mmio") {
+        let Some(region) = node.region() else {
+            continue;
+        };
+        if count == out.len() {
+            break;
+        }
+        out[count] = region.address;
+        count += 1;
+    }
+    count
+}
+
 /// The rate the timer's counter runs at, as the tree states it.
 ///
 /// RISC-V has no register that reports the `time` counter's rate, the number

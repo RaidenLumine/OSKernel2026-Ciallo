@@ -177,24 +177,35 @@ impl VirtioBlock {
         // will silently ignore.
         let offered = transport.device_features();
         let block_features = BlockFeatures::negotiated(offered);
-        let accepted = Features::offered(offered).negotiate(
-            VIRTIO_F_VERSION_1
-                | virtio_core::features::VIRTIO_F_RING_EVENT_IDX
-                | block_features.accepted(),
-        );
-        if !accepted.has_required() {
-            // The device does not speak the modern interface, and this tree
-            // has no other.
+        let wanted = virtio_core::features::VIRTIO_F_RING_EVENT_IDX | block_features.accepted();
+        let wanted = if transport.requires_version_one() {
+            wanted | VIRTIO_F_VERSION_1
+        } else {
+            wanted
+        };
+        let accepted = Features::offered(offered).negotiate(wanted);
+        if transport.requires_version_one() && !accepted.has_required() {
+            // A modern device that does not offer `VIRTIO_F_VERSION_1` is one
+            // this tree does not drive.  A legacy one predates the bit.
             return Err(Error::Unsupported);
         }
         transport.set_driver_features(accepted.driver());
 
         // 5. FEATURES_OK, then read it back: this is where a device says no.
-        status = virtio_core::status::next(status, Status::FeaturesOk).ok_or(Error::DeviceError)?;
-        transport.write_status(status);
-        let echoed = transport.read_status();
-        if virtio_core::status::failed(echoed) || echoed & Status::FeaturesOk.bit() == 0 {
-            return Err(Error::Unsupported);
+        // A legacy MMIO device has no such bit, so the check belongs to the
+        // transport's interface rather than to every caller guessing a version.
+        if transport.supports_features_ok() {
+            status =
+                virtio_core::status::next(status, Status::FeaturesOk).ok_or(Error::DeviceError)?;
+            transport.write_status(status);
+            let echoed = transport.read_status();
+            if virtio_core::status::failed(echoed) || echoed & Status::FeaturesOk.bit() == 0 {
+                return Err(Error::Unsupported);
+            }
+        } else {
+            // Legacy MMIO has no FEATURES_OK stage to write or check; the
+            // direct move to DriverOk happens after the queues are ready,
+            // below.
         }
 
         // 6. One queue, at a size the device accepts.
@@ -217,7 +228,11 @@ impl VirtioBlock {
         queue.set_device_addresses(addresses);
         transport.enable_queue(REQUEST_QUEUE);
 
-        status = virtio_core::status::next(status, Status::DriverOk).ok_or(Error::DeviceError)?;
+        status = if transport.supports_features_ok() {
+            virtio_core::status::next(status, Status::DriverOk).ok_or(Error::DeviceError)?
+        } else {
+            status | Status::DriverOk.bit()
+        };
         transport.write_status(status);
         if virtio_core::status::failed(transport.read_status()) {
             return Err(Error::DeviceError);
