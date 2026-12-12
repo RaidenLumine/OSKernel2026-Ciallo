@@ -856,8 +856,11 @@ impl AddressSpace {
         } else {
             self.map_cursor
         };
+        // The break is byte-granular, but `place` walks whole pages, so its
+        // floor has to be the first page at or above the logical break.
+        let brk_floor = self.brk.checked_add(paging::PAGE_SIZE - 1)? & !(paging::PAGE_SIZE - 1);
         let guard = TABLES.lock();
-        let (start, cursor) = place(hint, length, floor.max(self.brk), cursor, |page| {
+        let (start, cursor) = place(hint, length, floor.max(brk_floor), cursor, |page| {
             super::table::is_mapped(&guard, self.root, page)
         })?;
         drop(guard);
@@ -867,11 +870,16 @@ impl AddressSpace {
 
     /// Read or move the program's break.
     ///
-    /// `requested == 0` is a query and answers the current break.  Anything
-    /// else has to be page-aligned, at or above the current break, and below
-    /// the cursor `Mmap` is counting down from, a break that grew past it
-    /// would hand the program a page `reserve` also believes it may use, and
-    /// the two would map over each other with no error anywhere.
+    /// `requested == 0` is a query and answers the current break.  A break is
+    /// byte-granular: Linux `brk` grows by the exact byte count a program
+    /// asks for and a query answers that exact value, but pages are mapped
+    /// whole, so the frames behind the break are grown on page boundaries.
+    /// `self.brk` holds the logical, byte-exact value the program sees;
+    /// `reserve` rounds it up when it needs a page-aligned floor.  A break
+    /// must be at or above the current one and below the cursor `Mmap` counts
+    /// down from; growing past the cursor would hand the program a page
+    /// `reserve` also believes it may use, and the two would map over each
+    /// other with no error anywhere.
     ///
     /// **Growing the break maps pages.**  The frames are allocated here, one
     /// per new page, and a failure undoes the pages this call added rather than
@@ -880,9 +888,7 @@ impl AddressSpace {
     /// is false at its first store.
     ///
     /// The break never shrinks.  A program that asks for a smaller one is
-    /// asking for memory to be given back, which this ABI's `Brk` does not
-    /// promise (`Munmap` is the call that gives memory back), and honouring it
-    /// here would make `Brk` mean two things.
+    /// asking for memory to be given back, which `Munmap` is the call for.
     ///
     /// # Safety
     ///
@@ -897,16 +903,22 @@ impl AddressSpace {
         if requested == 0 {
             return Some(current);
         }
-        if !requested.is_multiple_of(paging::PAGE_SIZE) || requested < current {
+        if requested < current {
             return None;
         }
+
+        let page = paging::PAGE_SIZE;
+        // Pages actually mapped: from the current mapping frontier (the old
+        // logical break rounded up) to the new request rounded up.
+        let map_from = current.checked_add(page - 1)? & !(page - 1);
+        let map_to = requested.checked_add(page - 1)? & !(page - 1);
 
         let cursor = if self.map_cursor == 0 {
             self.window.1
         } else {
             self.map_cursor
         };
-        if requested > cursor {
+        if map_to > cursor {
             // The two ends would meet.  The program is asking for more than the
             // gap between its image and the mappings it already made.
             return None;
@@ -914,15 +926,15 @@ impl AddressSpace {
         {
             // A hint may have put a mapping in the gap, below the cursor.
             let guard = TABLES.lock();
-            let clear = super::every_page(current, requested - current, |page| {
-                !super::table::is_mapped(&guard, self.root, page)
+            let clear = super::every_page(map_from, map_to - map_from, |page_addr| {
+                !super::table::is_mapped(&guard, self.root, page_addr)
             });
             if !clear {
                 return None;
             }
         }
 
-        let pages = (requested - current) / paging::PAGE_SIZE;
+        let pages = (map_to - map_from) / page;
         let permissions = Permissions {
             writable: true,
             executable: false,
@@ -930,13 +942,12 @@ impl AddressSpace {
             cache: paging::Cache::Normal,
         };
         for index in 0..pages {
-            // SAFETY: the range above the old break was checked clear above.
-            let ok =
-                unsafe { self.map_fresh_page(current + index * paging::PAGE_SIZE, permissions) };
+            // SAFETY: the range above the old frontier was checked clear above.
+            let ok = unsafe { self.map_fresh_page(map_from + index * page, permissions) };
             if !ok {
                 // SAFETY: the caller's contract covers the whole function; the
                 // pages undone are exactly the ones this call mapped.
-                unsafe { self.undo_anonymous(current, index) };
+                unsafe { self.undo_anonymous(map_from, index) };
                 return None;
             }
         }

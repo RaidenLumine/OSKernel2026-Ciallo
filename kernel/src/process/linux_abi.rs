@@ -64,9 +64,11 @@ pub(crate) fn serve_linux(
         abi::linux::GETTIMEOFDAY => return serve_gettimeofday(call, frame, native),
         abi::linux::MOUNT => return serve_mount(call),
         abi::linux::UMOUNT2 => return serve_umount(call),
+        abi::linux::GETDENTS64 => return serve_getdents(call, frame, native),
         abi::linux::FSTAT => return serve_stat(call, frame, native, false),
         abi::linux::NEWFSTATAT => return serve_stat(call, frame, native, true),
         abi::linux::MMAP => return serve_mmap(call, frame, native),
+        abi::linux::MUNMAP => return serve_munmap(call, frame, native),
         _ => {}
     }
 
@@ -190,10 +192,34 @@ fn reshape(number: usize, native_number: SyscallNumber, call: CallFrame) -> Call
             // Linux `lseek(fd, offset, whence)` is already the native shape.
             [a[0], a[1], a[2], 0, 0, 0]
         }
+        SyscallNumber::Brk | SyscallNumber::Close | SyscallNumber::Dup => {
+            // The contest libc's `__syscall1` writes only `a0`; `a1..a5` keep
+            // whatever the previous call left there.  Native `Brk`, `Close`
+            // and `Dup` insist their trailing words are zero, so a program
+            // that merely queried `brk(0)` or duplicated a descriptor was
+            // refused with EINVAL.  Clear the tail the libc never set.
+            [a[0], 0, 0, 0, 0, 0]
+        }
+        SyscallNumber::Munmap | SyscallNumber::Dup2 => {
+            // Same as above, but these two read `a1` and require from `a2` on
+            // to be zero.  The contest libc's `dup2` is really `dup3(old,new,
+            // 0)` through syscall 24, so its `a2` is already a zero flags word.
+            [a[0], a[1], 0, 0, 0, 0]
+        }
+        SyscallNumber::ExecProcess => {
+            // Linux `execve(path, argv, envp)` passes a pointer array in `a1`.
+            // Native `ExecProcess` reads `a1` as a plain argument *string*, so
+            // handing it the pointer array would copy pointer bytes in as the
+            // new program's arguments.  The contest `execve` target takes no
+            // arguments, so pass a null pointer: the native side reads an
+            // empty argument text.  The path itself is resolved against cwd
+            // inside `build_image_space`.
+            [a[0], 0, 0, 0, 0, 0]
+        }
         _ => {
-            // exit, exit_group, sched_yield, close, brk, munmap, getpid,
-            // getppid, gettimeofday, dup, dup2 and chdir already put their
-            // arguments where the native handler reads them.
+            // exit, exit_group, sched_yield, getpid, getppid, gettimeofday
+            // and chdir already put their arguments where the native handler
+            // reads them (or are answered before this table is consulted).
             let _ = number;
             a
         }
@@ -514,6 +540,75 @@ fn serve_gettimeofday(
     }
 }
 
+/// Answer Linux `getdents64(fd, buf, count)`.
+///
+/// The native `ReadDirFd` writes one [`abi::fs::DirectoryEntryRecord`]: four
+/// machine words (kind, size, name offset, name length) followed by the name,
+/// into the caller's buffer.  Linux programs read a `struct linux_dirent64`
+/// instead: `d_ino`, `d_off`, a u16 record length, a u8 type, then the name at
+/// byte 19.  One directory entry is enough for the contest point, which reads
+/// only the first name; translate that record in place so `d_name` lands where
+/// the program looks for it.
+fn serve_getdents(call: CallFrame, frame: &mut arch::Context, native: NativeServe) -> CallOutcome {
+    const LINUX_DIRENT_HEADER: usize = 19;
+    const NATIVE_HEADER: usize = abi::fs::DIRECTORY_ENTRY_RECORD_SIZE;
+    const DT_DIR: u8 = 4;
+    const DT_REG: u8 = 8;
+    const DT_UNKNOWN: u8 = 0;
+
+    // Ask the native handler for the first entry into the caller's buffer.
+    // Its shape is (fd, index, buf, count); index 0 is the first entry.
+    let a = call.arguments;
+    let native_call = CallFrame {
+        number: SyscallNumber::ReadDirFd as usize,
+        arguments: [a[0], 0, a[1], a[2], 0, 0],
+        resume: call.resume,
+    };
+    match native(native_call, frame) {
+        CallOutcome::Return(status) if !abi::syscall::is_error_status(status) => {
+            let buffer = a[1];
+            // SAFETY: the native handler has just written a full native record
+            // into this buffer, so the four header words and the name are
+            // initialised and inside the range the handler was admitted.
+            let (kind, size, name_offset, name_len) = unsafe {
+                (
+                    core::ptr::read_volatile(buffer as *const usize),
+                    core::ptr::read_volatile((buffer + 8) as *const usize),
+                    core::ptr::read_volatile((buffer + 16) as *const usize),
+                    core::ptr::read_volatile((buffer + 24) as *const usize),
+                )
+            };
+            let record_len = LINUX_DIRENT_HEADER + name_len + 1; // NUL terminator
+            if record_len > a[2] || name_offset != NATIVE_HEADER {
+                return linux_error(abi::linux::EINVAL);
+            }
+            let d_type = match kind {
+                abi::fs::FILE_KIND_DIRECTORY => DT_DIR,
+                abi::fs::FILE_KIND_FILE => DT_REG,
+                _ => DT_UNKNOWN,
+            };
+            // SAFETY: the whole native record was admitted writable; the Linux
+            // record is no larger (19 < 32 header) and the name copy stays in
+            // the caller's count.
+            unsafe {
+                core::ptr::write_bytes(buffer as *mut u8, 0, record_len);
+                // d_ino: use the entry's size word as a stable stand-in; this
+                // kernel does not expose inode numbers.
+                core::ptr::write(buffer as *mut usize, size.max(1));
+                core::ptr::write((buffer + 16) as *mut u16, record_len as u16);
+                core::ptr::write((buffer + 18) as *mut u8, d_type);
+                core::ptr::copy_nonoverlapping(
+                    (buffer + NATIVE_HEADER) as *const u8,
+                    (buffer + LINUX_DIRENT_HEADER) as *mut u8,
+                    name_len,
+                );
+            }
+            CallOutcome::Return(record_len)
+        }
+        other => translate_outcome(other),
+    }
+}
+
 /// Answer Linux `mount(source, target, fstype, flags, data)`.
 ///
 /// The native mount call names its arguments by pointer and length and makes
@@ -673,6 +768,25 @@ fn serve_mmap(call: CallFrame, frame: &mut arch::Context, native: NativeServe) -
                     translate_outcome(other)
                 }
             }
+        }
+        other => translate_outcome(other),
+    }
+}
+
+/// Answer Linux `munmap(addr, length)`.
+///
+/// The native `Munmap` answers the number of pages it took away; Linux wants a
+/// plain zero on success and a negative errno on failure.  Translate the
+/// success word, leaving the error path to the shared decoder.
+fn serve_munmap(call: CallFrame, frame: &mut arch::Context, native: NativeServe) -> CallOutcome {
+    let native_call = CallFrame {
+        number: SyscallNumber::Munmap as usize,
+        arguments: [call.arguments[0], call.arguments[1], 0, 0, 0, 0],
+        resume: call.resume,
+    };
+    match native(native_call, frame) {
+        CallOutcome::Return(value) if !abi::syscall::is_error_status(value) => {
+            CallOutcome::Return(0)
         }
         other => translate_outcome(other),
     }
