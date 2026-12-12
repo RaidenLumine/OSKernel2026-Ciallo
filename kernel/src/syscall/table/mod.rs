@@ -890,6 +890,37 @@ pub fn signalfd_mask_at(descriptor: usize, caller: Option<u32>) -> Option<u32> {
     }
 }
 
+/// Occupy a Linux task's descriptors 0, 1 and 2.
+///
+/// A Linux program treats 0, 1 and 2 as stdin, stdout and stderr before it
+/// opens anything, so its first real `open` is expected to answer 3 or more.
+/// The native numbering starts at zero, which made the first file land on 0:
+/// the contest runner rejects an `open` whose descriptor is not above one,
+/// and a program that wrote to its new descriptor wrote to what it took for
+/// stdin.  Three signalfds with an empty mask are harmless placeholders: they
+/// carry no signal and their right mask is zero, so a program cannot use them
+/// as a readable or writable handle.  Stdout writes are answered by the ABI
+/// layer directly, so fd 1 needs no real device behind the placeholder.
+#[cfg(target_os = "none")]
+pub fn reserve_standard_fds(owner: u32) {
+    let mut registry = REGISTRY.lock();
+    let Some(table) = registry.as_mut() else {
+        return;
+    };
+    for number in 0..3 {
+        let _ = table.install_at(
+            Some(owner),
+            number,
+            Descriptor::Signal { mask: 0, owner },
+            0,
+        );
+    }
+}
+
+/// A host has no descriptor table to reserve slots in.
+#[cfg(not(target_os = "none"))]
+pub fn reserve_standard_fds(_owner: u32) {}
+
 /// Register a signalfd with the installed registry, answering its descriptor.
 ///
 /// The same facade as [`attach_timer`], and `None` for the same reason.

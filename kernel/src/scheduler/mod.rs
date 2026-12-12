@@ -1810,7 +1810,11 @@ pub fn spawn_contest_process(path: &str, arguments: &str) -> Result<u32, abi::Er
             unsafe { built.0.release() };
             return Err(abi::Error::NotImplemented);
         };
-        scheduler.spawn_from_file(path, arguments, 0, built, abi::AbiMode::Linux)
+        let pid = scheduler.spawn_from_file(path, arguments, 0, built, abi::AbiMode::Linux);
+        if let Ok(pid) = pid {
+            crate::syscall::table::reserve_standard_fds(pid);
+        }
+        pid
     })
 }
 
