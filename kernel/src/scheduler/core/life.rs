@@ -120,6 +120,10 @@ impl Scheduler {
         // with.  The thread's own and not the process's first task's, because
         // the program that asks next is the one that was running.
         let template = self.tasks.get(parent)?;
+        // A child speaks the ABI its parent speaks: the trap path translates
+        // one number space or the other, and a fork that reset it would make
+        // a Linux parent's child read its calls with the native table.
+        child.abi_mode = template.abi_mode;
         child.current_dir = template.current_dir;
         child.current_dir_len = template.current_dir_len;
         child.process_name = template.process_name;
@@ -232,6 +236,7 @@ impl Scheduler {
     pub(crate) fn build_image_space(
         path: &str,
         arguments: &str,
+        mode: abi::AbiMode,
     ) -> Result<crate::scheduler::BuiltImage, abi::Error> {
         // The file, whole, from the filesystem the registry serves.  The read
         // is bounded by the loader's own ceiling, a program bigger than this
@@ -258,7 +263,19 @@ impl Scheduler {
         // quotes the loader's reason, because "the file is not an elf image"
         // and "a segment the loader will not map" are one call apart and a
         // program that has to guess which is a program debugging blind.
-        let image = match crate::loader::load(&bytes, arch::ELF_MACHINE) {
+        // A Linux contest program is a static `ET_EXEC` linked at `0x1000`,
+        // below this kernel's user window.  Relocating it into the program's
+        // window before validation is what makes its segments mappable; a
+        // native program keeps the loader's fixed-base answer unchanged.
+        let image = match if mode == abi::AbiMode::Linux {
+            crate::loader::load_relocated(
+                &bytes,
+                arch::ELF_MACHINE,
+                crate::process::program_base(1),
+            )
+        } else {
+            crate::loader::load(&bytes, arch::ELF_MACHINE)
+        } {
             Ok(image) => image,
             Err(error) => {
                 arch::serial::write_str("protofire: refused ");
@@ -269,6 +286,7 @@ impl Scheduler {
                 return Err(abi::Error::InvalidArgument);
             }
         };
+
         // SAFETY: a fresh root, owned by the space this builder is making and
         // by no other.
         let Some(mut space) = (unsafe { crate::address_space::AddressSpace::new() }) else {
@@ -493,9 +511,35 @@ impl Scheduler {
         // re-exec itself reads.
         let stack_top = stack_page + paging::PAGE_SIZE;
         let block_top = stack_top - crate::process::EXEC_BLOCK_BYTES;
+        if mode == abi::AbiMode::Linux {
+            // A Linux contest program's `_start` is `mv a0, sp; tail
+            // __start_main`, and `__start_main` reads `argc = p[0]` and
+            // `argv = p+1`.  So the first word is a count and the second a
+            // pointer to the first argument string, not the native block's
+            // path pointer.  No auxv is written: the contest's static libc
+            // never reads one, and a partial auxv a future libc might trust
+            // would be worse than none.
+            // SAFETY: the frame is this space's own stack, zeroed by the pool
+            // and not yet run; the block is `EXEC_BLOCK_BYTES` at its top and
+            // the path is far shorter than that block.
+            unsafe {
+                let block = (stack_frame + paging::PAGE_SIZE - crate::process::EXEC_BLOCK_BYTES)
+                    as *mut u64;
+                let argv0_at = block_top + crate::process::EXEC_PATH_OFFSET;
+                block.write(1); // argc: one argument, the program's name
+                block.add(1).write(argv0_at as u64); // argv[0]
+                block.add(2).write(0); // end of argv
+                let bytes = (block.cast::<u8>()).add(crate::process::EXEC_PATH_OFFSET);
+                for (index, byte) in path.as_bytes().iter().enumerate() {
+                    bytes.add(index).write(*byte);
+                }
+                bytes.add(path.len()).write(0);
+            }
+            return Ok((space, image.entry, block_top));
+        }
         // SAFETY: the frame is the new space's own stack, zeroed by the pool
         // and not yet run; the block is `EXEC_BLOCK_BYTES` at its top and the
-        // path is far shorter than the block.
+        // path, arguments and environment are far shorter than the block.
         unsafe {
             let block =
                 (stack_frame + paging::PAGE_SIZE - crate::process::EXEC_BLOCK_BYTES) as *mut u64;
@@ -574,6 +618,7 @@ impl Scheduler {
         arguments: &str,
         parent_pid: u32,
         built: crate::scheduler::BuiltImage,
+        mode: abi::AbiMode,
     ) -> Result<u32, abi::Error> {
         let (space, entry, block_top) = built;
         let pid = self.next_pid;
@@ -583,6 +628,10 @@ impl Scheduler {
         child.identify(pid, parent_pid);
         child.set_image_path(path);
         child.set_arguments(arguments);
+        // The task carries the ABI its image's stack was built for: the two
+        // are set in one call so there is no window where a Linux image runs
+        // under the native dispatcher.
+        child.set_abi_mode(mode);
         self.admit_task(child);
         Ok(pid)
     }
@@ -631,6 +680,7 @@ impl Scheduler {
         // before the new one is built so a lookup that failed cannot leave a
         // half-copied thread behind.
         let template = self.tasks.get(caller)?;
+        let abi_mode = template.abi_mode;
         let identity = (template.user_id, template.group_id);
         let affinity = template.cpu_affinity;
         let path = (template.image_path, template.image_path_len);
@@ -642,6 +692,7 @@ impl Scheduler {
         // space stays where it is, and this task reaches it through the pid.
         let mut thread = Task::new_without_space("thread", entry, stack_top);
         thread.name_thread(tid, pid, parent);
+        thread.abi_mode = abi_mode;
         // The argument, in the register the machine's call convention puts the
         // first one in.  `arch::set_argument` is the same call the signal
         // delivery path makes, so a thread entry reads its argument exactly

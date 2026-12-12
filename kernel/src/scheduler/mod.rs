@@ -1720,7 +1720,7 @@ pub fn exec_current(
     if !with_scheduler(|scheduler| scheduler.as_ref().is_some_and(|s| s.may_exec(cpu))) {
         return Err(abi::Error::InvalidArgument);
     }
-    let built = Scheduler::build_image_space(path, arguments)?;
+    let built = Scheduler::build_image_space(path, arguments, abi::AbiMode::Native)?;
     let closed = match current_pid() {
         Some(pid) => crate::syscall::close_on_exec(pid),
         None => 0,
@@ -1768,14 +1768,14 @@ pub fn spawn_process(path: &str, arguments: &str) -> Result<u32, abi::Error> {
         return Err(abi::Error::NotImplemented);
     };
     // Built before the lock, for the reason `exec_current`'s comment gives.
-    let built = Scheduler::build_image_space(path, arguments)?;
+    let built = Scheduler::build_image_space(path, arguments, abi::AbiMode::Native)?;
     with_scheduler(|scheduler| {
         let Some(scheduler) = scheduler.as_mut() else {
             // SAFETY: built for this call; nothing has installed it.
             unsafe { built.0.release() };
             return Err(abi::Error::NotImplemented);
         };
-        scheduler.spawn_from_file(path, arguments, caller, built)
+        scheduler.spawn_from_file(path, arguments, caller, built, abi::AbiMode::Native)
     })
 }
 
@@ -1783,6 +1783,31 @@ pub fn spawn_process(path: &str, arguments: &str) -> Result<u32, abi::Error> {
 /// from.
 #[cfg(not(target_os = "none"))]
 pub fn spawn_process(_path: &str, _arguments: &str) -> Result<u32, abi::Error> {
+    Err(abi::Error::NotImplemented)
+}
+
+/// Start a contest program built against the Linux riscv64 ABI.
+///
+/// The image's stack is built with the Linux `argc/argv` layout and the new
+/// task is marked Linux, so its `ecall`s pass through the translation layer.
+/// The caller is the boot's own task, which owns no pid before programs run;
+/// `0` is the parent the scheduler already uses for its own children.
+#[cfg(target_os = "none")]
+pub fn spawn_contest_process(path: &str, arguments: &str) -> Result<u32, abi::Error> {
+    let built = Scheduler::build_image_space(path, arguments, abi::AbiMode::Linux)?;
+    with_scheduler(|scheduler| {
+        let Some(scheduler) = scheduler.as_mut() else {
+            // SAFETY: built for this call; nothing has installed it.
+            unsafe { built.0.release() };
+            return Err(abi::Error::NotImplemented);
+        };
+        scheduler.spawn_from_file(path, arguments, 0, built, abi::AbiMode::Linux)
+    })
+}
+
+/// A host has no scheduler and no contest program to start.
+#[cfg(not(target_os = "none"))]
+pub fn spawn_contest_process(_path: &str, _arguments: &str) -> Result<u32, abi::Error> {
     Err(abi::Error::NotImplemented)
 }
 
@@ -2111,6 +2136,29 @@ pub fn is_ancestor_of(ancestor: u32, descendant: u32) -> bool {
 pub fn current_pid() -> Option<u32> {
     let cpu = this_cpu();
     with_scheduler(|scheduler| scheduler.as_ref()?.current_pid(cpu))
+}
+
+/// The syscall ABI the running task's calls are written against.
+///
+/// The syscall entry needs this before it interprets `a7`: a Linux task's
+/// number must pass through the translation layer, a native task's must not.
+/// A boot with no running task answers `Native`, the mode its own programs
+/// speak.
+#[cfg(target_os = "none")]
+pub fn current_abi_mode() -> abi::AbiMode {
+    let cpu = this_cpu();
+    with_scheduler(|scheduler| {
+        let scheduler = scheduler.as_ref()?;
+        let task = scheduler.running.get(cpu).copied().flatten()?;
+        scheduler.tasks.get(task).map(Task::abi_mode)
+    })
+    .unwrap_or(abi::AbiMode::Native)
+}
+
+/// A host has no running task, and no ABI to read from one.
+#[cfg(not(target_os = "none"))]
+pub fn current_abi_mode() -> abi::AbiMode {
+    abi::AbiMode::Native
 }
 
 /// The running **thread**'s id, which is the process's when it has one thread.

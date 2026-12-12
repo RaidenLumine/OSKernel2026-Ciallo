@@ -280,6 +280,15 @@ pub struct Task {
     /// meaningful together with the `space` this task runs through, which is
     /// why it lives here and not in the registry.
     pub(crate) handler: Option<usize>,
+    /// Which syscall ABI this task's `ecall`s are written against.
+    ///
+    /// A native task speaks this tree's numbering; a Linux task speaks the
+    /// riscv64 Linux numbering the contest's precompiled programs carry.  The
+    /// mode is per task rather than a global because a boot may run both, and
+    /// a child inherits it from its parent on fork and spawn.  The syscall
+    /// entry reads it to decide whether to translate the call number.
+    #[cfg(target_os = "none")]
+    pub(crate) abi_mode: abi::AbiMode,
     /// The CPU slot this task last ran on, or `usize::MAX` before its first
     /// run.
     ///
@@ -677,6 +686,8 @@ impl Task {
             exiting: false,
             status_reported: false,
             handler: None,
+            #[cfg(target_os = "none")]
+            abi_mode: abi::AbiMode::Native,
             last_cpu: usize::MAX,
             ran_off_boot_cpu: usize::MAX,
             signals: [const { None }; TASK_SIGNAL_QUEUE],
@@ -752,6 +763,8 @@ impl Task {
             exiting: false,
             status_reported: false,
             handler: None,
+            #[cfg(target_os = "none")]
+            abi_mode: abi::AbiMode::Native,
             last_cpu: usize::MAX,
             ran_off_boot_cpu: usize::MAX,
             signals: [const { None }; TASK_SIGNAL_QUEUE],
@@ -851,6 +864,18 @@ impl Task {
 
     pub fn pid(&self) -> u32 {
         self.pid
+    }
+
+    /// Which syscall ABI this task's calls are written against.
+    #[cfg(target_os = "none")]
+    pub(crate) fn abi_mode(&self) -> abi::AbiMode {
+        self.abi_mode
+    }
+
+    /// Set the syscall ABI for a task built for a contest program.
+    #[cfg(target_os = "none")]
+    pub(crate) fn set_abi_mode(&mut self, mode: abi::AbiMode) {
+        self.abi_mode = mode;
     }
 
     /// The process that started this one.

@@ -100,6 +100,25 @@ impl Image {
             .map(|segment| segment.virtual_address + segment.memory_size)
             .max()
     }
+
+    /// Move an image's fixed base by `delta`, returning the relocated image.
+    ///
+    /// A contest program is linked at `0x1000`, below this kernel's user
+    /// window.  Its segments and entry are otherwise complete and need no
+    /// relocation processing, so adding a page-aligned delta to each virtual
+    /// address maps it into a user window unchanged.  The delta must be page
+    /// aligned: the loader checks segment file offsets against virtual
+    /// addresses modulo a page, and a non-page delta would break the
+    /// congruence the mapping walks depend on.
+    pub fn relocate(self, delta: usize) -> Self {
+        debug_assert_eq!(delta % PAGE_SIZE, 0);
+        let mut relocated = self;
+        relocated.entry += delta;
+        for segment in relocated.segments[..relocated.segment_count].iter_mut() {
+            segment.virtual_address += delta;
+        }
+        relocated
+    }
 }
 
 /// Why an image was refused, as the words a boot line can carry.
@@ -372,6 +391,56 @@ pub fn pages(segment: &Segment) -> SegmentPages {
 /// window it will be mapped into, so the caller's mapping loop can be as
 /// plain as the layout it was handed.
 pub fn load(bytes: &[u8], expected_machine: u16) -> Result<Image, LoadError> {
+    load_inner(bytes, expected_machine, 0)
+}
+
+/// Parse a fixed-base image and move it to `target_base` before validation.
+///
+/// A contest program is linked at `0x1000`, below this kernel's user window.
+/// Adding `target_base - linked_base` to each segment's virtual address and
+/// to the entry, *before* the window checks, maps it into a user window with
+/// no dynamic fixup.  `target_base` must be page aligned: the file-offset
+/// congruence check depends on the delta preserving page offsets.
+pub fn load_relocated(
+    bytes: &[u8],
+    expected_machine: u16,
+    target_base: usize,
+) -> Result<Image, LoadError> {
+    if bytes.len() < HEADER_SIZE {
+        return Err(LoadError::TooShort);
+    }
+    if bytes[..4] != MAGIC {
+        return Err(LoadError::BadMagic);
+    }
+    let linked_base = lowest_segment_base(bytes).ok_or(LoadError::BadProgramHeaders)?;
+    let delta = target_base
+        .checked_sub(linked_base)
+        .ok_or(LoadError::BadSegment)?;
+    load_inner(bytes, expected_machine, delta)
+}
+
+/// The lowest `PT_LOAD` vaddr in an ELF, without validating the whole image.
+fn lowest_segment_base(bytes: &[u8]) -> Option<usize> {
+    let e_phoff = u64_at(bytes, 32)? as usize;
+    let e_phentsize = u16_at(bytes, 54)? as usize;
+    let e_phnum = u16_at(bytes, 56)? as usize;
+    if e_phentsize != PROGRAM_HEADER_SIZE || e_phnum == 0 {
+        return None;
+    }
+    let mut lowest = None;
+    for header in 0..e_phnum {
+        let at = e_phoff.checked_add(header.checked_mul(PROGRAM_HEADER_SIZE)?)?;
+        let p_type = u32_at(bytes, at)?;
+        if p_type != PT_LOAD {
+            continue;
+        }
+        let vaddr = u64_at(bytes, at + 16)? as usize;
+        lowest = Some(lowest.map_or(vaddr, |current: usize| current.min(vaddr)));
+    }
+    lowest
+}
+
+fn load_inner(bytes: &[u8], expected_machine: u16, delta: usize) -> Result<Image, LoadError> {
     if bytes.len() < HEADER_SIZE {
         return Err(LoadError::TooShort);
     }
@@ -400,7 +469,9 @@ pub fn load(bytes: &[u8], expected_machine: u16) -> Result<Image, LoadError> {
     if e_machine != expected_machine {
         return Err(LoadError::WrongMachine);
     }
-    let entry = u64_at(bytes, 24).ok_or(LoadError::TooShort)? as usize;
+    let entry = (u64_at(bytes, 24).ok_or(LoadError::TooShort)? as usize)
+        .checked_add(delta)
+        .ok_or(LoadError::BadSegment)?;
     let e_phoff = u64_at(bytes, 32).ok_or(LoadError::TooShort)? as usize;
     let e_phentsize = u16_at(bytes, 54).ok_or(LoadError::TooShort)? as usize;
     let e_phnum = u16_at(bytes, 56).ok_or(LoadError::TooShort)? as usize;
@@ -433,10 +504,17 @@ pub fn load(bytes: &[u8], expected_machine: u16) -> Result<Image, LoadError> {
     };
 
     for header in 0..e_phnum {
-        let Some((segment, flags)) = segment_at(bytes, e_phoff + header * PROGRAM_HEADER_SIZE)
+        let Some((mut segment, flags)) = segment_at(bytes, e_phoff + header * PROGRAM_HEADER_SIZE)
         else {
             continue;
         };
+        // The relocation is applied before validation so the window check
+        // sees the address the segment will actually be mapped at, not the
+        // link-time one below the window.
+        segment.virtual_address = segment
+            .virtual_address
+            .checked_add(delta)
+            .ok_or(LoadError::BadSegment)?;
         if image.segment_count == MAX_SEGMENTS {
             return Err(LoadError::TooManySegments);
         }

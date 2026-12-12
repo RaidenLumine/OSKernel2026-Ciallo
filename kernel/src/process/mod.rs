@@ -163,6 +163,24 @@ pub fn serve(call: arch::CallFrame, frame: &mut arch::Context) -> arch::CallOutc
 
 #[cfg(target_os = "none")]
 fn serve_inner(call: arch::CallFrame, frame: &mut arch::Context) -> arch::CallOutcome {
+    // A Linux task's `a7` names a Linux call, so the number has to be
+    // translated before the native families see it.  The translation is
+    // derived from the task's ABI mode, which travels with the task rather
+    // than living in a global: a boot may run both kinds of program.
+    if crate::scheduler::current_abi_mode() == abi::AbiMode::Linux {
+        return linux_abi::serve_linux(call, frame, serve_native);
+    }
+    serve_native(call, frame)
+}
+
+/// The native ABI's family chain, unchanged.
+///
+/// This is the body `serve_inner` had before a second ABI existed.  Keeping it
+/// as one function lets the Linux layer hand a translated call to exactly the
+/// dispatcher a native call takes, so the two share every handler and every
+/// lock rather than growing a parallel set.
+#[cfg(target_os = "none")]
+fn serve_native(call: arch::CallFrame, frame: &mut arch::Context) -> arch::CallOutcome {
     use arch::CallOutcome;
 
     let number = call.number;
@@ -252,6 +270,8 @@ mod introspect;
 mod io;
 #[cfg(target_os = "none")]
 mod lifecycle;
+#[cfg(target_os = "none")]
+mod linux_abi;
 #[cfg(target_os = "none")]
 mod memory;
 #[cfg(target_os = "none")]
