@@ -70,29 +70,41 @@ examples show the method.
 ## Contest interface and what remains
 
 The contest runner mounts an EXT4 image containing precompiled ELF test
-programs and test scripts whose names end in _testcode.sh on a virtio block
-device.  The kernel
+programs and a _testcode.sh script on a virtio block device.  The kernel
 must scan that image, run the test points in series, print the group markers
-and results, then shut down.  The RISC-V machine now discovers the runner's
-virtio MMIO functions from the device tree, drives a legacy MMIO block device,
-mounts the external EXT4 volume at `/contest`, lists its scripts, and prints
-the group markers around what it could do with each one.
+and results, then shut down.  The RISC-V machine discovers the runner's
+virtio-MMIO functions from the device tree, drives a legacy MMIO block device,
+mounts the external EXT4 volume at `/contest`, and recursively finds the test
+ELFs under `/contest/basic`.  The scan follows the order in run-all.sh and
+hands the points to a serial queue, so one program's marker cannot interleave
+with another's output.  Kernel log writes are muted while a point runs; only
+program output and the group markers reach the runner's serial reader.
+When the queue empties, the boot powers off through SBI SRST and QEMU exits
+with status 0.
 
-Execution is now wired.  The scan records the static ELF programs it finds;
-once the scheduler is installed, each is started as a Linux-mode task.  The
-image is relocated from its `0x1000` link address into the user window, its
-initial stack is written as `argc`/`argv`, and its `ecall`s pass through a
-translation layer that maps the Linux number and errno and serves stdout
-writes from the serial console.  A QEMU boot with the runner's own device
-arguments shows a precompiled static ELF print its output, which is the
-evidence that this path ran rather than merely compiled.
+Execution is wired end to end.  Each test ELF is started as a Linux-mode task
+with its working directory set to the image's directory and descriptors 0, 1
+and 2 reserved as standard streams.  The loader has a contest policy because
+the real image does not match the hand-built fixture used at first: 30 of the
+32 basic ELFs have a single writable/executable LOAD segment, and the other
+two carry a `PT_INTERP` header although their dynamic section needs no
+relocation.  Strict native loading keeps refusing both shapes; the contest
+path accepts them and relocates the `0x1000` link address into the user window.
+The program's `ecall`s pass through a translation layer that maps Linux
+numbers and errno, reshapes argument tails the contest libc leaves stale,
+and serves stdout, `fstat`, `getdents64`, `brk` and `munmap` with Linux answer
+shapes.  A corrupted TLSF free-block size found while scanning the image is
+now rejected inside the allocator rather than masked by the scan filter.
 
-The scope is the basic calls: read, write, openat, close, brk, mmap, exit,
-yield, sleep, getpid, clone-as-fork and their neighbours.  Thread and mutex
-points that need true clone semantics and user TLS are not served, and an
-unmapped number answers the Linux `ENOSYS` rather than a fabricated result.
-`docs/rfcs/0026-serve-the-linux-user-abi.md` records what is covered and what
-remains open.
+A complete run with the runner's own toolchain and device arguments executed
+all 32 points and scored 76/102 on the fix9 image; restoring an empty `mnt/`
+directory in the local image raised it to 80/102.  The remaining points are
+not hidden: process-wait calls return a native status where Linux expects a
+child pid and a written `wstatus` buffer; `clone` with a caller-supplied stack
+still answers `ENOSYS`; fork children can interleave a `printf` line across
+several `write` calls; and `dup2(1, 100)` exceeds the kernel's 64-descriptor
+table, whose enlargement destabilised the trap path and was reverted.  `docs/rfcs/0026-serve-the-linux-user-abi.md`
+records the ABI decision and its open questions.
 
 `docs/contest/ai-usage.md` records the AI tools used and how they were used.
 `sh scripts/verify.sh p3` is the gate a change has to pass.

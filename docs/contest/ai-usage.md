@@ -43,7 +43,12 @@ There is no mechanical line-level measurement of AI generated text in this
 tree, so this statement does not claim one.  The measurable proxy is the
 commit trailer: 1616 trailer lines appear across 1604 commits, because some
 commits name more than one tool.  That is a statement about how often a tool
-was involved, not about how many lines it wrote.
+was involved, not about how many lines it wrote.  The count is a lower bound:
+the contest-hardening commits pushed while the runner image was being iterated
+were signed off but did not carry an `Assisted-by:` trailer, although they were
+drafted and reviewed in the same assisted workflow.  They are not normalised
+here because the commits are already published and rewriting them would need
+a separate, approved history change.
 
 As an honest estimate from reviewing the history: roughly 70 percent of the
 Rust source was first drafted with AI assistance and then modified by the

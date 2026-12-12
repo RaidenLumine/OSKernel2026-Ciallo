@@ -26,13 +26,14 @@ programs use Linux numbers (`write=64`, `read=63`, `openat=56`, `brk=214`) while
 registers agree (`a7` for the number, `a0..a5` for arguments, `a0` for the
 result), so the mismatch is a translation problem rather than a trap one.
 
-The runner's programs are not general Linux binaries.  They are built from
-`basic/user/` with `-nostdlib -static -Ttext 0x1000`, against a small in-tree
-libc whose `_start` is `mv a0, sp; tail __start_main` and whose `__start_main`
-reads `argc = p[0]` and `argv = p+1`.  There is no interpreter, no dynamic
-section, no auxv walk and no TLS setup for the basic group.  That is what makes
-a translation layer enough for the basic points, and it is why this RFC does
-not promise the thread, mutex or LTP groups.
+The runner's programs are not general Linux binaries.  Early local fixtures
+were hand-built with `-nostdlib -static -Ttext 0x1000`, but the real image
+built by the runner's CMake path is different: 30 of the 32 basic ELFs have a
+single writable/executable LOAD segment, and the other two are `ET_DYN` with
+a `PT_INTERP` header whose dynamic section asks for no relocation.  None needs
+an interpreter, auxv walk or TLS setup to run its basic point.  That is why a
+contest-only loader policy plus a translation layer is enough, and why this
+RFC does not promise the thread, mutex or LTP groups.
 
 Without this, the code score is limited to the markers: the runner sees the
 groups and scores every point inside them as zero.
@@ -64,10 +65,12 @@ groups and scores every point inside them as zero.
   an argument pointer, `[sp+24]` an environment pointer.  A contest ELF reads
   `[sp]` as `argc` and `[sp+8]` as `argv[0]`; the native block would hand it a
   pointer as an argument count.  The stack layout must follow the task's ABI.
-- **Loading.** `kernel/src/loader.rs:374` accepts `ET_EXEC` and interpreter-free
-  `ET_DYN`, rejects `PT_INTERP` (`:484`) and requires the entry inside an
-  executable segment (`:505`).  The contest's static ELF fits; a dynamically
-  linked one does not, and is out of scope.
+- **Loading.** `kernel/src/loader.rs` has a `Policy`: the native path keeps
+  requiring W^X and no interpreter, while `load_relocated` ignores `PT_INTERP`
+  and accepts a writable/executable LOAD when the contest image asks for it.
+  Both paths require the entry inside an executable segment.  This matches the
+  real image's two ELF shapes; a binary that actually needs relocation or an
+  interpreter is still refused rather than run by accident.
 - **stdio.** There is no `/dev/console` (`kernel/src/devfs.rs:16`) and the
   boot's native `Write` prints a fixed string without reading a pointer
   (`kernel/src/process/mod.rs:676`).  A contest program's `write(1, buf, len)`
@@ -117,7 +120,7 @@ argument reshape written beside it):
 | 101 | `nanosleep(ts, rem)` | `Sleep(49)` | convert the timespec to microseconds |
 | 172 | `getpid()` | `GetPid(81)` | none |
 | 173 | `getppid()` | `GetPpid(82)` | none |
-| 261 | `wait4(pid, status, opts, rusage)` | `WaitProcessOf(196)` | pass pid; report status through the Linux buffer |
+| 260 | `wait4(pid, status, opts, rusage)` | `WaitProcessOf(196)` | pass pid; the native call answers a status in `a0`, so the Linux layer still has to return the child pid and write `wstatus` (open question) |
 | 220 | `clone(flags, stack, ...)` | `Fork(62)` for `SIGCHLD` | clone with a child stack is refused, not pretended |
 | 98 | `futex(uaddr, op, val, ts)` | `Futex(106)` | translate the timeout word to the native form |
 | 169 | `gettimeofday(tv, tz)` | `GetTimeOfDay(70)` | parse the two pointers as a buffer window |
@@ -227,14 +230,32 @@ executed" line for unmapped points stay.
   single-block and the sparse image printed the group markers before running.
 - `sh scripts/verify.sh p3` keeps the ratchets green; a new module's tests are
   recorded in `scripts/crate-tests-baseline.txt` in the same change.
+- A full run with the runner's own toolchain, EXT4 layout and QEMU device
+  arguments loaded all 32 basic ELFs and scored 76/102.  Restoring an empty
+  `mnt/` directory in the local image raised it to 80/102.  The group markers
+  were complete, QEMU exited with status 0, and no allocator panic remained.
+  The measured trajectory was 29, 59, 71, 76 and 80; each step was re-run
+  against the same image rather than inferred from unit tests.
 
 ## Unresolved questions
 
-- Whether the runner's basic group uses any syscall outside the table above;
-  the test is the QEMU boot with a real image, and an unmapped number prints
-  `-ENOSYS` rather than guessing.
-- Whether `fopen` points need a writable `/contest`-relative cwd; the current
-  mount is absolute, and the runner's scripts `cd` into a subdirectory.
-- Whether wait4's status buffer shape matches a native `WaitProcessOf` answer;
-  the translation may need a small bounce write, to be decided when the point
-  is run.
+- **Process-wait shape.** The native `WaitProcess` / `WaitProcessOf` handlers
+  answer a status word in `a0`.  Linux `wait4` and `waitpid` need the child pid
+  in `a0` and a written `wstatus` buffer.  `wait`, `waitpid`, `exit` and
+  `yield` currently lose 13 points together.  The fix belongs in the Linux
+  layer so the native gate keeps its existing answer shape.
+- **stdout line atomicity.** The contest libc's `printf` emits several
+  `write(1, ...)` calls per line; after `fork`, parent and child calls can
+  interleave inside one line.  A per-task line buffer is needed before `pipe`
+  can be scored.
+- **Image contents.** The local test image omits `/contest/basic/mnt`, so
+  `open("./mnt")` fails and the missing `END` marker also hides `test_pipe`
+  from the runner.  This is a disk-construction defect, not a syscall defect.
+- **Clone with a stack.** `clone(SIGCHLD, stack, ...)` is still answered
+  `ENOSYS` because a non-null child stack is treated as a thread.  Thread and
+  TLS support remains out of scope by decision.
+- **Descriptor ceiling.** `dup2(1, 100)` exceeds the 64-descriptor table.
+  Enlarging the inline arrays twice caused an early boot panic in the trap
+  path and was reverted, so the 2 points are left on the table for now.
+- Dynamic ELF, auxv-dependent startup and signal-heavy LTP points stay out of
+  scope; unmapped numbers still answer `ENOSYS` rather than a fabricated zero.

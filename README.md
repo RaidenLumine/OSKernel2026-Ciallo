@@ -113,6 +113,13 @@ middle-west and south China regional track.
   code will be inserted here before submission.
 - Contest test-platform result record: to be inserted here after the first
   complete functional and performance run.
+- Local real-image self-test: 76/102 on the basic group with the fix9 image,
+  using the runner's toolchain, EXT4 layout and QEMU device arguments.  After
+  restoring an empty `mnt/` directory the local image scores 80/102.  All 32
+  test points ran, the group markers were complete and QEMU exited with status
+  0.  This is a local measurement, not the official platform record.  The
+  remaining points are process-wait semantics, clone with a child stack,
+  stdout line atomicity after fork and a high-numbered `dup2` target.
 
 The clone the runner makes has no hidden files.  The Makefile restores the
 cargo configuration from `cargo-config.toml` and the vendor checksums from
