@@ -281,8 +281,32 @@ pub fn init() {}
 /// lock held across whatever the caller does between two prints.  A slot
 /// indexes it exactly as it indexes the kernel stacks.
 pub fn write_str(text: &str) {
+    if quiet() {
+        return;
+    }
     for byte in text.bytes() {
-        push(byte);
+        push_raw(byte);
+    }
+}
+
+/// Whether the kernel's own console chatter is muted.  See the riscv64
+/// implementation for the contest-scoring reason; all three machines carry
+/// the same switch so the facade stays uniform.
+static QUIET: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+fn quiet() -> bool {
+    QUIET.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// Mute or unmute the kernel's own console output.
+pub fn set_quiet(value: bool) {
+    QUIET.store(value, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// Write program output, visible even when kernel diagnostics are muted.
+pub fn write_program_str(text: &str) {
+    for byte in text.bytes() {
+        push_raw(byte);
     }
 }
 
@@ -311,7 +335,7 @@ fn log_line_unbuffered(_line: &[u8]) {}
 /// the device was at that instant, which is ahead of the text still waiting in
 /// the buffer.  The first version of this did exactly that and the log read
 /// `2515587protofire: a program sleeps until counter`.
-fn push(byte: u8) {
+fn push_raw(byte: u8) {
     // A slot past the array is a CPU the kernel never numbered, which the
     // boot's own bound stops: the last slot is the one a started core is given.
     // Clamping keeps the console usable from a fault handler, which is where a
@@ -448,9 +472,16 @@ impl LineBuffer {
 static CONSOLE_LOCK: cell::RawSpin = cell::RawSpin::new();
 
 /// Write a `u32` as decimal, without allocating.
+fn push_kernel(byte: u8) {
+    if quiet() {
+        return;
+    }
+    push_raw(byte);
+}
+
 pub fn write_u32(value: u32) {
     if value == 0 {
-        push(b'0');
+        push_kernel(b'0');
         return;
     }
     let mut buffer = [0u8; 10];
@@ -462,7 +493,7 @@ pub fn write_u32(value: u32) {
         remaining /= 10;
     }
     for byte in &buffer[position..] {
-        push(*byte);
+        push_kernel(*byte);
     }
 }
 
@@ -470,7 +501,7 @@ pub fn write_u32(value: u32) {
 pub fn write_hex(value: u64) {
     write_str("0x");
     if value == 0 {
-        push(b'0');
+        push_kernel(b'0');
         return;
     }
     let mut started = false;
@@ -480,7 +511,7 @@ pub fn write_hex(value: u64) {
             continue;
         }
         started = true;
-        push(if digit < 10 {
+        push_kernel(if digit < 10 {
             b'0' + digit
         } else {
             b'a' + digit - 10
