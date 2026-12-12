@@ -42,15 +42,21 @@ GIT="${GIT:-git}"
 # `check-repo-integrity.sh`'s list, and overlapping on purpose — that script asks
 # whether a product is *tracked*, this one whether a product is the only thing an
 # ignore rule is hiding.
+#
+# `kernel-rv` and `kernel-la` are the two ELFs `make all` copies to the root for
+# the contest runner.  They are named rather than given an extension because
+# the runner requires those exact names.
 PRODUCT_PATTERNS='*.disk *.log *.img *.iso *.o *.d *.pyc *.pyo *.rs.bk
-*rustc-ice-*.txt *.swp *.swo *~'
+*rustc-ice-*.txt *.swp *.swo *~ kernel-rv kernel-la'
 
 # Editor and operating-system droppings.  These are never source, on any
 # machine this tree is edited on.
 DROPPING_PATTERNS='.DS_Store Thumbs.db desktop.ini .directory *\#*#'
 
-# Directories whose whole contents are a build's output.
-PRODUCT_DIRECTORIES='target target-elf __pycache__'
+# Directories whose whole contents are a tool's output rather than source.
+# `.workbuddy/` holds the assistant's session notes for this workspace, which
+# are not part of the submission and are ignored like a build directory.
+PRODUCT_DIRECTORIES='target target-elf __pycache__ .workbuddy'
 
 matches() {
     # $1 is a path, $2 a whitespace-separated list of shell globs.

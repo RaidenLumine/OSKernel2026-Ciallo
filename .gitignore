@@ -86,3 +86,10 @@ desktop.ini
 #
 !Cargo.lock
 !rust-toolchain.toml
+
+#
+# The two kernels `make all` copies to the root for the contest runner.
+# They are products of the build, never sources.
+#
+kernel-rv
+kernel-la
