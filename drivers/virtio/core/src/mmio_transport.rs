@@ -362,7 +362,7 @@ impl Transport for MmioTransport {
         self.read32(self.queue_num_max()) as u16
     }
 
-    fn configure_queue(&self, index: u16, size: u16) {
+    fn configure_queue(&self, index: u16, size: u16) -> u16 {
         self.select_queue(index);
         let size = size.min(MAX_LEGACY_QUEUE);
         self.queue_size.store(size, Ordering::Relaxed);
@@ -373,6 +373,7 @@ impl Transport for MmioTransport {
         } else {
             self.write32(modern::QUEUE_NUM, size as u32);
         }
+        size
     }
 
     fn set_queue_addresses(&self, index: u16, addresses: DeviceAddresses) {
