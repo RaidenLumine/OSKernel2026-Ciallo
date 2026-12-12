@@ -57,6 +57,15 @@ pub(crate) fn serve_lifecycle(
         if crate::scheduler::current_abi_mode() == abi::AbiMode::Linux
             && let Some(pid) = crate::scheduler::current_pid()
         {
+            // Print any half-written line before this task's pending buffer
+            // can be mistaken for the next program's output.  The newline
+            // makes the console flush the line it just received.
+            super::stdout_line::flush(pid, |line| {
+                if let Ok(text) = core::str::from_utf8(line) {
+                    arch::serial::write_program_str(text);
+                }
+                arch::serial::write_program_str("\n");
+            });
             crate::contest::on_program_exit(pid);
         }
         // A CPU that gets no next task waits for work, or reports and stops

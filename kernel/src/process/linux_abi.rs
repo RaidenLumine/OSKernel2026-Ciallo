@@ -345,10 +345,17 @@ fn write_stdout(call: CallFrame) -> CallOutcome {
         }
     }
 
-    let text = core::str::from_utf8(bytes).unwrap_or("");
-    if !text.is_empty() {
-        arch::serial::write_program_str(text);
-    }
+    // Hold this task's fragments until its newline arrives, then print the
+    // whole line in one call.  The console emits a newline-terminated line in
+    // one locked burst, so no other task's fragment can land inside it.  Marker
+    // writes above never reach here: they are already assembled and emitted as
+    // one line.
+    let pid = crate::scheduler::current_pid().unwrap_or(0);
+    super::stdout_line::push(pid, bytes, |line| {
+        if let Ok(text) = core::str::from_utf8(line) {
+            arch::serial::write_program_str(text);
+        }
+    });
     CallOutcome::Return(length)
 }
 
