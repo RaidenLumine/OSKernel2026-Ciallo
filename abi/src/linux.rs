@@ -68,7 +68,11 @@ pub const GETPID: usize = 172;
 /// The Linux riscv64 syscall number for `getppid()`.
 pub const GETPPID: usize = 173;
 /// The Linux riscv64 syscall number for `wait4(pid, status, options, rusage)`.
-pub const WAIT4: usize = 261;
+///
+/// 260 in the generic syscall table; 261 is `waitid`, which has a different
+/// argument shape and answer.  Pinned in the tests below because the two are
+/// one apart and an x86_64 table would give a different answer.
+pub const WAIT4: usize = 260;
 /// The Linux riscv64 syscall number for `clone(flags, stack, ...)`.
 pub const CLONE: usize = 220;
 /// The Linux riscv64 syscall number for `futex(uaddr, op, val, timeout)`.
@@ -89,6 +93,23 @@ pub const GETCWD: usize = 17;
 pub const LSEEK: usize = 62;
 /// The Linux riscv64 syscall number for `pipe2(pipefd, flags)`.
 pub const PIPE2: usize = 59;
+/// The Linux riscv64 syscall number for `getdents64(fd, buf, count)`.
+pub const GETDENTS64: usize = 61;
+/// The Linux riscv64 syscall number for `mkdirat(dirfd, path, mode)`.
+pub const MKDIRAT: usize = 34;
+/// The Linux riscv64 syscall number for `unlinkat(dirfd, path, flags)`.
+pub const UNLINKAT: usize = 35;
+/// The Linux riscv64 syscall number for `umount2(target, flags)`.
+pub const UMOUNT2: usize = 39;
+/// The Linux riscv64 syscall number for `mount(source, target, fstype, flags,
+/// data)`.
+pub const MOUNT: usize = 40;
+/// The Linux riscv64 syscall number for `newfstatat(dirfd, path, buf, flags)`.
+pub const NEWFSTATAT: usize = 79;
+/// The Linux riscv64 syscall number for `times(buf)`.
+pub const TIMES: usize = 153;
+/// The Linux riscv64 syscall number for `uname(buf)`.
+pub const UNAME: usize = 160;
 
 // The errno values a Linux program decodes.  The source is the generic Linux
 // errno table, which riscv64 shares; the handful the basic contest points
@@ -160,6 +181,21 @@ pub const fn native_number(linux: usize) -> Option<SyscallNumber> {
         GETPID => Some(SyscallNumber::GetPid),
         GETPPID => Some(SyscallNumber::GetPpid),
         WAIT4 => Some(SyscallNumber::WaitProcessOf),
+        // A directory listing is a descriptor-shaped native call.  Linux
+        // `getdents64(fd, buf, count)` has to move the buffer one slot right;
+        // the reshape lives in the translation layer.
+        GETDENTS64 => Some(SyscallNumber::ReadDirFd),
+        // Both `*at` calls already put the anchor in a0 and the path in a1,
+        // but the native handlers require the later words to be zero, while
+        // Linux passes a mode or a flags word in a2.
+        MKDIRAT => Some(SyscallNumber::CreateDirAt),
+        UNLINKAT => Some(SyscallNumber::RemovePathAt),
+        NEWFSTATAT => Some(SyscallNumber::StatAt),
+        // `getcwd(buf, size)` is the native `CurrentDir(buffer, length)`.
+        GETCWD => Some(SyscallNumber::CurrentDir),
+        // The native `Pipe` answers two packed descriptors; Linux writes them
+        // into an array and answers zero.  The layer handles those itself.
+        PIPE2 => Some(SyscallNumber::Pipe),
         FUTEX => Some(SyscallNumber::Futex),
         GETTIMEOFDAY => Some(SyscallNumber::GetTimeOfDay),
         FSTAT => Some(SyscallNumber::StatFd),
@@ -189,7 +225,36 @@ mod tests {
         assert_eq!(SCHED_YIELD, 124);
         assert_eq!(GETPID, 172);
         assert_eq!(CLONE, 220);
-        assert_eq!(WAIT4, 261);
+        // 260 is wait4; 261 is waitid, whose arguments are not wait4's.
+        assert_eq!(WAIT4, 260);
+        assert_eq!(GETCWD, 17);
+        assert_eq!(PIPE2, 59);
+        assert_eq!(GETDENTS64, 61);
+        assert_eq!(MKDIRAT, 34);
+        assert_eq!(UNLINKAT, 35);
+        assert_eq!(UMOUNT2, 39);
+        assert_eq!(MOUNT, 40);
+        assert_eq!(NEWFSTATAT, 79);
+        assert_eq!(TIMES, 153);
+        assert_eq!(UNAME, 160);
+    }
+
+    /// Every basic-point call the native ABI can serve in a reshaped frame
+    /// has to resolve; an unlisted number answers `ENOSYS` for the whole group.
+    #[test]
+    fn contest_basic_numbers_resolve() {
+        assert_eq!(native_number(GETCWD), Some(SyscallNumber::CurrentDir));
+        assert_eq!(native_number(GETDENTS64), Some(SyscallNumber::ReadDirFd));
+        assert_eq!(native_number(MKDIRAT), Some(SyscallNumber::CreateDirAt));
+        assert_eq!(native_number(UNLINKAT), Some(SyscallNumber::RemovePathAt));
+        assert_eq!(native_number(NEWFSTATAT), Some(SyscallNumber::StatAt));
+        assert_eq!(native_number(PIPE2), Some(SyscallNumber::Pipe));
+        // `mount`, `umount2`, `uname` and `times` have no native shape; the
+        // translation layer answers them before the table is consulted.
+        assert_eq!(native_number(MOUNT), None);
+        assert_eq!(native_number(UMOUNT2), None);
+        assert_eq!(native_number(UNAME), None);
+        assert_eq!(native_number(TIMES), None);
     }
 
     /// A Linux number must never resolve by raw equality to a native slot:
