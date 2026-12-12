@@ -32,11 +32,14 @@ plans around it.
   the last place the pair could appear: `AddressSpace::map` takes the caller's
   `Permissions` instead of inventing an execute bit, a fork carries the parent's
   permissions across with only the demotion changed, the copy-on-write resolver
-  refuses a page that would become writable and executable, and two segments
-  sharing a page may not need both.  The count is measured at run time, not
-  asserted: `writable_executable_pages` walks a space's table and a boot prints
-  it on every fork.  In `kernel/src/loader.rs` and
-  `kernel/src/address_space/`.
+  refuses to introduce a writable-executable page but restores a demoted page to
+  the exact permissions its parent had before the fork, and two segments sharing
+  a page may not need both.  The count is measured at run time, not asserted:
+  `writable_executable_pages` walks a space's table and a boot prints it on every
+  fork.  The trusted contest loader is the one exception: `Policy::CONTEST`
+  admits a single RWE LOAD whose code and data share pages, so a forked contest
+  child may restore such a page's writable bit on its own copy rather than die
+  on its first store.  In `kernel/src/loader.rs` and `kernel/src/address_space/`.
 
 - **A default-refusing MAC policy.**  It labels subjects and objects, is asked
   before a file is opened or read, and refuses by default.  In

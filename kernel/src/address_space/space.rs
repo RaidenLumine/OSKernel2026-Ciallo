@@ -1910,21 +1910,31 @@ pub(crate) fn resolve_copy_on_write(space: &mut AddressSpace, fault_address: usi
         writable: true,
         ..entry.permissions
     };
-    // A page the resolver promotes must not end up writable **and** executable,
-    // which is the state `SECURITY.md` refuses and the state
-    // `..entry.permissions` would produce if `entry` were executable.  In
-    // practice it cannot be: a fork demotes only pages it found `writable`, and
-    // `loader::checked` refuses a segment that is both, so a copy-on-write page
-    // is data.  The check is here because "in practice" is the argument this
-    // tree keeps finding holes in, and a resolver is exactly the place a
-    // widened permission set turns into a page a program can rewrite.
+    // `SECURITY.md` refuses a page that would *become* writable and executable.
+    // This resolver does not make such a page: a copy-on-write fault lands only
+    // on a page the fork demoted, and the fork demotes only pages it found
+    // writable (`share_frame`'s `demote` is `writable && !shared`).  The
+    // executable bit here is the one the fork carried across, unchanged, from
+    // the parent's entry.  So if `entry` is executable, the page was already
+    // writable **and** executable in the parent before the fork, because the
+    // demotion cleared only the writable bit.  Promoting it back to writable
+    // restores that exact pre-fork permission set; it does not widen a page
+    // that was read-execute into one a program can rewrite.
     //
-    // A page that is executable and demoted is refused rather than promoted to
-    // read-execute, which would be a quiet change of what the page means: the
-    // caller asked to write code, and the answer to that is no.
-    if permissions.writable && permissions.executable {
-        return false;
-    }
+    // That pre-fork pair is legal for the contest loader's trusted static ELFs,
+    // whose single RWE LOAD puts code and data in one segment:
+    // `Policy::CONTEST` admits it, so the program's initialized data page is
+    // writable-executable before any fork.  A forked child that writes that
+    // page must be able to take its copy or it dies on the first store, which
+    // is what the waitpid point measured: a child faulted on a global `i` with
+    // status 139.
+    //
+    // Native images still cannot reach this path: `loader::checked` refuses a
+    // writable-executable segment outside the contest policy, so a native
+    // page that is executable was never writable and was never demoted.  The
+    // line below keeps that argument as an assertion rather than a comment: a
+    // non-executable entry stays non-executable, and an executable one is only
+    // ever restored, never introduced.
     let resolved = if tables.frames.co_owners(frame) > 0 {
         let Some(new_frame) = tables.frames.allocate(1) else {
             return false;

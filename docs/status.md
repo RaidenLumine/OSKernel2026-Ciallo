@@ -293,18 +293,25 @@ This section is the record of what a contributor reported and what closed it.
   `Permissions` rather than a writability flag with a hardcoded execute bit, so
   every caller states what its page means; `MappedPage` carries `executable` so
   a fork hands the child the parent's permissions with only the demotion
-  changed; the copy-on-write resolver refuses a page that would become writable
-  and executable; `build_image_space` refuses an image whose two segments share
+  changed; the copy-on-write resolver restores a demoted page to the exact
+  permissions its parent had before the fork rather than refusing a pair it did
+  not introduce; `build_image_space` refuses an image whose two segments share
   a page that needs both; and `map_user_page`, a `pub` helper with no callers
-  that mapped into the kernel's own root with both bits, is deleted.  The
-  evidence is `protofire: the parent has 0 writable-executable page(s)`, counted
-  out of the page tables on every fork and required by the gate; the same line
-  read `1` with the old stack mapping put back.  The first version of the line
-  counted the **child's** pages after the fork, which reads zero by
-  construction because the fork has just demoted them all read-only, and a
-  probe that put the execute bit back still read zero, which is what a probe
-  reading zero information looks like.  The parent's count before the fork is
-  the one that means something.
+  that mapped into the kernel's own root with both bits, is deleted.  A fork
+  demotes only pages it found writable, so the executable bit on a copy-on-write
+  entry was inherited unchanged and means the page was already writable and
+  executable in the parent.  Native images cannot reach that state because
+  `loader::checked` refuses a writable-executable segment; the trusted contest
+  loader admits one RWE LOAD, and its forked children must be able to restore
+  that page's writable bit on their own copy or die on their first store to a
+  global.  The evidence is `protofire: the parent has 0 writable-executable
+  page(s)` on native boots, counted out of the page tables on every fork and
+  required by the gate; the same line read `1` with the old stack mapping put
+  back.  The first version of the line counted the **child's** pages after the
+  fork, which reads zero by construction because the fork has just demoted them
+  all read-only, and a probe that put the execute bit back still read zero,
+  which is what a probe reading zero information looks like.  The parent's count
+  before the fork is the one that means something.
 
 - **A fault handler is never withdrawn.**  `hand_the_fault_to_the_program` now
   takes the handler instead of reading it, so the second fault falls through to
