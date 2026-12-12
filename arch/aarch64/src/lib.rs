@@ -111,6 +111,15 @@ pub fn halt() -> ! {
     panic!("halt() called on a host: this is the kernel's stop, not a test's")
 }
 
+/// Stop the machine.
+///
+/// A runner poweroff needs a firmware channel this crate does not drive, so
+/// the answer is the same per-core `halt` the idle path uses.  Naming it on
+/// every architecture keeps the kernel's finish path machine-agnostic.
+pub fn shutdown() -> ! {
+    halt()
+}
+
 /// Wait for something to change, parking the core when the machine cooperates.
 ///
 /// `halt` masks interrupts first and is the machine's final stop.  This is the

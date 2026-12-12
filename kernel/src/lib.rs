@@ -237,9 +237,9 @@ pub fn halt() -> ! {
 #[cfg(target_os = "none")]
 pub static FINISHED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
-/// Record that the boot is over and stop this CPU.
+/// Record that the boot is over and stop the machine.
 ///
-/// ## Two different stops, which were one and are now two
+/// ## Three different stops, which used to be one
 ///
 /// A CPU whose own queue is empty is **idle**: it stops itself, and the
 /// machine carries on with the CPUs that still have work.  A CPU that reaches
@@ -251,13 +251,17 @@ pub static FINISHED: core::sync::atomic::AtomicBool = core::sync::atomic::Atomic
 /// and the boot ended with programs that had not run.  So this sets the flag
 /// and stops, and [`idle_this_cpu`] does neither.
 ///
-/// The other CPUs see [`FINISHED`] at their next trap or their next look, and
-/// stop on their own: nothing can stop a CPU that is mid-instruction, and the
-/// only way to stop one is its own `wfi`.
+/// The stop here is the architecture's machine stop, not its per-hart idle:
+/// on RISC-V that is an SBI poweroff, which makes the runner's QEMU exit with
+/// the output already on the serial console.  `halt` alone parked the last
+/// hart in `wfi` and left QEMU alive until the runner timed it out.  The other
+/// CPUs see [`FINISHED`] at their next trap or their next look and stop on
+/// their own if firmware refused the poweroff: nothing can stop a CPU that is
+/// mid-instruction, and the only way to stop one is its own `wfi`.
 #[cfg(target_os = "none")]
 pub fn finish_and_halt() -> ! {
     FINISHED.store(true, core::sync::atomic::Ordering::Release);
-    arch::halt()
+    arch::shutdown()
 }
 
 /// Stop this CPU only, leaving the machine running.

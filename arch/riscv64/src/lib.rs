@@ -293,6 +293,70 @@ pub fn halt() -> ! {
     panic!("halt() called on a host: this is the kernel's stop, not a test's")
 }
 
+/// Stop the whole machine, not just this hart.
+///
+/// `halt` parks one hart with `wfi`, which is what an idle CPU wants.  A boot
+/// that has finished every program wants the runner's QEMU to exit: a hart
+/// left in `wfi` keeps the process alive and the runner waits until its own
+/// timeout, which scores zero even when every test point passed.
+///
+/// The firmware door is SBI.  SRST (extension `0x53525354`) with the shutdown
+/// type `0x5555` asks for a system-wide poweroff; OpenSBI on QEMU's `virt`
+/// machine forwards it to the `syscon-poweroff` device.  Firmware that predates
+/// SRST answers an error, so the legacy shutdown extension is tried as well.
+/// A firmware that refuses both leaves `halt` as the honest last stop: this
+/// function cannot promise a poweroff it was refused.
+#[cfg(target_os = "none")]
+pub fn shutdown() -> ! {
+    const SBI_EXT_SRST: u64 = 0x5352_5354;
+    const SRST_SHUTDOWN: u64 = 0x5555;
+    const SBI_EXT_LEGACY_SHUTDOWN: u64 = 8;
+
+    let error: i64;
+    // SAFETY: an S-mode `ecall` enters firmware.  Every register the firmware
+    // may clobber is declared as a late-out, as in the IPI call above.
+    unsafe {
+        core::arch::asm!(
+            "ecall",
+            inlateout("a0") SRST_SHUTDOWN => error,
+            inlateout("a1") 0u64 => _,
+            lateout("a2") _,
+            lateout("a3") _,
+            lateout("a4") _,
+            lateout("a5") _,
+            inlateout("a6") 0u64 => _,
+            inlateout("a7") SBI_EXT_SRST => _,
+            options(nostack)
+        )
+    };
+    if error != 0 {
+        // SAFETY: the legacy shutdown takes no arguments and does not return
+        // on firmware that implements it; all argument registers are declared
+        // clobbered in case firmware that does not implement it returns.
+        unsafe {
+            core::arch::asm!(
+                "ecall",
+                lateout("a0") _,
+                lateout("a1") _,
+                lateout("a2") _,
+                lateout("a3") _,
+                lateout("a4") _,
+                lateout("a5") _,
+                lateout("a6") _,
+                inlateout("a7") SBI_EXT_LEGACY_SHUTDOWN => _,
+                options(nostack)
+            )
+        };
+    }
+    halt()
+}
+
+/// A host has no firmware to ask for a poweroff.
+#[cfg(not(target_os = "none"))]
+pub fn shutdown() -> ! {
+    halt()
+}
+
 /// Stop the core until an interrupt arrives, leaving interrupts enabled.
 ///
 /// The trap entry tells "a program's trap" from "the kernel's own" by whether

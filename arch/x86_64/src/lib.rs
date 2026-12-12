@@ -119,6 +119,16 @@ pub fn halt() -> ! {
     }
 }
 
+/// Stop the machine.
+///
+/// This crate has no runner firmware path to power the whole box off, so the
+/// honest answer is the same one-hart stop `halt` gives.  The name exists on
+/// every architecture so the kernel's finish path never has to ask which one
+/// it is running on.
+pub fn shutdown() -> ! {
+    halt()
+}
+
 /// The machine's message-signalled interrupt frame: none this crate drives.
 ///
 /// x86_64's is an MSI capability's address and data pair, which
