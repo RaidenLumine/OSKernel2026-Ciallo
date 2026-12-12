@@ -96,6 +96,7 @@ pub use trap::set_fault_sink;
 pub use trap::set_preempt_sink;
 pub use trap::set_resume_address;
 pub use trap::set_return_value;
+pub use trap::set_stack_pointer;
 pub use trap::stack_pointer;
 pub use trap::starting_context;
 

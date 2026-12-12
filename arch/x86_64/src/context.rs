@@ -235,6 +235,14 @@ pub fn set_return_value(context: &mut Context, value: usize) {
     context.registers[RAX] = value as u64;
 }
 
+/// Point a context at a different user stack.
+///
+/// A `clone` with a caller-supplied child stack resumes its child there.  The
+/// saved `rsp` is the user stack; the kernel's own frame is a different field.
+pub fn set_stack_pointer(context: &mut Context, value: usize) {
+    context.stack_pointer = value as u64;
+}
+
 /// Put `value` in the register argument `index` travels in.
 ///
 /// The System V call convention this machine's programs are built against puts

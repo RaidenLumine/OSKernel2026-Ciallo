@@ -256,6 +256,8 @@ fn serve_native(call: arch::CallFrame, frame: &mut arch::Context) -> arch::CallO
 // the branches, and the split is by what a call does rather than by length.
 #[cfg(target_os = "none")]
 mod app;
+#[cfg(any(target_os = "none", test))]
+mod clone_request;
 #[cfg(target_os = "none")]
 mod epoll;
 #[cfg(target_os = "none")]

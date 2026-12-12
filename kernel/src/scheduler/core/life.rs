@@ -42,7 +42,12 @@ impl Scheduler {
     /// **after** the call.  So that is what a child inherits, and the live
     /// frame is also where the parent's answer is written.
     #[cfg(target_os = "none")]
-    pub fn fork_current(&mut self, cpu: usize, frame: &Context) -> Option<(usize, u32)> {
+    pub fn fork_current(
+        &mut self,
+        cpu: usize,
+        frame: &Context,
+        child_stack: Option<usize>,
+    ) -> Option<(usize, u32)> {
         let parent = self.running.get(cpu).copied().flatten()?;
         let parent_pid = self.tasks.get(parent)?.pid();
         let parent_context = *frame;
@@ -139,6 +144,14 @@ impl Scheduler {
         // The context, not a fresh one: the child resumes at the instruction
         // after its parent's `fork`, on the stack page the two now share.
         *child.context_mut() = parent_context;
+        // A `clone` that supplied a child stack resumes on it.  The libc left
+        // the child function and its argument in the first words of that stack,
+        // so the `sp` this task restores must be the one the caller passed, not
+        // the parent's.  An ordinary fork passes `None` and keeps the shared
+        // stack it inherited above.
+        if let Some(stack) = child_stack {
+            arch::set_stack_pointer(child.context_mut(), stack);
+        }
         // And the child's answer is zero, written into its own copy of the
         // frame.  The parent's register is untouched, so the same instruction
         // returns the pid in one process and zero in the other, which is the

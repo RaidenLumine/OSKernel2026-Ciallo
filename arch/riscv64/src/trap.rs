@@ -809,6 +809,16 @@ pub fn set_return_value(context: &mut Context, value: usize) {
     context.registers[REGISTER_A0] = value as u64;
 }
 
+/// Point a context at a different user stack.
+///
+/// A `clone` whose caller supplied a child stack needs its child to resume on
+/// that stack: the libc's assembly left the child function and its argument in
+/// the first words of it.  This only changes the saved `sp` slot; the context's
+/// resume address and answer are untouched.
+pub fn set_stack_pointer(context: &mut Context, value: usize) {
+    context.registers[STACK_POINTER_REGISTER] = value as u64;
+}
+
 /// Put `value` in the register argument `index` travels in.
 ///
 /// The call convention puts the arguments in `a0`..`a5`, so this is

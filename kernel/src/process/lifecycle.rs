@@ -146,7 +146,7 @@ pub(crate) fn serve_lifecycle(
     // put in the frame here for the child: the child's frame is its parent's,
     // taken whole, and the value this writes is the value only the parent sees.
     if number == SyscallNumber::Fork as usize {
-        return Some(match crate::scheduler::fork_current(frame) {
+        return Some(match crate::scheduler::fork_current(frame, None) {
             Some(pid) => {
                 arch::serial::write_str("protofire: forked a process, child pid ");
                 arch::serial::write_u32(pid);

@@ -45,6 +45,7 @@ pub use context::return_value;
 pub use context::set_argument;
 pub use context::set_resume_address;
 pub use context::set_return_value;
+pub use context::set_stack_pointer;
 pub use context::stack_pointer;
 pub use context::starting_context;
 pub use dispatch::SUPERVISOR_CALL_VECTOR;

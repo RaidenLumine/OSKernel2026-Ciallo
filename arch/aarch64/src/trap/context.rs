@@ -92,6 +92,15 @@ pub fn set_return_value(context: &mut Context, value: usize) {
     context.registers[0] = value as u64;
 }
 
+/// Point a context at a different user stack.
+///
+/// A `clone` with a caller-supplied child stack resumes its child there.  The
+/// saved `sp_el0` is the user stack, not the kernel's, so this leaves the
+/// kernel frame alone.
+pub fn set_stack_pointer(context: &mut Context, value: usize) {
+    context.sp_el0 = value as u64;
+}
+
 /// Put `value` in the register argument `index` travels in.
 ///
 /// The call convention puts the arguments in `x0`..`x7`, so this is

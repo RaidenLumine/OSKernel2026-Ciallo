@@ -362,21 +362,37 @@ fn write_stdout(call: CallFrame) -> CallOutcome {
 /// Answer a Linux `clone`.
 ///
 /// The contest libc's `fork` is `clone(SIGCHLD, 0)`, which native `Fork`
-/// serves with a copy-on-write child.  A call with a child stack is a thread,
-/// which has no clone semantics here, so it answers `ENOSYS` honestly rather
-/// than pretending a fork with a stack the caller expects to share.
+/// serves with a copy-on-write child.  Its `clone(fn, arg, stack, size,
+/// SIGCHLD)` passes the same signal with a caller-supplied stack whose first
+/// words hold the function and its argument; that is still a new process, so
+/// the child resumes on that stack instead of the parent's.  A call that asks
+/// for shared memory or a TLS is a thread, which has no clone semantics here,
+/// and answers `ENOSYS` honestly rather than pretending a half thread.
 fn clone(call: CallFrame, frame: &mut arch::Context, native: NativeServe) -> CallOutcome {
-    const SIGCHLD: usize = 17;
     let a = call.arguments;
-    if a[1] != 0 || a[0] & SIGCHLD == 0 {
-        return linux_error(abi::linux::ENOSYS);
+    match super::clone_request::classify(a[0], a[1], a[2], a[3], a[4]) {
+        super::clone_request::CloneRequest::Unsupported => linux_error(abi::linux::ENOSYS),
+        super::clone_request::CloneRequest::Fork => {
+            let fork = CallFrame {
+                number: SyscallNumber::Fork as usize,
+                arguments: [0; 6],
+                resume: call.resume,
+            };
+            translate_outcome(native(fork, frame))
+        }
+        super::clone_request::CloneRequest::ForkWithStack(stack) => {
+            // The libc's assembly wrote the child function and its argument
+            // into the first 16 bytes; the caller must own that range or the
+            // child would fault on its first instruction.
+            if !crate::address_space::user_range(stack, 16, true) {
+                return linux_error(abi::linux::EFAULT);
+            }
+            match crate::scheduler::fork_current(frame, Some(stack)) {
+                Some(pid) => CallOutcome::Return(pid as usize),
+                None => linux_error(abi::linux::ENOMEM),
+            }
+        }
     }
-    let fork = CallFrame {
-        number: SyscallNumber::Fork as usize,
-        arguments: [0; 6],
-        resume: call.resume,
-    };
-    translate_outcome(native(fork, frame))
 }
 
 /// Answer Linux `pipe2(pipefd, flags)`.

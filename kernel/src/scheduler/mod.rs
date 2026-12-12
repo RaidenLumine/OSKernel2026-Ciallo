@@ -1673,17 +1673,19 @@ pub(crate) fn reclaim_current(cpu: usize, target: usize) -> Option<usize> {
 ///
 /// A forked child resumes exactly where its parent asked, with the parent's
 /// registers, including the stack pointer, which points into the page the two
-/// now share.  A context built from scratch instead starts a task at the
-/// beginning of a program of its own; that is a different call, `exec`, which
-/// the kernel serves separately.
+/// now share.  A `clone` whose caller supplied a child stack passes it in
+/// `child_stack`; that child resumes on the supplied stack instead, where the
+/// libc left its function and argument.  A context built from scratch instead
+/// starts a task at the beginning of a program of its own; that is a different
+/// call, `exec`, which the kernel serves separately.
 ///
 /// Answers the child's pid, or `None` when the share could not be made.
 #[cfg(target_os = "none")]
-pub fn fork_current(frame: &arch::Context) -> Option<u32> {
+pub fn fork_current(frame: &arch::Context, child_stack: Option<usize>) -> Option<u32> {
     let cpu = this_cpu();
     let (pid, parent) = with_scheduler(|scheduler| {
         let scheduler = scheduler.as_mut()?;
-        scheduler.fork_current(cpu, frame)
+        scheduler.fork_current(cpu, frame, child_stack)
     })?;
 
     // The child's descriptors are copied **here**, outside the scheduler's
@@ -1709,7 +1711,7 @@ pub fn fork_current(frame: &arch::Context) -> Option<u32> {
 /// A host has no address space to copy, so a fork is a call the machine
 /// cannot serve, reported as such rather than as a pid nobody can use.
 #[cfg(not(target_os = "none"))]
-pub fn fork_current(_frame: &arch::Context) -> Option<u32> {
+pub fn fork_current(_frame: &arch::Context, _child_stack: Option<usize>) -> Option<u32> {
     None
 }
 
