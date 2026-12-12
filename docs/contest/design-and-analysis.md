@@ -99,13 +99,14 @@ now rejected inside the allocator rather than masked by the scan filter.
 A complete run with the runner's own toolchain and device arguments executed
 all 32 points and scored 76/102 on the fix9 image; restoring an empty `mnt/`
 directory raised it to 80/102, serving Linux `wait4` with a written `wstatus`
-plus restoring a fork's pre-existing RWE page raised it to 92/102, and per-task
-stdout line buffering, which keeps a forked child's `cpid` line whole, raised
-it to 96/102.  The remaining points are not hidden: `clone` with a
-caller-supplied stack still answers `ENOSYS`, and `dup2(1, 100)` exceeds the
-kernel's 64-descriptor table, whose enlargement destabilised the trap path and
-was reverted.  `docs/rfcs/0026-serve-the-linux-user-abi.md` records the ABI
-decision and its open questions.
+plus restoring a fork's pre-existing RWE page raised it to 92/102, per-task
+stdout line buffering raised it to 96/102, a process `clone` that resumes on
+the caller's stack raised it to 100/102, and a heap fd number space with stdout
+aliases raised it to 102/102.  A `clone` that shares memory or a TLS still
+answers `ENOSYS`; threads remain out of scope.  The descriptor slot pool stays
+at 64 while the per-process number space is a heap table, which is how
+`dup2(1, 100)` works without the boot-stack regression an inline enlargement
+caused.  `docs/rfcs/0026-serve-the-linux-user-abi.md` records the ABI decision.
 
 `docs/contest/ai-usage.md` records the AI tools used and how they were used.
 `sh scripts/verify.sh p3` is the gate a change has to pass.
