@@ -60,6 +60,8 @@ pub(crate) fn serve_linux(
         abi::linux::PIPE2 => return serve_pipe(call, frame, native),
         abi::linux::UNAME => return serve_uname(call),
         abi::linux::TIMES => return serve_times(call),
+        abi::linux::CHDIR => return serve_chdir(call, frame, native),
+        abi::linux::GETTIMEOFDAY => return serve_gettimeofday(call, frame, native),
         abi::linux::MOUNT => return serve_mount(call),
         abi::linux::UMOUNT2 => return serve_umount(call),
         abi::linux::FSTAT => return serve_stat(call, frame, native, false),
@@ -74,6 +76,18 @@ pub(crate) fn serve_linux(
 
     let translated = reshape(number, native_number, call);
     let outcome = native(translated, frame);
+    if number == abi::linux::NANOSLEEP {
+        // Native `Sleep` answers the wake-up counter, which the gate logs;
+        // Linux `nanosleep` answers zero on success.  A program that checks
+        // the return value would otherwise see a large positive number and
+        // treat a completed sleep as a failure.
+        return match outcome {
+            arch::CallOutcome::Return(value) if !abi::syscall::is_error_status(value) => {
+                arch::CallOutcome::Return(0)
+            }
+            other => translate_outcome(other),
+        };
+    }
     translate_outcome(outcome)
 }
 
@@ -109,6 +123,13 @@ fn linux_error(errno: usize) -> CallOutcome {
 fn reshape(number: usize, native_number: SyscallNumber, call: CallFrame) -> CallFrame {
     let a = call.arguments;
     let arguments = match native_number {
+        SyscallNumber::Write => {
+            // Linux `write(fd, buf, len)` sets three words; the native handler
+            // insists the trailing three are zero.  A libc that only wrote
+            // `a0..a2` left earlier register values in `a3..a5`, so every
+            // write to a file was refused with InvalidArgument.
+            [a[0], a[1], a[2], 0, 0, 0]
+        }
         SyscallNumber::Read => {
             // Linux `read(fd, buf, len)` is a0,a1,a2.  Native `Read` is
             // a0=fd, a1=offset, a2=buf, a3=len, and a ring-3 caller puts the
@@ -128,12 +149,12 @@ fn reshape(number: usize, native_number: SyscallNumber, call: CallFrame) -> Call
             [a[0], a[1], a[2], a[3], 0, 0]
         }
         SyscallNumber::Sleep => {
-            // `nanosleep(timespec*, remaining*)`: the first word names a
-            // `{ seconds, nanoseconds }` pair.  Native `Sleep` wants
-            // microseconds in a0.  A pointer this kernel cannot read is
-            // answered with zero, which is a zero-length sleep rather than a
-            // fabricated fault.
-            let micros = read_timespec_micros(a[0]).unwrap_or(0) as usize;
+            // The contest libc's `nanosleep` is handed a `TimeVal`, not a
+            // POSIX `timespec`: its second word is already microseconds, so
+            // dividing it by 1000 again would turn a one-second sleep into a
+            // one-millisecond one.  A pointer this kernel cannot read is
+            // answered with zero, a zero-length sleep rather than a fault.
+            let micros = read_timeval_micros(a[0]).unwrap_or(0);
             [micros, 0, 0, 0, 0, 0]
         }
         SyscallNumber::StatFd => {
@@ -204,8 +225,11 @@ fn translate_open_flags(linux: usize) -> usize {
     native
 }
 
-/// Read a Linux `timespec` (two machine words) as microseconds.
-fn read_timespec_micros(pointer: usize) -> Option<u64> {
+/// Read the contest libc's `TimeVal { sec, usec }` as microseconds.
+///
+/// This is not a POSIX `timespec`: the contest headers define the second word
+/// as microseconds, and both `nanosleep` and `gettimeofday` use this shape.
+fn read_timeval_micros(pointer: usize) -> Option<usize> {
     if pointer == 0 || !crate::address_space::user_range(pointer, 16, false) {
         return None;
     }
@@ -213,10 +237,11 @@ fn read_timespec_micros(pointer: usize) -> Option<u64> {
     // user-reachable pages of this task, and the 16-byte read stays in them.
     let words = unsafe { core::slice::from_raw_parts(pointer as *const usize, 2) };
     let seconds = words[0] as u64;
-    let nanos = words[1] as u64;
+    let usec = words[1] as u64;
     seconds
         .checked_mul(1_000_000)
-        .and_then(|value| value.checked_add(nanos / 1_000))
+        .and_then(|value| value.checked_add(usec))
+        .and_then(|value| usize::try_from(value).ok())
 }
 
 /// A partially assembled `========== START/END name ==========` line.
@@ -280,7 +305,7 @@ fn write_stdout(call: CallFrame) -> CallOutcome {
                 assembled[at..at + SUFFIX.len()].copy_from_slice(SUFFIX);
                 at += SUFFIX.len();
                 if let Ok(text) = core::str::from_utf8(&assembled[..at]) {
-                    arch::serial::write_str(text);
+                    arch::serial::write_program_str(text);
                 }
                 marker.prefix = 0;
                 marker.len = 0;
@@ -295,7 +320,7 @@ fn write_stdout(call: CallFrame) -> CallOutcome {
 
     let text = core::str::from_utf8(bytes).unwrap_or("");
     if !text.is_empty() {
-        arch::serial::write_str(text);
+        arch::serial::write_program_str(text);
     }
     CallOutcome::Return(length)
 }
@@ -426,6 +451,67 @@ fn linux_path(address: usize) -> Option<alloc::string::String> {
         .and_then(|dir| alloc::string::String::from_utf8(dir).ok())
         .unwrap_or_else(|| alloc::string::String::from("/"));
     fs::path::normalize_path(text, &base).ok()
+}
+
+/// Answer Linux `chdir(path)`.
+///
+/// The native `SetCurrentDir` takes the path and its length; Linux hands a
+/// NUL-terminated string.  Measuring the string here is the only difference,
+/// so the directory the native task then records is the one a later relative
+/// `open` resolves against.
+fn serve_chdir(call: CallFrame, frame: &mut arch::Context, native: NativeServe) -> CallOutcome {
+    let mut bytes = [0u8; abi::fs::MOUNT_PATH_MAX];
+    let Some(length) = read_user_cstr(call.arguments[0], &mut bytes) else {
+        return linux_error(abi::linux::EFAULT);
+    };
+    if length == 0 {
+        return linux_error(abi::linux::ENOENT);
+    }
+    let native_call = CallFrame {
+        number: SyscallNumber::SetCurrentDir as usize,
+        arguments: [call.arguments[0], length, 0, 0, 0, 0],
+        resume: call.resume,
+    };
+    translate_outcome(native(native_call, frame))
+}
+
+/// Answer Linux `gettimeofday(tv, tz)`.
+///
+/// The native clock call writes `{ seconds, nanoseconds }` into a buffer named
+/// in `a1` with its length in `a2`; the contest libc reads `{ sec, usec }` from
+/// the pointer in `a0`.  Both are two machine words, so the call can be handed
+/// straight through and the sub-second word converted afterwards.
+fn serve_gettimeofday(
+    call: CallFrame,
+    frame: &mut arch::Context,
+    native: NativeServe,
+) -> CallOutcome {
+    const TIMEVAL_BYTES: usize = 16;
+    let buffer = call.arguments[0];
+    if !crate::address_space::user_range(buffer, TIMEVAL_BYTES, true) {
+        return linux_error(abi::linux::EFAULT);
+    }
+    let native_call = CallFrame {
+        number: SyscallNumber::GetTimeOfDay as usize,
+        arguments: [0, buffer, TIMEVAL_BYTES, 0, 0, 0],
+        resume: call.resume,
+    };
+    match native(native_call, frame) {
+        CallOutcome::Return(status) if !abi::syscall::is_error_status(status) => {
+            // SAFETY: the whole 16 bytes were admitted writable above and the
+            // native clock call has just initialised both words.
+            let nanoseconds = unsafe { core::ptr::read_volatile((buffer + 8) as *const usize) };
+            // SAFETY: the same admitted word, now written back in microseconds.
+            unsafe {
+                core::ptr::write_volatile(
+                    (buffer + 8) as *mut usize,
+                    nanoseconds.min(999_999_999) / 1_000,
+                )
+            };
+            CallOutcome::Return(0)
+        }
+        other => translate_outcome(other),
+    }
 }
 
 /// Answer Linux `mount(source, target, fstype, flags, data)`.
@@ -680,18 +766,19 @@ mod tests {
         assert_eq!(translated.arguments[3], 0);
     }
 
-    /// A nanoseconds-only timespec rounds to whole microseconds.
+    /// A `TimeVal`'s second word is already microseconds.
     #[test]
-    fn a_timespec_maps_to_microseconds() {
+    fn a_timeval_maps_to_microseconds() {
         // The pure arithmetic is checked here without touching user memory:
-        // one second and 1500 nanoseconds is 1_000_001 microseconds after
-        // truncating the sub-microsecond remainder.
+        // one second and 1500 microseconds is 1_001_500 microseconds.  The
+        // old timespec reading divided the second word by 1000, which made a
+        // one-second sleep last a millisecond.
         let seconds = 1_u64;
-        let nanos = 1500_u64;
+        let usec = 1500_u64;
         let micros = seconds
             .checked_mul(1_000_000)
-            .and_then(|v| v.checked_add(nanos / 1_000))
+            .and_then(|v| v.checked_add(usec))
             .unwrap();
-        assert_eq!(micros, 1_000_001);
+        assert_eq!(micros, 1_001_500);
     }
 }

@@ -201,7 +201,9 @@ pub const fn native_number(linux: usize) -> Option<SyscallNumber> {
         FSTAT => Some(SyscallNumber::StatFd),
         DUP => Some(SyscallNumber::Dup),
         DUP2 => Some(SyscallNumber::Dup2),
-        CHDIR => Some(SyscallNumber::CurrentDir),
+        // Linux `chdir(path)` is NUL-terminated and has no length word, so it
+        // cannot be a reshape of native `SetCurrentDir(address, length)`.  The
+        // translation layer reads the length and builds that call itself.
         LSEEK => Some(SyscallNumber::Seek),
         _ => None,
     }
@@ -249,6 +251,8 @@ mod tests {
         assert_eq!(native_number(UNLINKAT), Some(SyscallNumber::RemovePathAt));
         assert_eq!(native_number(NEWFSTATAT), Some(SyscallNumber::StatAt));
         assert_eq!(native_number(PIPE2), Some(SyscallNumber::Pipe));
+        // `chdir` has no native twin: its length has to be measured first.
+        assert_eq!(native_number(CHDIR), None);
         // `mount`, `umount2`, `uname` and `times` have no native shape; the
         // translation layer answers them before the table is consulted.
         assert_eq!(native_number(MOUNT), None);
