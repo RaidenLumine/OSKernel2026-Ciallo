@@ -632,6 +632,9 @@ impl Scheduler {
         // are set in one call so there is no window where a Linux image runs
         // under the native dispatcher.
         child.set_abi_mode(mode);
+        if mode == abi::AbiMode::Linux {
+            child.set_directory_from_image(path);
+        }
         self.admit_task(child);
         Ok(pid)
     }

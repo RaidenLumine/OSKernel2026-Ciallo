@@ -83,7 +83,16 @@ pub fn has_programs() -> bool {
 /// before the next.  Called once, after the scheduler exists.
 #[cfg(target_os = "none")]
 pub fn start_first() {
-    for group in GROUPS.lock().iter() {
+    let groups = GROUPS.lock().clone();
+    if !groups.is_empty() {
+        // The runner reads only the lines a test prints between its markers.
+        // Kernel diagnostics emitted during a test land in that window and
+        // are scored as program output, so mute them once real programs are
+        // about to run.  Program output and the group markers go through the
+        // console's program channel, which this switch does not mute.
+        arch::serial::set_quiet(true);
+    }
+    for group in &groups {
         report_group_start(group);
     }
     // A disk with scripts but no loadable programs still gets a closed group;
@@ -202,6 +211,7 @@ pub fn mount_and_scan(namespace: &mut fs::MountTable) {
     let mut scripts = alloc::vec::Vec::new();
     let mut elfs = alloc::vec::Vec::new();
     scan_dir(namespace, CONTEST_PATH, 0, &mut scripts, &mut elfs);
+    order_by_run_script(&mut elfs);
     arch::serial::write_str("protofire: contest: listed ");
     arch::serial::write_u32(scripts.len() as u32);
     arch::serial::write_str(" test script(s), ");
@@ -230,6 +240,50 @@ pub fn mount_and_scan(namespace: &mut fs::MountTable) {
             arch::serial::write_str(" program(s) queued\n");
         }
     }
+}
+
+/// Put the scanned programs in the order the group's own script runs them.
+///
+/// Directory enumeration is alphabetical, but the runner's `run-all.sh`
+/// names an explicit order, and some points depend on it: `mount` creates
+/// `./mnt` that `openat` then opens.  Running alphabetically put `openat`
+/// first, so its directory did not exist and it failed before testing
+/// anything.  The script is the runner's own statement of the order, so it
+/// is the one source to follow rather than a baked-in name list.
+fn order_by_run_script(elfs: &mut alloc::vec::Vec<alloc::string::String>) {
+    const RUN_SCRIPT: &str = "/contest/basic/run-all.sh";
+    const MAX_SCRIPT_BYTES: usize = 4096;
+    let Ok(bytes) =
+        crate::syscall::read_file(RUN_SCRIPT, security::mac::MAC_TYPE_SYSTEM, MAX_SCRIPT_BYTES)
+    else {
+        return;
+    };
+    let text = core::str::from_utf8(&bytes).unwrap_or("");
+
+    // The names are the whitespace-separated words after `tests="`, up to the
+    // closing quote.  Take them in the order the script wrote them, then pull
+    // the matching ELF out of the scanned list.  An ELF the script does not
+    // name keeps its scanned place at the end, so a group with a different
+    // suite still runs everything it found.
+    let Some(start) = text.find("tests=\"").map(|at| at + "tests=\"".len()) else {
+        return;
+    };
+    let tail = &text[start..];
+    let end = tail.find('"').unwrap_or(tail.len());
+    let mut ordered = alloc::vec::Vec::with_capacity(elfs.len());
+    for name in tail[..end].split_whitespace() {
+        let mut candidate = alloc::string::String::with_capacity(name.len() + 1);
+        candidate.push('/');
+        candidate.push_str(name);
+        if let Some(index) = elfs
+            .iter()
+            .position(|path| path.ends_with(candidate.as_str()))
+        {
+            ordered.push(elfs.remove(index));
+        }
+    }
+    ordered.append(elfs);
+    *elfs = ordered;
 }
 
 /// Walk one directory and, below it, the runner's group directories.
@@ -280,7 +334,7 @@ fn scan_dir(
 #[cfg(target_os = "none")]
 fn report_group_start(group: &str) {
     let line = alloc::format!("#### OS COMP TEST GROUP START {} ####\n", group);
-    arch::serial::write_str(&line);
+    arch::serial::write_program_str(&line);
 }
 
 /// Close every group after the last queued program has exited.
@@ -288,6 +342,6 @@ fn report_group_start(group: &str) {
 fn report_group_end() {
     for group in GROUPS.lock().iter() {
         let line = alloc::format!("#### OS COMP TEST GROUP END {} ####\n", group);
-        arch::serial::write_str(&line);
+        arch::serial::write_program_str(&line);
     }
 }

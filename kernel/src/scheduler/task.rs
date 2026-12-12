@@ -902,6 +902,29 @@ impl Task {
         self.image_path_len = length;
     }
 
+    /// Start a contest program in the directory its image lives in.
+    ///
+    /// The runner puts each test's data next to its executable under
+    /// `/contest/basic`, and the programs open fixtures such as `./text.txt`
+    /// with relative paths.  A task starts at `/`, so those opens resolved to
+    /// a nonexistent `/text.txt` and every fixture-based point failed before
+    /// it could test anything.  The image path is the one fact already at
+    /// hand, so its parent is the working directory a runner-launched program
+    /// expects.  Native tasks keep `/`: their own images carry their paths.
+    #[cfg(target_os = "none")]
+    pub(crate) fn set_directory_from_image(&mut self, path: &str) {
+        let parent = path
+            .rsplit_once('/')
+            .map(|(parent, _)| parent)
+            .unwrap_or("/");
+        let bytes = parent.as_bytes();
+        if bytes.is_empty() || bytes.len() > self.current_dir.len() {
+            return;
+        }
+        self.current_dir[..bytes.len()].copy_from_slice(bytes);
+        self.current_dir_len = bytes.len();
+    }
+
     /// Record the arguments this program was started with.
     ///
     /// Truncated rather than refused, for the reason `set_image_path` does the
