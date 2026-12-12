@@ -42,7 +42,12 @@ pub(crate) fn serve_linux(
     // contest program's `printf` writes a real buffer to fd 1, so this answer
     // reads the buffer through the task's validated window and sends the bytes
     // to the serial console, which is where the runner reads scores.
-    if number == abi::linux::WRITE && call.arguments[0] == 1 {
+    if number == abi::linux::WRITE
+        && super::stdout_alias::is_stdout(
+            crate::scheduler::current_pid().unwrap_or(0),
+            call.arguments[0],
+        )
+    {
         return write_stdout(call);
     }
 
@@ -70,6 +75,8 @@ pub(crate) fn serve_linux(
         abi::linux::MMAP => return serve_mmap(call, frame, native),
         abi::linux::MUNMAP => return serve_munmap(call, frame, native),
         abi::linux::WAIT4 => return serve_wait4(call, frame, native),
+        abi::linux::DUP2 => return serve_dup2(call, frame, native),
+        abi::linux::CLOSE => return serve_close(call, frame, native),
         _ => {}
     }
 
@@ -378,7 +385,14 @@ fn clone(call: CallFrame, frame: &mut arch::Context, native: NativeServe) -> Cal
                 arguments: [0; 6],
                 resume: call.resume,
             };
-            translate_outcome(native(fork, frame))
+            let parent = crate::scheduler::current_pid().unwrap_or(0);
+            let outcome = translate_outcome(native(fork, frame));
+            if let CallOutcome::Return(pid) = outcome
+                && !abi::syscall::is_error_status(pid)
+            {
+                super::stdout_alias::inherit(parent, pid as u32);
+            }
+            outcome
         }
         super::clone_request::CloneRequest::ForkWithStack(stack) => {
             // The libc's assembly wrote the child function and its argument
@@ -388,11 +402,54 @@ fn clone(call: CallFrame, frame: &mut arch::Context, native: NativeServe) -> Cal
                 return linux_error(abi::linux::EFAULT);
             }
             match crate::scheduler::fork_current(frame, Some(stack)) {
-                Some(pid) => CallOutcome::Return(pid as usize),
+                Some(pid) => {
+                    super::stdout_alias::inherit(crate::scheduler::current_pid().unwrap_or(0), pid);
+                    CallOutcome::Return(pid as usize)
+                }
                 None => linux_error(abi::linux::ENOMEM),
             }
         }
     }
+}
+
+/// Answer Linux `dup2(oldfd, newfd)`, tracking a stdout alias.
+///
+/// The native `Dup2` copies the descriptor, but stdout is answered by this
+/// layer rather than a device behind fd 1, so a new number pointing at stdout
+/// has to be recorded here too or the program's write reaches a placeholder
+/// with nothing to write to.
+fn serve_dup2(call: CallFrame, frame: &mut arch::Context, native: NativeServe) -> CallOutcome {
+    let pid = crate::scheduler::current_pid().unwrap_or(0);
+    let source = call.arguments[0];
+    let target = call.arguments[1];
+    // Clear the trailing words the libc never set, the same reshape the
+    // generic path applies: native `Dup2` refuses a call with stale a3..a5.
+    let translated = reshape(abi::linux::DUP2, SyscallNumber::Dup2, call);
+    let outcome = translate_outcome(native(translated, frame));
+    if let CallOutcome::Return(value) = outcome
+        && !abi::syscall::is_error_status(value)
+        && super::stdout_alias::is_stdout(pid, source)
+    {
+        super::stdout_alias::add(pid, target);
+    }
+    outcome
+}
+
+/// Answer Linux `close(fd)`, forgetting a stdout alias of that number.
+fn serve_close(call: CallFrame, frame: &mut arch::Context, native: NativeServe) -> CallOutcome {
+    let pid = crate::scheduler::current_pid().unwrap_or(0);
+    let number = call.arguments[0];
+    // Native `Close` insists a1..a5 are zero, but the libc's `__syscall1`
+    // writes only a0; apply the same tail clearing the generic path does.
+    let translated = reshape(abi::linux::CLOSE, SyscallNumber::Close, call);
+    let outcome = translate_outcome(native(translated, frame));
+    if let CallOutcome::Return(value) = outcome
+        && !abi::syscall::is_error_status(value)
+        && number != 1
+    {
+        super::stdout_alias::remove(pid, number);
+    }
+    outcome
 }
 
 /// Answer Linux `pipe2(pipefd, flags)`.

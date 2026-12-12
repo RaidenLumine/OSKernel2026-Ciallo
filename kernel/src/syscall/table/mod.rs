@@ -40,6 +40,17 @@ pub(crate) const MAX_SYSCALLS: usize = syscall::PUBLIC_SYSCALL_COUNT as usize;
 /// is one a caller can grow without bound.
 pub const MAX_DESCRIPTORS: usize = 64;
 
+/// The highest descriptor number a process may name.
+///
+/// The machine-wide slot pool stays at [`MAX_DESCRIPTORS`], and so do the
+/// inline arrays in [`SyscallTable`]: enlarging those made the boot's stack
+/// frame for the table exceed one CPU stack and panicked before any program
+/// ran.  The **numbers** a process uses are a different space, and they live
+/// in a heap `Vec`, one per process.  Growing that space costs heap, which the
+/// allocator has, and leaves the kernel's stack layout alone.  A Linux
+/// program's `dup2(1, 100)` names 100, which fits here.
+pub const FD_LIMIT: usize = 256;
+
 /// The longest path a handler accepts.
 ///
 /// A path is compared against a table of names, and a length no filesystem
@@ -474,7 +485,7 @@ pub struct SyscallTable {
     /// own slots directly, and a caller without a pid keeps that privilege.
     /// An entry is dropped when its process holds nothing, so an idle process
     /// costs nothing here.
-    numbers: BTreeMap<u32, [Option<usize>; MAX_DESCRIPTORS]>,
+    numbers: BTreeMap<u32, Vec<Option<usize>>>,
     /// The per-descriptor flags, one byte beside each slot.
     ///
     /// A parallel array rather than a field on [`Descriptor`] because the flag

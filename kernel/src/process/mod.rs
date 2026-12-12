@@ -291,6 +291,8 @@ mod service;
 #[cfg(target_os = "none")]
 mod signals;
 #[cfg(any(target_os = "none", test))]
+mod stdout_alias;
+#[cfg(any(target_os = "none", test))]
 mod stdout_line;
 #[cfg(target_os = "none")]
 mod timer;

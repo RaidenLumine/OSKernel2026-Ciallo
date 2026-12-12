@@ -9,6 +9,8 @@
 
 use super::*;
 
+use alloc::vec;
+
 impl SyscallTable {
     /// The process that holds a descriptor, if one does.
     pub(crate) fn owner_of(&self, descriptor: usize) -> Option<u32> {
@@ -47,11 +49,16 @@ impl SyscallTable {
     /// A caller with no pid, and the boot process, name slots directly.  The
     /// kernel reads a file through the table before any program exists.
     pub(super) fn slot_of(&self, number: usize, caller: Option<u32>) -> Result<usize> {
-        if number >= MAX_DESCRIPTORS {
+        if number >= FD_LIMIT {
             return Err(Error::InvalidArgument);
         }
         match caller {
-            None | Some(crate::programs::BOOT_PROCESS) => Ok(number),
+            None | Some(crate::programs::BOOT_PROCESS) => {
+                if number >= MAX_DESCRIPTORS {
+                    return Err(Error::InvalidArgument);
+                }
+                Ok(number)
+            }
             Some(pid) => self
                 .numbers
                 .get(&pid)
@@ -110,7 +117,9 @@ impl SyscallTable {
                     .map(|table| table.iter().position(Option::is_none))
                     .unwrap_or(Some(0))
                     .ok_or(Error::OutOfMemory)?;
-                self.numbers.entry(pid).or_insert([None; MAX_DESCRIPTORS])[number] = Some(slot);
+                self.numbers
+                    .entry(pid)
+                    .or_insert_with(|| vec![None; FD_LIMIT])[number] = Some(slot);
                 number
             }
         };
@@ -129,7 +138,7 @@ impl SyscallTable {
         descriptor: Descriptor,
         rights: u32,
     ) -> Result<()> {
-        if number >= MAX_DESCRIPTORS {
+        if number >= FD_LIMIT {
             return Err(Error::InvalidArgument);
         }
         let slot = self
@@ -151,7 +160,9 @@ impl SyscallTable {
                 {
                     return Err(Error::InvalidArgument);
                 }
-                self.numbers.entry(pid).or_insert([None; MAX_DESCRIPTORS])[number] = Some(slot);
+                self.numbers
+                    .entry(pid)
+                    .or_insert_with(|| vec![None; FD_LIMIT])[number] = Some(slot);
             }
         }
         self.descriptors[slot] = Some(descriptor);

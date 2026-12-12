@@ -66,6 +66,7 @@ pub(crate) fn serve_lifecycle(
                 }
                 arch::serial::write_program_str("\n");
             });
+            super::stdout_alias::clear(pid);
             crate::contest::on_program_exit(pid);
         }
         // A CPU that gets no next task waits for work, or reports and stops

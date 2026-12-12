@@ -4342,6 +4342,31 @@ fn dup2_names_only_the_callers_numbers() {
     );
 }
 
+/// A process may name a descriptor number past the 64-slot pool.
+///
+/// The machine holds at most `MAX_DESCRIPTORS` descriptors, but a number is a
+/// process's own name, stored in a heap table of `FD_LIMIT` entries.  A Linux
+/// program's `dup2(1, 100)` needs number 100 without growing the kernel's
+/// inline arrays, which once pushed the boot over one CPU stack.
+#[test]
+fn a_process_may_name_a_descriptor_number_past_the_slot_pool() {
+    let mut table = mounted();
+    let source = open_as(&mut table, "/greeting.txt", fs_abi::OPEN_FLAG_READ, 7).expect("open");
+
+    assert!(
+        source < MAX_DESCRIPTORS,
+        "the source is a real slot, not a high number"
+    );
+    assert_eq!(
+        table.duplicate_onto_for(source, 100, Some(7)),
+        Ok(100),
+        "the caller's number 100 needs no inline slot"
+    );
+    let slot = table.slot_of(100, Some(7)).expect("100 names a slot");
+    assert!(slot < MAX_DESCRIPTORS, "the slot still comes from the pool");
+    assert_eq!(table.owner_of(slot), Some(7), "the copy is the caller's");
+}
+
 /// An epoll interest is about an object, and a slot that holds another one
 /// answers it the way an empty slot does.
 #[test]

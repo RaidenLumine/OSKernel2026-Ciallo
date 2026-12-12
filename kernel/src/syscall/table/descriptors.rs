@@ -9,6 +9,8 @@
 
 use super::*;
 
+use alloc::vec;
+
 impl SyscallTable {
     /// Close a descriptor, returning its slot to the table.
     ///
@@ -146,7 +148,7 @@ impl SyscallTable {
         caller: Option<u32>,
     ) -> Result<usize> {
         let slot = self.slot_of(number, caller)?;
-        if target_number >= MAX_DESCRIPTORS {
+        if target_number >= FD_LIMIT {
             return Err(Error::InvalidArgument);
         }
         if target_number == number {
@@ -178,8 +180,9 @@ impl SyscallTable {
                         {
                             return Err(Error::InvalidArgument);
                         }
-                        self.numbers.entry(pid).or_insert([None; MAX_DESCRIPTORS])[target_number] =
-                            Some(free);
+                        self.numbers
+                            .entry(pid)
+                            .or_insert_with(|| vec![None; FD_LIMIT])[target_number] = Some(free);
                     }
                 }
                 free
@@ -228,7 +231,10 @@ impl SyscallTable {
         caller: Option<u32>,
     ) -> Result<usize> {
         let slot = self.slot_of(number, caller)?;
-        if floor >= MAX_DESCRIPTORS {
+        let kernel = matches!(caller, None | Some(crate::programs::BOOT_PROCESS));
+        // A kernel caller names slots directly; a process names numbers in its
+        // own table, which is the larger space.
+        if floor >= if kernel { MAX_DESCRIPTORS } else { FD_LIMIT } {
             return Err(Error::InvalidArgument);
         }
         let source = self
@@ -238,7 +244,6 @@ impl SyscallTable {
             .ok_or(Error::InvalidArgument)?;
         let owner = caller.unwrap_or(crate::programs::BOOT_PROCESS);
         let copy = source.for_owner(owner);
-        let kernel = matches!(caller, None | Some(crate::programs::BOOT_PROCESS));
         let free = if kernel {
             self.descriptors
                 .iter()
@@ -255,8 +260,11 @@ impl SyscallTable {
         let placed = match caller {
             None | Some(crate::programs::BOOT_PROCESS) => free,
             Some(pid) => {
-                let table = self.numbers.entry(pid).or_insert([None; MAX_DESCRIPTORS]);
-                let placed = (floor..MAX_DESCRIPTORS)
+                let table = self
+                    .numbers
+                    .entry(pid)
+                    .or_insert_with(|| vec![None; FD_LIMIT]);
+                let placed = (floor..FD_LIMIT)
                     .find(|number| table[*number].is_none())
                     .ok_or(Error::OutOfMemory)?;
                 table[placed] = Some(free);

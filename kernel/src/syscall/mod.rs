@@ -169,6 +169,7 @@ pub use handlers::write;
 pub use handlers::write_debug;
 pub use table::Arguments;
 pub use table::Dispatch;
+pub use table::FD_LIMIT;
 pub use table::Handler;
 pub use table::KernelHandler;
 pub use table::MAX_DESCRIPTORS;
