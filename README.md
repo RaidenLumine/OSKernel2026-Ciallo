@@ -113,14 +113,15 @@ middle-west and south China regional track.
   code will be inserted here before submission.
 - Contest test-platform result record: to be inserted here after the first
   complete functional and performance run.
-- Local real-image self-test: 92/102 on the basic group, using the runner's
+- Local real-image self-test: 96/102 on the basic group, using the runner's
   toolchain, EXT4 layout and QEMU device arguments.  The measured trajectory
-  was 76 (fix9 image), 80 (after restoring an empty `mnt/` directory) and 92
+  was 76 (fix9 image), 80 (after restoring an empty `mnt/` directory), 92
   (after fixing Linux `wait4` and copy-on-write restoration of a fork's
-  pre-existing RWE page).  All 32 test points ran, the group markers were
-  complete and QEMU exited with status 0.  This is a local measurement, not
-  the official platform record.  The remaining points are clone with a child
-  stack, stdout line atomicity after fork and a high-numbered `dup2` target.
+  pre-existing RWE page) and 96 (after per-task stdout line buffering made
+  forked children's `cpid` lines whole).  All 32 test points ran, the group
+  markers were complete and QEMU exited with status 0.  This is a local
+  measurement, not the official platform record.  The remaining points are
+  clone with a child stack and a high-numbered `dup2` target.
 
 The clone the runner makes has no hidden files.  The Makefile restores the
 cargo configuration from `cargo-config.toml` and the vendor checksums from

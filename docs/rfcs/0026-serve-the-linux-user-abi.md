@@ -166,6 +166,15 @@ which is what the program expects from a successful write.  Other descriptors
 go through the native write handler.  This is a bridge for the console a
 contest program expects, not a new character device.
 
+The console buffers output per CPU and flushes it at a newline; a contest boot
+runs one CPU, so a parent and its freshly forked child share that buffer.  A
+contest libc's `printf` is several `write` calls per line, and the two tasks'
+fragments spliced into one line such as `cpid: cpid: 250`.  The layer now holds
+each task's fragments in a per-pid line buffer (`kernel/src/process/stdout_line.rs`)
+and hands a whole line to the console in one call, so the console writes it as
+one locked burst.  Marker lines are assembled before this buffer and never
+enter it.  A task's unfinished line is flushed at exit.
+
 ### What is not included
 
 Thread and mutex test points need `clone` with `CLONE_VM`, a child stack and
@@ -232,12 +241,13 @@ executed" line for unmapped points stay.
   recorded in `scripts/crate-tests-baseline.txt` in the same change.
 - A full run with the runner's own toolchain, EXT4 layout and QEMU device
   arguments loaded all 32 basic ELFs and scored 76/102.  Restoring an empty
-  `mnt/` directory in the local image raised it to 80/102, and serving Linux
-  `wait4` with a written `wstatus` plus a copy-on-write resolver that restores
-  a fork's pre-existing RWE page raised it to 92/102.  The group markers were
-  complete, QEMU exited with status 0, and no allocator panic remained.  The
-  measured trajectory was 29, 59, 71, 76, 80 and 92; each step was re-run
-  against the same image rather than inferred from unit tests.
+  `mnt/` directory raised it to 80/102, serving Linux `wait4` with a written
+  `wstatus` plus a copy-on-write resolver that restores a fork's pre-existing
+  RWE page raised it to 92/102, and per-task stdout line buffering raised it
+  to 96/102.  The group markers were complete, QEMU exited with status 0, and
+  no allocator panic remained.  The measured trajectory was 29, 59, 71, 76,
+  80, 92 and 96; each step was re-run against the same image rather than
+  inferred from unit tests.
 
 ## Unresolved questions
 
@@ -249,10 +259,11 @@ executed" line for unmapped points stay.
   `exit` and `yield` recovered all 13 points.  Reaping a contest child also
   required the copy-on-write resolver to restore a page that was already
   writable-executable in the parent, which the trusted contest loader admits.
-- **stdout line atomicity.** The contest libc's `printf` emits several
-  `write(1, ...)` calls per line; after `fork`, parent and child calls can
-  interleave inside one line.  A per-task line buffer is needed before `pipe`
-  can be scored.
+- **stdout line atomicity (resolved).** The contest libc's `printf` emits
+  several `write(1, ...)` calls per line; after `fork`, parent and child calls
+  interleaved inside one line.  A per-pid line buffer now emits each completed
+  line in one console call, and an unfinished line is flushed at task exit;
+  `pipe` recovered its 4 points.
 - **Image contents (resolved locally).** The local test image omitted
   `/contest/basic/mnt`, so `open("./mnt")` failed and the missing `END` marker
   also hid `test_pipe` from the runner.  Adding the empty directory with
