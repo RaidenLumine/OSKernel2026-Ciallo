@@ -260,6 +260,12 @@ pub(crate) fn serve_lifecycle(
     }
     if number == SyscallNumber::GetPpid as usize {
         return Some(match crate::scheduler::current_parent() {
+            // A task the boot started directly carries parent 0: there was no
+            // process to fork it, so the scheduler has no pid to name.  Linux
+            // programs expect a positive parent (pid 1 is the init ancestor),
+            // and `0` would be read as "no parent" and printed as an error.
+            // Forked children keep their real parent unchanged.
+            Some(0) => CallOutcome::Return(1),
             Some(parent) => CallOutcome::Return(parent as usize),
             None => CallOutcome::Return(abi::syscall::encode_error(abi::Error::NotImplemented)),
         });

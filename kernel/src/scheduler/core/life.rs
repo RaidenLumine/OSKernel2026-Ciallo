@@ -238,6 +238,23 @@ impl Scheduler {
         arguments: &str,
         mode: abi::AbiMode,
     ) -> Result<crate::scheduler::BuiltImage, abi::Error> {
+        // Resolve a relative image against the caller's directory before the
+        // namespace sees it.  The contest programs exec siblings by bare name
+        // (`execve("test_echo", ...)`) from `/contest/basic`, while the mount
+        // namespace's `lookup` only accepts absolute paths; without this step
+        // such an exec is reported NotFound even though the file is present.
+        // Spawned contest images carry an absolute path and take the fast path.
+        let resolved;
+        let path = if path.starts_with('/') {
+            path
+        } else {
+            let base = crate::scheduler::current_dir()
+                .and_then(|bytes| alloc::string::String::from_utf8(bytes).ok())
+                .unwrap_or_else(|| alloc::string::String::from("/"));
+            resolved = fs::path::normalize_path(path, &base).map_err(|_| abi::Error::NotFound)?;
+            resolved.as_str()
+        };
+
         // The file, whole, from the filesystem the registry serves.  The read
         // is bounded by the loader's own ceiling, a program bigger than this
         // is one the caller refuses before it maps.  Its error is the caller's:

@@ -1729,7 +1729,13 @@ pub fn exec_current(
     if !with_scheduler(|scheduler| scheduler.as_ref().is_some_and(|s| s.may_exec(cpu))) {
         return Err(abi::Error::InvalidArgument);
     }
-    let built = Scheduler::build_image_space(path, arguments, abi::AbiMode::Native)?;
+    // Exec replaces the program but not the ABI its caller speaks: a Linux
+    // task stays Linux after it execs a sibling contest ELF, which is built
+    // with the same relocated, interpreter-tolerant loader policy.  Building
+    // it as Native would relocate it at the wrong base and leave the new
+    // image answering native syscall numbers.
+    let mode = current_abi_mode();
+    let built = Scheduler::build_image_space(path, arguments, mode)?;
     let closed = match current_pid() {
         Some(pid) => crate::syscall::close_on_exec(pid),
         None => 0,

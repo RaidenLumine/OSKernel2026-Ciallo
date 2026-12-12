@@ -110,6 +110,8 @@ pub const NEWFSTATAT: usize = 79;
 pub const TIMES: usize = 153;
 /// The Linux riscv64 syscall number for `uname(buf)`.
 pub const UNAME: usize = 160;
+/// The Linux riscv64 syscall number for `execve(path, argv, envp)`.
+pub const EXECVE: usize = 221;
 
 // The errno values a Linux program decodes.  The source is the generic Linux
 // errno table, which riscv64 shares; the handful the basic contest points
@@ -205,6 +207,10 @@ pub const fn native_number(linux: usize) -> Option<SyscallNumber> {
         // cannot be a reshape of native `SetCurrentDir(address, length)`.  The
         // translation layer reads the length and builds that call itself.
         LSEEK => Some(SyscallNumber::Seek),
+        // Linux `execve(path, argv, envp)` replaces the current task.  It is
+        // answered in the translation layer so the relative path is resolved
+        // against this task's directory before the loader sees it.
+        EXECVE => Some(SyscallNumber::ExecProcess),
         _ => None,
     }
 }
@@ -239,6 +245,8 @@ mod tests {
         assert_eq!(NEWFSTATAT, 79);
         assert_eq!(TIMES, 153);
         assert_eq!(UNAME, 160);
+        // 221 in the generic table; execve, not the x86_64-only execveat.
+        assert_eq!(EXECVE, 221);
     }
 
     /// Every basic-point call the native ABI can serve in a reshaped frame
@@ -253,6 +261,9 @@ mod tests {
         assert_eq!(native_number(PIPE2), Some(SyscallNumber::Pipe));
         // `chdir` has no native twin: its length has to be measured first.
         assert_eq!(native_number(CHDIR), None);
+        // `execve` maps to native ExecProcess; the translation layer resolves
+        // its relative path against the task's directory first.
+        assert_eq!(native_number(EXECVE), Some(SyscallNumber::ExecProcess));
         // `mount`, `umount2`, `uname` and `times` have no native shape; the
         // translation layer answers them before the table is consulted.
         assert_eq!(native_number(MOUNT), None);
