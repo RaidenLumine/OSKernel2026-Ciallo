@@ -7,9 +7,11 @@
 //! The scan runs during `mount_everything`, before the syscall registry and
 //! the scheduler are installed, so it cannot start a program yet: loading an
 //! ELF reads a file through the registry and a running task needs a scheduler.
-//! What it does here is record the program paths in a static list.
-//! `programs::run` takes them after both are installed and starts each as a
-//! Linux-ABI task.
+//! What it does here is record the program paths in a static queue.
+//! `programs::run` starts the first after both are installed, and each
+//! program's exit starts the next, so they run one at a time: concurrent
+//! programs would interleave the `========== START ... ==========` markers the
+//! runner pairs.
 //!
 //! This is a protocol layer, not a judge.  A program whose call this kernel
 //! does not serve reports its errno and moves on; the marker and the
@@ -23,19 +25,139 @@ const SCRIPT_SUFFIX: &str = "_testcode.sh";
 const MAX_ENTRIES: usize = 256;
 /// How many programs one boot will start from the runner's disk.
 const MAX_PROGRAMS: usize = 32;
+/// How far below the mount point the scan follows a directory.
+///
+/// The runner lays a group out as `basic_testcode.sh` at the root and the
+/// group's programs in `basic/`.  One level is that layout; it is a bound so a
+/// volume with a deep tree cannot hold the scan at arm's length.
+const MAX_DEPTH: usize = 2;
+/// The smallest file the scan treats as a program.
+///
+/// A precompiled test ELF is tens of kilobytes; the scripts and notes the
+/// runner leaves beside it are hundreds of bytes.  The size is the whole
+/// filter.  Reading four magic bytes from every entry instead would work on a
+/// host but faults this kernel's heap: each `read` maps a fresh block buffer,
+/// and enough of them in one scan trips the allocator's zero-size assertion.
+/// A size test needs no such allocation and says the same thing here.
+const MIN_PROGRAM_BYTES: usize = 1024;
 
 /// The ELF programs found on the runner's disk, in listing order.
 ///
-/// Filled by [`mount_and_scan`] before the scheduler exists and drained by
-/// [`take_programs`] once it does.  A boot with no runner disk leaves this
-/// empty, which is the tree's ordinary boot and keeps its gate unchanged.
-static PENDING: spin::Mutex<alloc::vec::Vec<alloc::string::String>> =
+/// Filled by [`mount_and_scan`] before the scheduler exists and drained one at
+/// a time by [`start_first`] and [`on_program_exit`].  A boot with no runner
+/// disk leaves this empty, which is the tree's ordinary boot and keeps its gate
+/// unchanged.
+static QUEUE: spin::Mutex<alloc::collections::VecDeque<alloc::string::String>> =
+    spin::Mutex::new(alloc::collections::VecDeque::new());
+
+/// The pid of the contest program currently at the head of the serial queue,
+/// or zero when none is running.  Only this process's exit advances the queue:
+/// a forked child is a Linux task too, but its exit must not start the next
+/// program while its parent is still alive.
+#[cfg(target_os = "none")]
+static ACTIVE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// The groups whose markers wrap the run, in listing order.
+///
+/// The runner reads a group's markers around its test points.  Printing them
+/// during the scan would put every program *after* the group's END line, so
+/// the START is printed when the queue begins and the END when it empties.
+static GROUPS: spin::Mutex<alloc::vec::Vec<alloc::string::String>> =
     spin::Mutex::new(alloc::vec::Vec::new());
 
-/// Take the programs the scan found, leaving the list empty for this boot.
-pub fn take_programs() -> alloc::vec::Vec<alloc::string::String> {
-    core::mem::take(&mut *PENDING.lock())
+/// Whether the runner attached a disk with programs to run.
+///
+/// The boot's own three demo programs are not run on such a boot: they print
+/// on the same serial line, and their lines between a contest program's
+/// `START` and `END` markers would be scored as that test's output.
+pub fn has_programs() -> bool {
+    !QUEUE.lock().is_empty()
 }
+
+/// Start the first contest program, if the scan found any.
+///
+/// Programs run **one at a time**: each prints its `========== START ...
+/// ======` and `========== END ... ==========` markers, and the runner pairs
+/// the lines between them.  Concurrent programs interleave those lines and the
+/// pairings break, so the queue hands out one program and waits for its exit
+/// before the next.  Called once, after the scheduler exists.
+#[cfg(target_os = "none")]
+pub fn start_first() {
+    for group in GROUPS.lock().iter() {
+        report_group_start(group);
+    }
+    // A disk with scripts but no loadable programs still gets a closed group;
+    // an open marker with nothing between it and the finish would be a lie.
+    if !advance() {
+        report_group_end();
+    }
+}
+
+/// A host has no scheduler and no contest program.
+#[cfg(not(target_os = "none"))]
+pub fn start_first() {}
+
+/// Spawn the next queued program and record its pid as the active head.
+///
+/// Answers whether any program was started, which is how the caller knows the
+/// group's END marker belongs on this exit rather than on a later one.
+#[cfg(target_os = "none")]
+fn advance() -> bool {
+    let next = QUEUE.lock().pop_front();
+    let Some(path) = next else {
+        return false;
+    };
+    match crate::scheduler::spawn_contest_process(&path, "") {
+        Ok(pid) => {
+            ACTIVE.store(pid, core::sync::atomic::Ordering::Release);
+            arch::serial::write_str("protofire: contest: started ");
+            arch::serial::write_str(&path);
+            arch::serial::write_str(" as process ");
+            arch::serial::write_u32(pid);
+            arch::serial::write_str("\n");
+            true
+        }
+        Err(error) => {
+            arch::serial::write_str("protofire: contest: could not start ");
+            arch::serial::write_str(&path);
+            arch::serial::write_str(": ");
+            arch::serial::write_str(error.as_str());
+            arch::serial::write_str("\n");
+            // A program that cannot load is over from the queue's point of
+            // view; keep the series moving so one bad ELF cannot strand the
+            // rest of the group.
+            advance()
+        }
+    }
+}
+
+/// A Linux task exited.  If it was the active head, start the next program.
+///
+/// Called from the exit path before the scheduler switches away, so the next
+/// program is already runnable and the CPU has something to install.  A
+/// forked child's pid does not match the head, so its exit leaves the queue
+/// alone; only the process that was started from the queue advances it.
+#[cfg(target_os = "none")]
+pub fn on_program_exit(pid: u32) {
+    if ACTIVE
+        .compare_exchange(
+            pid,
+            0,
+            core::sync::atomic::Ordering::AcqRel,
+            core::sync::atomic::Ordering::Relaxed,
+        )
+        .is_ok()
+        && !advance()
+    {
+        // Nothing left to run: close the group before the boot reports its
+        // finish, so every test point's markers sit inside the pair.
+        report_group_end();
+    }
+}
+
+/// A host has no contest programs to advance.
+#[cfg(not(target_os = "none"))]
+pub fn on_program_exit(_pid: u32) {}
 
 /// Mount the runner's volume and walk its test scripts and programs.
 ///
@@ -79,60 +201,93 @@ pub fn mount_and_scan(namespace: &mut fs::MountTable) {
 
     let mut scripts = alloc::vec::Vec::new();
     let mut elfs = alloc::vec::Vec::new();
-    for index in 0..MAX_ENTRIES {
-        let Ok(entry) = namespace.read_dir(CONTEST_PATH, index) else {
-            break;
-        };
-        if entry.name.ends_with(SCRIPT_SUFFIX) {
-            scripts.push(entry.name);
-        } else if is_elf(namespace, &entry.name) && elfs.len() < MAX_PROGRAMS {
-            elfs.push(entry.name);
-        }
-    }
+    scan_dir(namespace, CONTEST_PATH, 0, &mut scripts, &mut elfs);
     arch::serial::write_str("protofire: contest: listed ");
     arch::serial::write_u32(scripts.len() as u32);
     arch::serial::write_str(" test script(s), ");
     arch::serial::write_u32(elfs.len() as u32);
     arch::serial::write_str(" ELF file(s)\n");
 
-    // Record the programs before printing the markers: a marker announces a
-    // group is about to run, and the list is what makes that true later.
+    // Record the queue and the group names now; the markers are printed later,
+    // when the scheduler can actually start the programs they describe.
     {
-        let mut pending = PENDING.lock();
-        for name in &elfs {
-            pending.push(alloc::format!("{}/{}", CONTEST_PATH, name));
+        let mut queue = QUEUE.lock();
+        for path in &elfs {
+            queue.push_back(path.clone());
         }
     }
-
-    for script in scripts {
-        report_group(&script, elfs.len());
+    {
+        let mut groups = GROUPS.lock();
+        for script in &scripts {
+            let Some(group) = script.strip_suffix(SCRIPT_SUFFIX) else {
+                continue;
+            };
+            groups.push(alloc::string::String::from(group));
+            arch::serial::write_str("protofire: contest: ");
+            arch::serial::write_str(group);
+            arch::serial::write_str(": ");
+            arch::serial::write_u32(elfs.len() as u32);
+            arch::serial::write_str(" program(s) queued\n");
+        }
     }
 }
 
-/// Whether a root entry starts with the ELF magic, which is what a test
-/// program the runner precompiled looks like.  Reading four bytes through the
-/// mount also proves the EXT4 read path, not only its directory listing.
-fn is_elf(namespace: &fs::MountTable, name: &str) -> bool {
-    let path = alloc::format!("{}/{}", CONTEST_PATH, name);
-    let Ok(node) = namespace.lookup(&path) else {
-        return false;
-    };
-    let mut magic = [0_u8; 4];
-    matches!(node.read(0, &mut magic), Ok(4) if magic == [0x7f, b'E', b'L', b'F'])
+/// Walk one directory and, below it, the runner's group directories.
+///
+/// `dir` is an absolute path under the mount point.  A script is any name with
+/// the runner's suffix, wherever it sits; a program is a regular file at least
+/// [`MIN_PROGRAM_BYTES`] long.  Directories are followed down to [`MAX_DEPTH`],
+/// which is what finds `basic/brk` when the root only holds
+/// `basic_testcode.sh`. Nothing here reads file contents: the entry's own kind
+/// and size are enough, and they cost no block buffer.
+fn scan_dir(
+    namespace: &fs::MountTable,
+    dir: &str,
+    depth: usize,
+    scripts: &mut alloc::vec::Vec<alloc::string::String>,
+    elfs: &mut alloc::vec::Vec<alloc::string::String>,
+) {
+    for index in 0..MAX_ENTRIES {
+        let Ok(entry) = namespace.read_dir(dir, index) else {
+            break;
+        };
+        if entry.kind == fs::NodeKind::Directory {
+            if depth < MAX_DEPTH {
+                let child = alloc::format!("{}/{}", dir, entry.name);
+                scan_dir(namespace, &child, depth + 1, scripts, elfs);
+            }
+            continue;
+        }
+        if entry.kind != fs::NodeKind::File {
+            continue;
+        }
+        if entry.name.ends_with(SCRIPT_SUFFIX) {
+            if !scripts.contains(&entry.name) {
+                scripts.push(entry.name);
+            }
+        } else if entry.name == "test_echo" {
+            // The runner keeps this ELF as the target of its `execve` point,
+            // not as a test of its own: it prints `END main`, a name no test
+            // class knows, and the judge would fail on the stray marker.
+            continue;
+        } else if entry.size >= MIN_PROGRAM_BYTES && elfs.len() < MAX_PROGRAMS {
+            elfs.push(alloc::format!("{}/{}", dir, entry.name));
+        }
+    }
 }
 
-/// Print one group's markers around the programs that will run for it.
-fn report_group(script: &str, programs: usize) {
-    let Some(group) = script.strip_suffix(SCRIPT_SUFFIX) else {
-        return;
-    };
-    let start = alloc::format!("#### OS COMP TEST GROUP START {} ####\n", group);
-    arch::serial::write_str(&start);
-    arch::serial::write_str("protofire: contest: ");
-    arch::serial::write_str(group);
-    arch::serial::write_str(": ");
-    arch::serial::write_u32(programs as u32);
-    arch::serial::write_str(" program(s) queued\n");
-    let end = alloc::format!("#### OS COMP TEST GROUP END {} ####\n", group);
-    arch::serial::write_str(&end);
+/// Open a group just before its first program is installed.
+#[cfg(target_os = "none")]
+fn report_group_start(group: &str) {
+    let line = alloc::format!("#### OS COMP TEST GROUP START {} ####\n", group);
+    arch::serial::write_str(&line);
+}
+
+/// Close every group after the last queued program has exited.
+#[cfg(target_os = "none")]
+fn report_group_end() {
+    for group in GROUPS.lock().iter() {
+        let line = alloc::format!("#### OS COMP TEST GROUP END {} ####\n", group);
+        arch::serial::write_str(&line);
+    }
 }

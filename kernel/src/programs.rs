@@ -67,39 +67,28 @@ pub fn run() {
     };
 
     let mut scheduler = Scheduler::new();
-    for number in [1u16, 2, 3] {
-        let Some(task) = build_task(number, reader_end, writer_end) else {
-            return;
-        };
-        scheduler.add(task);
+    // A contest disk replaces the boot's own demo programs rather than adding
+    // to them.  Both write to the same serial console, and a demo line between
+    // a contest program's START and END is read as that test's output.
+    if !crate::contest::has_programs() {
+        for number in [1u16, 2, 3] {
+            let Some(task) = build_task(number, reader_end, writer_end) else {
+                return;
+            };
+            scheduler.add(task);
+        }
     }
 
     // SAFETY: called once, before any program runs.
     unsafe { crate::scheduler::install(scheduler) };
 
-    // Contest programs, when the runner attached a disk.  The scan recorded
+    // Contest programs, when the runner attached a disk.  The scan queued
     // their paths before the scheduler existed; now it does, and loading an
-    // ELF through the registry is possible.  Each is a Linux-ABI task, so its
-    // calls take the translation layer.  A boot with no disk finds an empty
-    // list and runs exactly the programs it always did.
-    for path in crate::contest::take_programs() {
-        match crate::scheduler::spawn_contest_process(&path, "") {
-            Ok(pid) => {
-                arch::serial::write_str("protofire: contest: started ");
-                arch::serial::write_str(&path);
-                arch::serial::write_str(" as process ");
-                arch::serial::write_u32(pid);
-                arch::serial::write_str("\n");
-            }
-            Err(error) => {
-                arch::serial::write_str("protofire: contest: could not start ");
-                arch::serial::write_str(&path);
-                arch::serial::write_str(": ");
-                arch::serial::write_str(error.as_str());
-                arch::serial::write_str("\n");
-            }
-        }
-    }
+    // ELF through the registry is possible.  Only the first starts here: each
+    // program's exit starts the next, so their output markers stay paired
+    // instead of interleaving across concurrent tasks.  A boot with no disk
+    // finds an empty queue and runs exactly the programs it always did.
+    crate::contest::start_first();
 
     // The boot CPU's own first task, claimed through the same call a started
     // CPU uses.  `enter_user_with_context` does not return: the first program's

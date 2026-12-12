@@ -204,6 +204,15 @@ pub fn die_from_fault(
     arch::serial::write_str(", rsp ");
     arch::serial::write_hex(arch::stack_pointer(frame) as u64);
     arch::serial::write_str("\n");
+    // A contest program that faults is still one of the serial queue's test
+    // points.  Without this its death would leave the active head set and
+    // every later program stranded behind a task that can never exit.  A
+    // forked child's pid does not match the head, so it leaves the queue alone.
+    if current_abi_mode() == abi::AbiMode::Linux
+        && let Some(pid) = current_pid()
+    {
+        crate::contest::on_program_exit(pid);
+    }
     end_current(frame, FAULT_STATUS);
 }
 

@@ -47,6 +47,18 @@ pub(crate) fn serve_lifecycle(
         if ran_on != usize::MAX {
             crate::programs::note_program_ran_on(ran_on);
         }
+        // A Linux task is a contest program (or a child it forked).  When the
+        // one at the head of the serial queue exits, start the next before
+        // switching away, so there is a task to install and the next program's
+        // markers follow this one's rather than interleaving with them.  Do
+        // this while the exiting task is still current: `on_program_exit`
+        // matches the queue head against the current pid, and reading that pid
+        // after `end_current` would name whatever runs next instead.
+        if crate::scheduler::current_abi_mode() == abi::AbiMode::Linux
+            && let Some(pid) = crate::scheduler::current_pid()
+        {
+            crate::contest::on_program_exit(pid);
+        }
         // A CPU that gets no next task waits for work, or reports and stops
         // when the machine is finished; neither returns an uninstalled frame,
         // which is what makes the `sret` that follows always a real program.
