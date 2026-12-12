@@ -235,7 +235,12 @@ fn segment_at(bytes: &[u8], offset: usize) -> Option<(Segment, u32)> {
 
 /// Validate one segment against the image it came from and the rules this
 /// kernel maps by, answering it unchanged.
-fn checked(segment: Segment, flags: u32, bytes: &[u8]) -> Result<Segment, LoadError> {
+fn checked(
+    segment: Segment,
+    flags: u32,
+    bytes: &[u8],
+    policy: Policy,
+) -> Result<Segment, LoadError> {
     // Page congruence: the mapping walks page by page, and the file offset
     // and the virtual address must agree *within* a page or the file's bytes
     // would land on the wrong one.  Real linkers emit offsets congruent to
@@ -280,8 +285,11 @@ fn checked(segment: Segment, flags: u32, bytes: &[u8]) -> Result<Segment, LoadEr
     }
     // W^X: a page both written and executed is the one permission pair a
     // kernel refuses, because the program it belongs to is the program that
-    // can rewrite its own code.
-    if segment.writable && segment.executable {
+    // can rewrite its own code.  The contest runner's toolchain emits a single
+    // RWE LOAD for programs that have no separate data segment; those bytes are
+    // trusted and the contest policy admits them.  A native program still gets
+    // the strict answer.
+    if segment.writable && segment.executable && !policy.allow_writable_executable {
         return Err(LoadError::BadSegment);
     }
     Ok(segment)
@@ -390,8 +398,38 @@ pub fn pages(segment: &Segment) -> SegmentPages {
 /// accepted segment has been checked against the file it came from and the
 /// window it will be mapped into, so the caller's mapping loop can be as
 /// plain as the layout it was handed.
+/// Which image shapes a load accepts.
+///
+/// The native exec path is strict: W^X and no interpreter.  The contest runner
+/// attaches ELFs its own toolchain precompiled, and that toolchain emits shapes
+/// this tree never would: a single read-write-execute `PT_LOAD` for programs
+/// with no writable data, and a `PT_INTERP` string carried inside a LOAD that
+/// no loader ever reads.  [`Policy::CONTEST`] admits exactly those two, and
+/// nothing else: the segment's other checks (alignment, file range, window,
+/// read bit, containment of DYNAMIC and INTERP) still apply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Policy {
+    /// Accept a segment that is both writable and executable.
+    pub allow_writable_executable: bool,
+    /// Accept a `PT_INTERP` whose bytes a mapped LOAD carries.
+    pub allow_interpreter: bool,
+}
+
+impl Policy {
+    /// The strict policy of the tree's own programs and native exec.
+    pub const STRICT: Self = Self {
+        allow_writable_executable: false,
+        allow_interpreter: false,
+    };
+    /// The relaxed policy of the contest runner's precompiled programs.
+    pub const CONTEST: Self = Self {
+        allow_writable_executable: true,
+        allow_interpreter: true,
+    };
+}
+
 pub fn load(bytes: &[u8], expected_machine: u16) -> Result<Image, LoadError> {
-    load_inner(bytes, expected_machine, 0)
+    load_inner(bytes, expected_machine, 0, Policy::STRICT)
 }
 
 /// Parse a fixed-base image and move it to `target_base` before validation.
@@ -416,7 +454,13 @@ pub fn load_relocated(
     let delta = target_base
         .checked_sub(linked_base)
         .ok_or(LoadError::BadSegment)?;
-    load_inner(bytes, expected_machine, delta)
+    // A relocated image is the contest runner's precompiled program.  Its
+    // toolchain emits a single writable-executable LOAD for programs with no
+    // separate data segment, and a `PT_INTERP` string it never consults (every
+    // call is an inline syscall from its own libc, DYNAMIC asks for no
+    // relocations).  Both are trusted, runner-supplied bytes, so the contest
+    // policy admits them; the native exec path still applies the strict one.
+    load_inner(bytes, expected_machine, delta, Policy::CONTEST)
 }
 
 /// The lowest `PT_LOAD` vaddr in an ELF, without validating the whole image.
@@ -440,7 +484,12 @@ fn lowest_segment_base(bytes: &[u8]) -> Option<usize> {
     lowest
 }
 
-fn load_inner(bytes: &[u8], expected_machine: u16, delta: usize) -> Result<Image, LoadError> {
+fn load_inner(
+    bytes: &[u8],
+    expected_machine: u16,
+    delta: usize,
+    policy: Policy,
+) -> Result<Image, LoadError> {
     if bytes.len() < HEADER_SIZE {
         return Err(LoadError::TooShort);
     }
@@ -518,7 +567,7 @@ fn load_inner(bytes: &[u8], expected_machine: u16, delta: usize) -> Result<Image
         if image.segment_count == MAX_SEGMENTS {
             return Err(LoadError::TooManySegments);
         }
-        let segment = checked(segment, flags, bytes)?;
+        let segment = checked(segment, flags, bytes, policy)?;
         // Segments arrive in file order and must not overlap: an image whose
         // segments overlap is one whose bytes mean two things, and a mapping
         // loop would map the last one over the first.
@@ -536,13 +585,19 @@ fn load_inner(bytes: &[u8], expected_machine: u16, delta: usize) -> Result<Image
         return Err(LoadError::BadProgramHeaders);
     }
 
-    // A DYN image's honesty check, after the LOADs are known.  A dynamic
-    // segment whose bytes a mapped segment **carries** is dead data: nothing
-    // reads it, no relocation is processed, and the loader maps it the way it
-    // maps any other byte.  A dynamic segment (or an interpreter) *outside*
-    // every mapped segment names machinery this loader does not have
-    // relocation processing, another program to load the file, and that is a
-    // refusal, by name.
+    // A DYN image's honesty check, after the LOADs are known.  A segment whose
+    // bytes a mapped LOAD **carries** is dead data: nothing reads it, no
+    // relocation is processed, and the loader maps it the way it maps any
+    // other byte.  A segment *outside* every mapped LOAD names machinery this
+    // loader does not have: relocation processing or another program to load
+    // the file, and that is a refusal, by name.
+    //
+    // INTERP is carried by the contest runner's own ELF.  That string names an
+    // interpreter the program never consults, so a relocated (contest) image
+    // carries it harmlessly; the native exec path still refuses INTERP, where
+    // it would mean a genuine dynamically-linked file this loader cannot fix
+    // up.  Either way the bytes must lie inside a mapped LOAD, or the program
+    // would read its interpreter name out of an unmapped hole.
     //
     // Both sums are checked, and both had to be.  `at` is `e_phoff + header *
     // size`, which the table-end test above already bounds, but `p_offset +
@@ -567,15 +622,18 @@ fn load_inner(bytes: &[u8], expected_machine: u16, delta: usize) -> Result<Image
         let Some(segment_end) = p_offset.checked_add(p_filesz) else {
             return Err(LoadError::NotExecutable);
         };
-        if p_type == PT_INTERP
-            || !image.segments().iter().any(|segment| {
-                let start = segment.file_offset;
-                // `checked` admitted this segment, so its own sum did not
-                // overflow; the addition is safe here for that reason.
-                let end = start + segment.file_size;
-                p_offset >= start && segment_end <= end
-            })
-        {
+        // Native exec still refuses an interpreter; only the relocated contest
+        // path allows one, and only when its bytes are carried by a LOAD.
+        if p_type == PT_INTERP && !policy.allow_interpreter {
+            return Err(LoadError::NotExecutable);
+        }
+        if !image.segments().iter().any(|segment| {
+            let start = segment.file_offset;
+            // `checked` admitted this segment, so its own sum did not
+            // overflow; the addition is safe here for that reason.
+            let end = start + segment.file_size;
+            p_offset >= start && segment_end <= end
+        }) {
             return Err(LoadError::NotExecutable);
         }
     }
@@ -805,6 +863,96 @@ mod tests {
         let mut no_load = good.clone();
         no_load[64..68].copy_from_slice(&6u32.to_le_bytes()); // PT_PHDR
         assert_eq!(load(&no_load, MACHINE), Err(LoadError::BadProgramHeaders));
+    }
+
+    /// A contest image's interpreter bytes, carried by a LOAD, pass only the
+    /// relocated path.
+    ///
+    /// The runner's `brk` and friends are ET_DYN linked at zero, with a
+    /// `PT_INTERP` whose string lives inside the first LOAD and a DYNAMIC table
+    /// that asks for no relocations.  The native exec path must still refuse
+    /// that shape (a genuine dynamic file needs a loader this kernel lacks),
+    /// while the contest path accepts it because nothing reads the string
+    /// after entry.  One file, two answers, one flag: the distinction is the
+    /// whole of this change.
+    #[test]
+    fn a_carried_interpreter_passes_only_the_relocated_path() {
+        // Link inside the user window so the segment checks pass and the
+        // interpreter is the only reason a native load could refuse.
+        let linked = crate::address_space::USER_BASE + 0x1000;
+        // Two headers: a real LOAD carrying program bytes from FIRST_OFFSET,
+        // and a PT_INTERP whose bytes sit inside that LOAD's file range.
+        let mut image = elf(
+            MACHINE,
+            linked as u64,
+            &[SegmentSpec {
+                vaddr: linked as u64,
+                offset: FIRST_OFFSET,
+                filesz: 0x1000,
+                memsz: 0x1000,
+                flags: FLAG_R | FLAG_X,
+            }],
+        );
+        image[16..18].copy_from_slice(&3u16.to_le_bytes()); // e_type: ET_DYN
+        // Second header, at 64 + 56.  Its p_offset names a slice inside the
+        // LOAD's file range [FIRST_OFFSET, FIRST_OFFSET + 0x1000).
+        let at = 64 + 56;
+        image[at..at + 4].copy_from_slice(&3u32.to_le_bytes()); // p_type: PT_INTERP
+        image[at + 8..at + 16].copy_from_slice(&(FIRST_OFFSET + 0x10).to_le_bytes());
+        image[at + 32..at + 40].copy_from_slice(&0x20u64.to_le_bytes()); // p_filesz
+        image[56..58].copy_from_slice(&2u16.to_le_bytes()); // e_phnum: 2
+
+        // Native exec refuses it: an interpreter means a file that wants a
+        // loader this path cannot supply.
+        assert_eq!(load(&image, MACHINE), Err(LoadError::NotExecutable));
+
+        // The contest path relocates it and lets the carried interpreter
+        // through.  lowest PT_LOAD vaddr is `linked`, so a target base one
+        // window up shifts it by a page-aligned delta.
+        let base = crate::address_space::USER_BASE + crate::address_space::USER_WINDOW;
+        let loaded = super::load_relocated(&image, MACHINE, base)
+            .expect("the contest path carries its interpreter");
+        assert_eq!(loaded.segment_count, 1);
+        assert_eq!(loaded.entry, base, "the entry moved with the segment");
+
+        // The same interpreter outside every LOAD is still refused: a string
+        // the loader would map out of an unmapped hole.
+        let mut outside = image.clone();
+        outside[at + 8..at + 16].copy_from_slice(&0xF000u64.to_le_bytes());
+        assert_eq!(
+            super::load_relocated(&outside, MACHINE, base),
+            Err(LoadError::NotExecutable)
+        );
+    }
+
+    /// A single writable-executable LOAD passes only the contest policy.
+    ///
+    /// Most runner programs (`write`, `fork`, and so on) have no data worth a
+    /// separate segment, so their toolchain emits one RWE LOAD.  Native exec
+    /// refuses that as W^X; the contest path accepts it because the bytes are
+    /// runner-supplied and no other segment grants the page.  Same bytes, two
+    /// answers, one policy flag.
+    #[test]
+    fn a_writable_executable_load_passes_only_the_contest_policy() {
+        let linked = crate::address_space::USER_BASE + 0x1000;
+        let image = elf(
+            MACHINE,
+            linked as u64,
+            &[SegmentSpec {
+                vaddr: linked as u64,
+                offset: FIRST_OFFSET,
+                filesz: 0x1000,
+                memsz: 0x1000,
+                flags: FLAG_R | FLAG_W | FLAG_X,
+            }],
+        );
+        assert_eq!(load(&image, MACHINE), Err(LoadError::BadSegment));
+
+        let base = crate::address_space::USER_BASE + crate::address_space::USER_WINDOW;
+        let loaded = super::load_relocated(&image, MACHINE, base)
+            .expect("the contest policy admits one RWE LOAD");
+        assert_eq!(loaded.segment_count, 1);
+        assert!(loaded.segments()[0].writable && loaded.segments()[0].executable);
     }
 
     #[test]
