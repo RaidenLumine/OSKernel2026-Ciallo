@@ -134,6 +134,8 @@ pub const EAGAIN: usize = 11;
 pub const EIO: usize = 5;
 /// Linux `EFAULT`: a pointer the kernel cannot read or write.
 pub const EFAULT: usize = 14;
+/// Linux `ECHILD`: no child process matches the wait.
+pub const ECHILD: usize = 10;
 
 /// Translate a native error into the Linux errno a translated call reports.
 ///

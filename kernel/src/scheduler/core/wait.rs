@@ -207,6 +207,52 @@ impl Scheduler {
         answer
     }
 
+    /// Consume the exit status of one of `parent`'s children.
+    ///
+    /// Linux `wait4` reaps a **child**, not just any process with a matching
+    /// pid: this boot's contest programs are peers launched by the supervisor,
+    /// so an unqualified "first exit" is often a zombie left by a different
+    /// program.  `wanted` names one child (`waitpid`), or `None` takes the
+    /// first exited child (`wait`).  The park is the same critical section as
+    /// [`Self::block_unless_pid`]: the recheck and the park share the caller's
+    /// lock, so an exit in the deciding instant is consumed here rather than
+    /// lost to a wake nobody will see.
+    ///
+    /// `Ended` carries both the child's pid and its status because a Linux
+    /// caller needs the pid in `a0` and the status written through `wstatus`;
+    /// the native handler's `a0 = status` shape cannot serve it.  `NotYet`
+    /// means the task is parked, `NoChild` that no such child remains.
+    pub(crate) fn block_unless_child(
+        &mut self,
+        cpu: usize,
+        frame: &Context,
+        parent: u32,
+        wanted: Option<u32>,
+        no_hang: bool,
+    ) -> LinuxChildWait {
+        let index = self.tasks.iter().position(|task| {
+            task.parent == parent
+                && task.pid == task.tid
+                && !task.status_reported
+                && wanted.is_none_or(|pid| pid == task.pid)
+        });
+        let answer = match index {
+            Some(index) => match self.tasks[index].status {
+                Some(status) => {
+                    let pid = self.tasks[index].pid;
+                    self.tasks[index].status_reported = true;
+                    LinuxChildWait::Ended(pid, status)
+                }
+                None => LinuxChildWait::NotYet,
+            },
+            None => LinuxChildWait::NoChild,
+        };
+        if answer == LinuxChildWait::NotYet && !no_hang {
+            self.block(cpu, frame);
+        }
+        answer
+    }
+
     /// Consume the exit status of `pid`, if a wait for that process may take
     /// it.
     ///
@@ -775,6 +821,22 @@ impl Scheduler {
             .filter(|task| matches!(task.state, State::Waiting { .. }))
             .count()
     }
+}
+
+/// What a Linux `wait4` found while reaping one of the caller's children.
+///
+/// `Ended` carries the pid as well as the status because the Linux answer is
+/// the pid in `a0` with the status bounced into the caller's buffer, unlike the
+/// native wait's bare status.  The other two keep "no such child" distinct
+/// from "not yet exited", so a parent never parks on a pid that cannot exist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinuxChildWait {
+    /// A child ended: its pid and the status it exited with, now consumed.
+    Ended(u32, usize),
+    /// The child exists but has not exited; the task is parked.
+    NotYet,
+    /// No unreported child matches the request.
+    NoChild,
 }
 
 /// What a wait on one pid found.

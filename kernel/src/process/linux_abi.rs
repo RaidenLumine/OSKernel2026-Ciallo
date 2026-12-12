@@ -69,6 +69,7 @@ pub(crate) fn serve_linux(
         abi::linux::NEWFSTATAT => return serve_stat(call, frame, native, true),
         abi::linux::MMAP => return serve_mmap(call, frame, native),
         abi::linux::MUNMAP => return serve_munmap(call, frame, native),
+        abi::linux::WAIT4 => return serve_wait4(call, frame, native),
         _ => {}
     }
 
@@ -183,9 +184,9 @@ fn reshape(number: usize, native_number: SyscallNumber, call: CallFrame) -> Call
             [a[0], a[1], 0, 0, 0, 0]
         }
         SyscallNumber::WaitProcessOf => {
-            // Linux `wait4(pid, status, options, rusage)`; native waits on the
-            // pid alone.  The status word the native call answers is written
-            // back to the caller's buffer by `finish_wait4` below.
+            // Linux `wait4` is served by `serve_wait4`, which reshapes the
+            // named wait itself and writes the Linux status buffer.  This arm
+            // remains for a native-shaped call that reaches the table directly.
             [a[0], 0, 0, 0, 0, 0]
         }
         SyscallNumber::Seek => {
@@ -537,6 +538,70 @@ fn serve_gettimeofday(
             CallOutcome::Return(0)
         }
         other => translate_outcome(other),
+    }
+}
+
+/// Answer Linux `wait4(pid, wstatus, options, rusage)`.
+///
+/// The native wait answers the exit status in `a0`, which is the contract the
+/// native ABI and its gate rely on.  Linux wants the reaped child's pid there
+/// and the status written through `wstatus`, so this bridge reaps straight from
+/// the scheduler rather than through the native named wait: the native
+/// handler's `a0 = status` shape cannot express the Linux answer, and going
+/// through it would fold a `switch_without_saving` outcome into a syscall
+/// result.  The native handler is left untouched.
+fn serve_wait4(call: CallFrame, frame: &mut arch::Context, _native: NativeServe) -> CallOutcome {
+    const WNOHANG: usize = 1;
+    const STATUS_BYTES: usize = core::mem::size_of::<u32>();
+    let args = call.arguments;
+    let wstatus = args[1];
+    let options = args[2];
+
+    if wstatus != 0 && !crate::address_space::user_range(wstatus, STATUS_BYTES, true) {
+        return linux_error(abi::linux::EFAULT);
+    }
+
+    // `wait()` and `wait(NULL)` arrive as `waitpid(-1, ...)`, i.e. `usize::MAX`
+    // in `a0`; pid 0 asks for any child in the caller's group.  Both mean "any
+    // child of mine", so the scheduler reaps among this task's own children.
+    // A positive pid names one child, whose status the same call consumes.
+    let wanted = if args[0] == usize::MAX || args[0] == 0 {
+        None
+    } else {
+        Some(args[0] as u32)
+    };
+    let no_hang = options & WNOHANG != 0;
+
+    match crate::scheduler::reap_child(frame, wanted, no_hang) {
+        Some(crate::scheduler::LinuxChildWait::Ended(pid, status)) => {
+            if wstatus != 0 {
+                // Linux packs the exit code into bits 8..15 of wstatus; the
+                // scheduler answers the plain exit code the program passed to
+                // `exit`.  `wait` points at NULL and skips the bounce.
+                let encoded = ((status & 0xff) << 8) as u32;
+                // SAFETY: the pointer was validated writable above, and the
+                // four-byte slot of a contest `int` is naturally aligned.
+                unsafe {
+                    core::ptr::write(wstatus as *mut u32, encoded);
+                }
+            }
+            CallOutcome::Return(pid as usize)
+        }
+        // A parked wait has already saved and rewound the frame.  The caller
+        // must return the switch's outcome, not a syscall answer, or the waiter
+        // resumes past its call with a value the wait never produced.
+        Some(crate::scheduler::LinuxChildWait::NotYet) => {
+            crate::scheduler::switch_without_saving(frame)
+        }
+        // WNOHANG and nothing exited, or no such child: zero and ECHILD.
+        Some(crate::scheduler::LinuxChildWait::NoChild) => {
+            if no_hang {
+                CallOutcome::Return(0)
+            } else {
+                linux_error(abi::linux::ECHILD)
+            }
+        }
+        None => linux_error(abi::linux::ENOSYS),
     }
 }
 

@@ -61,6 +61,7 @@ pub use core::Claim;
 pub use core::FaultFact;
 pub use core::ProcessSnapshot;
 pub use core::Scheduler;
+pub use core::wait::LinuxChildWait;
 pub use core::wait::PidWait;
 pub use task::Task;
 pub use task::starting_context;
@@ -1099,6 +1100,26 @@ pub fn block_unless_pid(frame: &arch::Context, pid: u32) -> Option<PidWait> {
         scheduler
             .as_mut()
             .map(|scheduler| scheduler.block_unless_pid(cpu, frame, pid))
+    })
+}
+
+/// Reap one of the running task's children for a Linux `wait4`.
+///
+/// `wanted` is `Some(pid)` for `waitpid`, `None` for `wait(-1)`.  The recheck
+/// and any park happen under the scheduler's lock, so a child that exits in
+/// the deciding instant is consumed here rather than waking a task that has
+/// not parked yet.  A `NotYet` answer means the task is parked and the caller
+/// must switch contexts instead of answering the syscall.
+pub fn reap_child(
+    frame: &arch::Context,
+    wanted: Option<u32>,
+    no_hang: bool,
+) -> Option<LinuxChildWait> {
+    let cpu = this_cpu();
+    with_scheduler(|scheduler| {
+        let scheduler = scheduler.as_mut()?;
+        let parent = scheduler.current_pid(cpu)?;
+        Some(scheduler.block_unless_child(cpu, frame, parent, wanted, no_hang))
     })
 }
 

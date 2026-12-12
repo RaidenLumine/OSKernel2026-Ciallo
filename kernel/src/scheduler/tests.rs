@@ -17,6 +17,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::Claim;
+use super::LinuxChildWait;
 use super::PidWait;
 use super::Scheduler;
 use super::Task;
@@ -1056,6 +1057,73 @@ fn an_exit_status_is_reported_once() {
         scheduler.consume_exit_status(7),
         PidWait::NoSuchProcess,
         "the status was reaped"
+    );
+}
+
+/// A Linux wait reaps a child of the caller, not a stranger's zombie.
+///
+/// Contest programs are peers, so an unqualified first exit is frequently a
+/// different program's child.  The wait must skip it and answer its own.
+#[test]
+fn a_linux_wait_reaps_only_the_callers_child() {
+    let mut scheduler = Scheduler::new();
+    // A zombie from another program, earlier in table order.
+    scheduler.add(Task::without_space("stranger"));
+    scheduler.tasks[0].identify(4, 1);
+    scheduler.tasks[0].state = State::Finished;
+    scheduler.tasks[0].status = Some(99);
+    // The caller and its finished child.
+    scheduler.add(Task::without_space("caller"));
+    scheduler.tasks[1].identify(20, 0);
+    scheduler.add(Task::without_space("child"));
+    scheduler.tasks[2].identify(21, 20);
+    scheduler.tasks[2].state = State::Finished;
+    scheduler.tasks[2].status = Some(3);
+
+    let frame = starting_context(0x80_0000_1000, 0x80_0000_2000);
+    assert_eq!(
+        scheduler.block_unless_child(usize::MAX, &frame, 20, None, false),
+        LinuxChildWait::Ended(21, 3)
+    );
+    assert!(
+        scheduler.tasks[2].status_reported,
+        "the caller's child was consumed"
+    );
+    assert!(
+        !scheduler.tasks[0].status_reported,
+        "the stranger's zombie is untouched"
+    );
+    assert_eq!(
+        scheduler.block_unless_child(usize::MAX, &frame, 20, None, false),
+        LinuxChildWait::NoChild,
+        "the child's status is reported once"
+    );
+}
+
+/// A named Linux wait reaps exactly the requested child.
+#[test]
+fn a_linux_waitpid_names_one_child() {
+    let mut scheduler = Scheduler::new();
+    scheduler.add(Task::without_space("caller"));
+    scheduler.tasks[0].identify(20, 0);
+    scheduler.add(Task::without_space("first"));
+    scheduler.tasks[1].identify(21, 20);
+    scheduler.tasks[1].state = State::Finished;
+    scheduler.tasks[1].status = Some(1);
+    scheduler.add(Task::without_space("second"));
+    scheduler.tasks[2].identify(22, 20);
+    scheduler.tasks[2].state = State::Finished;
+    scheduler.tasks[2].status = Some(3);
+
+    let frame = starting_context(0x80_0000_1000, 0x80_0000_2000);
+    assert_eq!(
+        scheduler.block_unless_child(usize::MAX, &frame, 20, Some(22), false),
+        LinuxChildWait::Ended(22, 3)
+    );
+    assert!(!scheduler.tasks[1].status_reported);
+    assert_eq!(
+        scheduler.block_unless_child(usize::MAX, &frame, 20, Some(22), false),
+        LinuxChildWait::NoChild
     );
 }
 
