@@ -71,11 +71,18 @@ The observed log is `/tmp/realdisk/la-bringup.log`:
 
 ```
 Ciallo LoongArch bring-up
+PCI bus 0: dev 00000000 id 00081b36 dev 00000001 id 10001af4 dev 00000002 id 10011af4
 ```
 
+The same ELF also walks PCI bus 0 through ECAM and prints each live function's
+configuration ID.  Device 2 reports vendor `1af4` and device `1001`, the
+transitional virtio block function produced by the runner's
+`-device virtio-blk-pci`.  This proves the host bridge window and the config
+read path; it does not yet read a sector from the volume.
+
 QEMU exits only because the ten-second observation timeout kills it.  No
-marker is printed and none is claimed.  This is the first item of the proof
-list below, not a contest result.
+marker is printed and none is claimed.  These are the first items of the
+proof list below, not a contest result.
 
 ## Design
 
