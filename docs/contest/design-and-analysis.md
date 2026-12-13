@@ -11,9 +11,11 @@ manager, a process model, a filesystem layer with ten filesystem drivers, a
 network stack, a virtio PCI driver set, a syscall ABI, and two user programs
 built into the boot image.  The build produces `kernel-rv` from `Makefile`.
 
-The LoongArch image, `kernel-la`, is a placeholder ELF only.  The port is not
-implemented.  This is stated here so that the delivered files are not read as
-a claim of a second working machine.
+The LoongArch image, `kernel-la`, is a real ELF that boots on QEMU's LoongArch
+virt machine and prints a serial handshake.  It is a bring-up proof, not a
+port of the shared kernel: it does not yet scan the contest volume or run a
+test point.  [RFC 0027](../rfcs/0027-bring-up-a-loongarch64-machine.md)
+records the remaining path to a scored machine.
 
 ## Design decisions
 

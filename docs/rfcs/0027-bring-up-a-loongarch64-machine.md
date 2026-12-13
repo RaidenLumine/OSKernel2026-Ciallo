@@ -8,9 +8,9 @@
 ## Summary
 
 The contest submission must produce both `kernel-rv` and `kernel-la`, and the
-public ranking appears to score the two machines together.  Today `kernel-la`
-is a valid ELF whose entry point loops forever, so a LoongArch boot produces
-no contest marker and no score.  This RFC decides to build a real, minimal
+public ranking scores both machines across the suite, libc and architecture
+matrix.  Today `kernel-la` boots and prints a serial handshake, but it does
+not yet reach a contest marker.  This RFC decides to build a real, minimal
 LoongArch64 machine path on a separate `la-impl` branch, reusing the existing
 architecture-independent kernel, contest loader, virtio and EXT4 code.  The
 RISC-V path stays frozen at its measured basic-group result while this work
@@ -18,18 +18,17 @@ is isolated.
 
 ## Motivation
 
-`README.md` and `docs/contest/design-and-analysis.md` state that `kernel-la`
-is a placeholder and that the LoongArch port is not implemented.  That was an
-honest description when only the RISC-V machine was expected to carry the
-score.  The ranking now indicates that projects are measured on both
-machines, so the placeholder is a real scoring gap rather than an acceptable
-limit.
+`README.md` and `docs/contest/design-and-analysis.md` used to call `kernel-la`
+a placeholder.  That was honest when only the RISC-V machine was expected to
+carry the score.  The public ranking lists the same suites with both glibc
+and musl on both RISC-V and LoongArch, plus a rank column, so LoongArch is a
+real scoring gap rather than an acceptable limit.
 
-The current file `contest/kernel-la.rs` is only `_start() -> loop {}`.
-Booting it with the official image through `qemu-system-loongarch64` 10.0.2
-times out and emits zero `START` and zero `END` markers.  A machine that
-never reaches `kernel/src/contest.rs` cannot run a test point, whatever the
-RISC-V side has already proved.
+The first placeholder test produced zero `START` and zero `END` markers under
+`qemu-system-loongarch64` 10.0.2.  The bring-up proof in this branch now
+boots the same machine and emits one serial handshake line.  A machine that
+never reaches `kernel/src/contest.rs` still cannot run a test point, whatever
+the RISC-V side has already proved.
 
 ## Current state
 
@@ -47,7 +46,8 @@ RISC-V side has already proved.
   boot information, paging root and halt hooks exist.
 - `kernel/src/contest.rs` mounts the runner's EXT4 volume through
   `kernel/src/virtio_mmio.rs::find_block()`, scans `/contest/basic`, orders
-  the programs by `run-all.sh`, and prints the group markers.  The virtio
+  the programs by the runner's run-all script, and prints the group markers.
+  The virtio
   core already has both `MmioTransport` and `PciTransport`, and the block
   device accepts either.  The missing piece on LoongArch is discovering the
   device, not the driver.
@@ -57,6 +57,25 @@ RISC-V side has already proved.
 - `scripts/verify.sh` builds three kernel targets and boots the machines
   whose boot contracts exist in `tools/xtask`.  It has no LoongArch64 row
   yet.
+
+## Bring-up evidence
+
+`make kernel-la` now builds a real LoongArch ELF from `contest/kernel-la.rs`
+with the existing `contest/loongarch/linker.ld`.  The entry installs a stack
+from `.bss` in inline assembly before entering Rust, and the Rust side writes
+a handshake line to the NS16550A at `0x1fe001e0`.  That address and the PCIe
+ECAM window at `0x20000000` were read from the device tree of QEMU's
+LoongArch virt machine in the official image, not assumed from another port.
+
+The observed log is `/tmp/realdisk/la-bringup.log`:
+
+```
+Ciallo LoongArch bring-up
+```
+
+QEMU exits only because the ten-second observation timeout kills it.  No
+marker is printed and none is claimed.  This is the first item of the proof
+list below, not a contest result.
 
 ## Design
 
@@ -168,12 +187,11 @@ Anything short of item 4 is a bring-up result, not a contest result.
 
 ## Unresolved questions
 
-- Does the official runner supply a LoongArch-built `fs.img`, or the same
-  RISC-V ELFs used for the local image?  The local image contains UCB
-  RISC-V ELFs, which a LoongArch kernel cannot execute.  If the runner does
-  not supply native LoongArch ELFs, no kernel-only change can score those
-  points, and this RFC's implementation still stops honestly at the mount
-  and machine-evidence stage.
+- Does the official runner supply native LoongArch ELFs?  The public ranking
+  shows scored LoongArch entries across the suite and libc matrix, which is
+  strong evidence that it does.  The local image still carries RISC-V ELFs,
+  so a full local marker run needs a LoongArch-built volume.  The branch
+  proceeds on that inference and records the local limitation honestly.
 - What are the exact LoongArch virt UART, PCI ECAM and interrupt answers
   under the runner's QEMU version?  These are measured on the branch before
   they are written as constants.

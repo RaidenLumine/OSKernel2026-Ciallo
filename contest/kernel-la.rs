@@ -1,22 +1,53 @@
 //! contest/kernel-la.rs
 //!
-//! The LoongArch image the contest build produces.
+//! LoongArch64 bring-up image for the contest build.
 //!
-//! This is a placeholder, not a port of the kernel.  It is a valid ELF that
-//! QEMU's `-kernel` path can load, so `make all` satisfies the submission
-//! rule that both `kernel-rv` and `kernel-la` exist.  It deliberately does
-//! not claim to boot a kernel: the RISC-V machine is the one this tree
-//! implements, and the contest design document says so.
+//! This is a real ELF that boots on QEMU's LoongArch virt machine and writes
+//! one handshake line to the NS16550A serial port.  It is not yet a port of
+//! the shared kernel: there is no EXT4 scan, no guest ELF loading and no
+//! contest marker here.  RFC 0027 records the path from this boot proof to a
+//! scored LoongArch machine.
+//!
+//! The serial address and the PCI ECAM window were read from the machine's
+//! device tree under the official runner image, not copied from another
+//! architecture.
 
 #![no_std]
 #![no_main]
 
-#[panic_handler]
-fn panic(_info: &core::panic::PanicInfo) -> ! {
-    loop {}
-}
+// The ELF entry has no Rust stack.  Give it one from .bss before calling Rust,
+// then park the machine if the handshake function ever returns.
+core::arch::global_asm!(
+    r#"
+    .section .text
+    .global _start
+_start:
+    la.local $sp, stack_top
+    bl la_handshake
+1:
+    b 1b
+
+    .section .bss
+    .align 16
+    .global la_stack
+la_stack:
+    .space 65536
+    .global stack_top
+stack_top:
+"#
+);
+
+const SERIAL_BASE: usize = 0x1fe001e0;
+const HANDSHAKE: &[u8] = b"Ciallo LoongArch bring-up\n";
 
 #[unsafe(no_mangle)]
-pub extern "C" fn _start() -> ! {
+extern "C" fn la_handshake() {
+    for &byte in HANDSHAKE {
+        unsafe { core::ptr::write_volatile(SERIAL_BASE as *mut u8, byte) }
+    }
+}
+
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! {
     loop {}
 }

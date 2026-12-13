@@ -108,8 +108,10 @@ middle-west and south China regional track.
 - Module dependency audit: [docs/contest/module-dependency-audit.md](docs/contest/module-dependency-audit.md).
 - Build environment: [Dockerfile](Dockerfile).
 - Build entry point: [Makefile](Makefile), whose `all` target produces the
-  `kernel-rv` and `kernel-la` ELFs the runner requires.  The LoongArch image
-  is a placeholder; the design document states the limit.
+  `kernel-rv` and `kernel-la` ELFs the runner requires.  `kernel-la` now boots
+  on QEMU's LoongArch virt machine and prints a serial handshake.  It is a
+  bring-up proof, not a port of the shared kernel; see
+  [RFC 0027](docs/rfcs/0027-bring-up-a-loongarch64-machine.md).
 - Demo video: not yet published.  The Baidu Netdisk share link and extraction
   code will be added here before the final submission.
 - Official platform result record: not yet available.  The automated runner
