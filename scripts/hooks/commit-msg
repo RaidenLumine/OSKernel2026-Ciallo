@@ -101,12 +101,11 @@ case "$cleaned" in
 esac
 
 # 11. The trailer order.  `CONTRIBUTING.md` states it: `Signed-off-by:` comes
-#     first, then `Co-authored-by:`, then `Assisted-by:`.  The order is not
-#     decoration.  It is the claim order of the roles: the person who takes
-#     responsibility for the change signs, and the tools that helped are named
-#     after.  A message that puts a tool above the signer reads as though the
-#     tool took responsibility, which is the one thing the roles exist to
-#     prevent.
+#     first, then `Co-authored-by:`.  The order is not decoration: the person
+#     who takes responsibility for the change signs before naming a co-author.
+#     New commits do not carry a tool trailer; AI tools are disclosed in
+#     docs/contest/ai-usage.md.  Published history keeps old tool trailers,
+#     which this hook leaves alone rather than rewriting.
 #
 #     Only the order of lines in the trailer block is checked, not their
 #     position in the file: a body may mention any of these words.  The block
@@ -131,7 +130,6 @@ if [ -n "$order_line" ]; then
                 sub(/:.*/, "", key)
                 if (key == "Signed-off-by") rank = 1
                 else if (key == "Co-authored-by" || key == "Co-developed-by") rank = 2
-                else if (key == "Assisted-by") rank = 3
                 else next
                 if (rank < last) {
                     printf "%s\n", $2
@@ -145,7 +143,7 @@ if [ -n "$order_line" ]; then
     if [ -n "$bad_order" ]; then
         printf '  these trailers are out of order:\n' >&2
         printf '%s\n' "$bad_order" | sed 's/^/    /' >&2
-        fail "trailers must be Signed-off-by, then Co-authored-by, then Assisted-by (see CONTRIBUTING.md)"
+        fail "trailers must be Signed-off-by, then Co-authored-by (see CONTRIBUTING.md)"
     fi
 fi
 

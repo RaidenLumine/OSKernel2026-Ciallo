@@ -110,9 +110,35 @@ pub struct PciTransport {
     device_config: Arc<dyn RegisterFile>,
     notify_base: Arc<dyn RegisterFile>,
     notify_offset_multiplier: u32,
+    /// How a driver buffer's virtual address is named to the device.
+    ///
+    /// Identity on a machine whose kernel is linked at its physical address;
+    /// a translated window installs one here so the rings this transport
+    /// programs and the buffers the device driver names are both physical.
+    dma_translate: fn(u64) -> u64,
 }
 
 impl PciTransport {
+    /// Name every DMA buffer by its virtual address, unchanged.
+    ///
+    /// Correct on the machines where the kernel's virtual and physical
+    /// addresses are the same number.
+    pub fn with_identity_dma(mut self) -> PciTransport {
+        self.dma_translate = |address| address;
+        self
+    }
+
+    /// Program the device with `translate(buffer)` for every DMA address.
+    ///
+    /// The machine that runs its kernel in a direct window passes the function
+    /// that turns a window address back into the physical one the device can
+    /// reach.  Both the rings written here and the request buffers the device
+    /// driver names go through this single function.
+    pub fn with_dma_translation(mut self, translate: fn(u64) -> u64) -> PciTransport {
+        self.dma_translate = translate;
+        self
+    }
+
     /// Build a transport for `device`, using `map_bar` to reach its BARs.
     ///
     /// `map_bar` is the machine's: it turns a BAR's address and length into a
@@ -266,6 +292,7 @@ impl PciTransport {
             device_config,
             notify_base: notify,
             notify_offset_multiplier,
+            dma_translate: |address| address,
         })
     }
 }
@@ -342,19 +369,25 @@ impl Transport for PciTransport {
         // trusting a call made earlier.
         self.common.write16(common::QUEUE_SELECT, index);
         // The three addresses are `le64` in the common configuration, written
-        // as a low dword and a high dword each (section 4.1.4.3.2).
+        // as a low dword and a high dword each (section 4.1.4.3.2).  They name
+        // memory the device will DMA, so on a translated machine they are the
+        // physical addresses, not the virtual ones the driver holds.
+        let descriptors = (self.dma_translate)(addresses.descriptors);
+        let available = (self.dma_translate)(addresses.available);
+        let used = (self.dma_translate)(addresses.used);
+        self.common.write32(common::QUEUE_DESC, descriptors as u32);
         self.common
-            .write32(common::QUEUE_DESC, addresses.descriptors as u32);
+            .write32(common::QUEUE_DESC + 4, (descriptors >> 32) as u32);
+        self.common.write32(common::QUEUE_DRIVER, available as u32);
         self.common
-            .write32(common::QUEUE_DESC + 4, (addresses.descriptors >> 32) as u32);
+            .write32(common::QUEUE_DRIVER + 4, (available >> 32) as u32);
+        self.common.write32(common::QUEUE_DEVICE, used as u32);
         self.common
-            .write32(common::QUEUE_DRIVER, addresses.available as u32);
-        self.common
-            .write32(common::QUEUE_DRIVER + 4, (addresses.available >> 32) as u32);
-        self.common
-            .write32(common::QUEUE_DEVICE, addresses.used as u32);
-        self.common
-            .write32(common::QUEUE_DEVICE + 4, (addresses.used >> 32) as u32);
+            .write32(common::QUEUE_DEVICE + 4, (used >> 32) as u32);
+    }
+
+    fn dma_address(&self, virtual_address: u64) -> u64 {
+        (self.dma_translate)(virtual_address)
     }
 
     fn enable_queue(&self, index: u16) {
@@ -399,8 +432,19 @@ impl Transport for PciTransport {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
+    use alloc::sync::Arc;
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+
+    use super::PciTransport;
+    use super::RegisterFile;
     use super::decode_capability;
+    use crate::queue::DeviceAddresses;
     use crate::transport::Capability;
+    use crate::transport::Transport;
+    use crate::transport::common;
 
     /// A capability location is the three fields the structure names, and its
     /// length is the region's, not the structure's.
@@ -411,5 +455,88 @@ mod tests {
         assert_eq!(location.bar, 4);
         assert_eq!(location.offset, 0x1000);
         assert_eq!(location.length, 0x38);
+    }
+
+    /// A register file a host test can read back word for word.
+    struct Registers {
+        words: Mutex<BTreeMap<u64, u32>>,
+    }
+
+    impl Registers {
+        fn new() -> Registers {
+            Registers {
+                words: Mutex::new(BTreeMap::new()),
+            }
+        }
+
+        fn word(&self, offset: u64) -> u32 {
+            *self.words.lock().unwrap().get(&offset).unwrap_or(&0)
+        }
+    }
+
+    impl RegisterFile for Registers {
+        fn read32(&self, offset: u64) -> u32 {
+            self.word(offset)
+        }
+
+        fn write32(&self, offset: u64, value: u32) {
+            self.words.lock().unwrap().insert(offset, value);
+        }
+
+        fn read8(&self, offset: u64) -> u8 {
+            self.word(offset & !3) as u8
+        }
+
+        fn write8(&self, offset: u64, value: u8) {
+            let mut words = self.words.lock().unwrap();
+            let word = words.entry(offset & !3).or_insert(0);
+            let shift = (offset % 4) * 8;
+            *word = (*word & !(0xff << shift)) | ((value as u32) << shift);
+        }
+
+        fn read16(&self, offset: u64) -> u16 {
+            self.word(offset & !3) as u16
+        }
+
+        fn write16(&self, offset: u64, value: u16) {
+            let mut words = self.words.lock().unwrap();
+            let word = words.entry(offset & !3).or_insert(0);
+            let shift = (offset % 4) * 8;
+            *word = (*word & !(0xffff << shift)) | ((value as u32) << shift);
+        }
+    }
+
+    /// A translated window must name the rings and every request buffer by
+    /// physical address.
+    ///
+    /// The virtual window base is the kind of number LoongArch's DMW1 gives
+    /// the kernel.  A transport that programmed only the rings, or only the
+    /// buffers, would let one half of a request work and leave the other half
+    /// pointed at an address the device cannot reach; this pins both halves.
+    #[test]
+    fn a_translated_window_gives_the_device_physical_addresses() {
+        const WINDOW: u64 = 0x9000_0000_0000_0000;
+        let common = Arc::new(Registers::new());
+        let transport = PciTransport {
+            common: common.clone(),
+            device_config: Arc::new(Registers::new()),
+            notify_base: Arc::new(Registers::new()),
+            notify_offset_multiplier: 1,
+            dma_translate: |address| address - WINDOW,
+        };
+        let addresses = DeviceAddresses {
+            descriptors: WINDOW + 0x1000,
+            available: WINDOW + 0x2000,
+            used: WINDOW + 0x3000,
+        };
+
+        transport.set_queue_addresses(0, addresses);
+        assert_eq!(common.word(common::QUEUE_DESC), 0x1000);
+        assert_eq!(common.word(common::QUEUE_DESC + 4), 0);
+        assert_eq!(common.word(common::QUEUE_DRIVER), 0x2000);
+        assert_eq!(common.word(common::QUEUE_DRIVER + 4), 0);
+        assert_eq!(common.word(common::QUEUE_DEVICE), 0x3000);
+        assert_eq!(common.word(common::QUEUE_DEVICE + 4), 0);
+        assert_eq!(transport.dma_address(WINDOW + 0x4000), 0x4000);
     }
 }

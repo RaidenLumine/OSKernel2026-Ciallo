@@ -269,6 +269,24 @@ pub trait Transport: Send + Sync {
     fn supports_features_ok(&self) -> bool {
         true
     }
+
+    /// The bus address a driver-owned buffer must carry for the device to
+    /// reach it.
+    ///
+    /// A descriptor names a buffer by *physical* address: the device DMAs to
+    /// that number and knows nothing about the CPU's page tables or direct
+    /// windows.  On the three machines this framework first ran on, the kernel
+    /// is linked so a pointer's virtual and physical addresses are the same,
+    /// and the identity default is correct.  A machine whose kernel runs in a
+    /// translated window overrides this in its transport so the rings and the
+    /// request buffers are named by the address the device actually sees.
+    ///
+    /// The default is identity so no existing transport has to learn a new
+    /// method, and a machine that does translate says so in one place: the
+    /// transport it builds.
+    fn dma_address(&self, virtual_address: u64) -> u64 {
+        virtual_address
+    }
 }
 
 /// The transport a host build presents: none.

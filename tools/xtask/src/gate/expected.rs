@@ -105,6 +105,15 @@ impl Machine {
                 // and refuse the two failures below.
                 &["protofire: slaac configured ", " from its router's prefix"],
             ],
+            // LoongArch has no second CPU, external interrupt controller or
+            // audio device to name on one line, so it carries none of the
+            // machine-specific pairs above.  What it does share is the
+            // program exercise's three exit statuses and the SLAAC answer,
+            // whose failure branches begin with the same prefix.
+            Self::LoongArch64 => &[
+                &["exit statuses 1 -> 0,", "2 -> 0,", "3 -> 0"],
+                &["protofire: slaac configured ", " from its router's prefix"],
+            ],
             Self::Riscv64 => &[
                 // The reader waits for the writer **by pid** and exits with
                 // that process's status.  `3 -> 0` is the writer's, so a wait
@@ -333,7 +342,7 @@ impl Machine {
     /// pair matching the failure line, and the gate stayed green.
     pub(crate) fn absent_lines(self) -> &'static [&'static str] {
         match self {
-            Self::X8664 | Self::Aarch64 | Self::Riscv64 => &[
+            Self::X8664 | Self::Aarch64 | Self::LoongArch64 | Self::Riscv64 => &[
                 // The two ways SLAAC can fail while the required prefix still
                 // matches: no global address at all, and an address whose
                 // identifier does not follow from this interface's MAC.
@@ -392,6 +401,11 @@ impl Machine {
                 "protofire: task placings home ",
                 "protofire: timer counter ",
             ],
+            // This machine has a one-shot timer with no clock source, so a
+            // `timer counter 0` line is a true report and not evidence of a
+            // working clock.  The two synthetic filesystems still have to
+            // list something, which is what these two rows assert.
+            Self::LoongArch64 => &["protofire: /service lists ", "protofire: /dev lists "],
             // The two devices' messages.  The block device's line is the one a
             // boot whose wiring ran before the driver's reset prints as `= 0`,
             // which is the defect this gate exists to catch.  The card's is
@@ -442,6 +456,11 @@ impl Machine {
                 // says both opens reached the table.
                 ("protofire: service handle opened for \"block\"", 2),
             ],
+            // The LoongArch image runs the arch crate's native demo programs
+            // when no contest disk is mounted: each prints `12` once, and all
+            // three have to reach the console for the ring-3 exercise to be
+            // more than a mapping line.
+            Self::LoongArch64 => &[("12", 3)],
             Self::Aarch64 | Self::Riscv64 | Self::Riscv64Aia => &[
                 (" says hello", 6),
                 ("protofire: service handle opened for \"block\"", 2),
@@ -503,6 +522,13 @@ impl Machine {
             // refused it: this is the line that would have caught the boot that
             // stopped after the heap.
             Self::Aarch64 => required::aarch64::lines(),
+            // QEMU's LoongArch virt machine, at the same milestones that do
+            // not depend on a second CPU, an interrupt controller or a clock
+            // source: the shared kernel's page table, frame pool, heap, PCI
+            // disk and ring-3 exercise all run here.  The rows that would
+            // name those absent devices live in the other machines' files
+            // because this machine cannot print them.
+            Self::LoongArch64 => required::loongarch64::lines(),
             // The OpenSBI machine, at the same milestones as the other two:
             // the tree parsed, the kernel's own table installed, the frame
             // pool exercised, the interrupt path proven by a line the machine

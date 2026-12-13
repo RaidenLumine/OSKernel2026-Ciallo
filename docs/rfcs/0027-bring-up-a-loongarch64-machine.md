@@ -9,12 +9,12 @@
 
 The contest submission must produce both `kernel-rv` and `kernel-la`, and the
 public ranking scores both machines across the suite, libc and architecture
-matrix.  Today `kernel-la` boots and prints a serial handshake, but it does
-not yet reach a contest marker.  This RFC decides to build a real, minimal
-LoongArch64 machine path on a separate `la-impl` branch, reusing the existing
-architecture-independent kernel, contest loader, virtio and EXT4 code.  The
-RISC-V path stays frozen at its measured basic-group result while this work
-is isolated.
+matrix.  This RFC decided to build a real LoongArch64 machine path on a
+separate `la-impl` branch, reusing the architecture-independent kernel,
+contest loader, virtio and EXT4 code.  The branch has since moved `kernel-la`
+from a serial handshake to that shared kernel: it mounts EXT4, loads native
+LoongArch ELFs and enters user mode.  Current status and the remaining score
+gap are recorded in `docs/status.md`, not in this decision record.
 
 ## Motivation
 
@@ -25,49 +25,56 @@ and musl on both RISC-V and LoongArch, plus a rank column, so LoongArch is a
 real scoring gap rather than an acceptable limit.
 
 The first placeholder test produced zero `START` and zero `END` markers under
-`qemu-system-loongarch64` 10.0.2.  The bring-up proof in this branch now
-boots the same machine and emits one serial handshake line.  A machine that
-never reaches `kernel/src/contest.rs` still cannot run a test point, whatever
-the RISC-V side has already proved.
+`qemu-system-loongarch64` 10.0.2.  The branch has since reached
+`kernel/src/contest.rs`, native ELF entry and 21 of 32 `END` markers locally;
+the 64/102 baseline is still below RISC-V's 102/102.  A machine that never
+reaches the contest scanner cannot run a test point, whatever the RISC-V side
+has already proved.
 
 ## Current state
 
-- `Makefile` builds `kernel-rv` from the `bootloader` crate and `kernel-la`
-  from a single `rustc` invocation over `contest/kernel-la.rs` with
-  `contest/loongarch/linker.ld`.  The two paths do not share a kernel.
-- `arch/src/lib.rs` is a routing layer of `cfg(target_arch)` re-exports.
-  It selects implementation crates for x86_64, aarch64 and riscv64, but not
-  LoongArch64.  The hooks a new machine must answer are listed there, and
-  `arch/Cargo.toml` is where the choice is registered.
+This decision was written when LoongArch was only a serial handshake.  The
+working tree on `la-impl` has since implemented it:
+
+- `Makefile` builds both `kernel-rv` and `kernel-la` with
+  `cargo build -p bootloader --target <triple>`.  The old single-file image
+  is out of the build; both file names now come from the shared kernel.
+- `arch/src/lib.rs` is a routing layer of `cfg(target_arch)` re-exports and
+  selects implementation crates for x86_64, aarch64, riscv64 and
+  LoongArch64.  The hooks a machine must answer are listed there, and
+  `arch/Cargo.toml` registers the choice.
 - `bootloader/src/main.rs` calls `kernel::kernel_main()` without naming a
   machine.  The architecture census keeps that file free of `target_arch`
   gates, so the new machine belongs under `arch/`, not in the bootloader.
 - `kernel/src/boot.rs` is architecture-independent once the serial writer,
   boot information, paging root and halt hooks exist.
-- `kernel/src/contest.rs` mounts the runner's EXT4 volume through
-  `kernel/src/virtio_mmio.rs::find_block()`, scans `/contest/basic`, orders
-  the programs by the runner's run-all script, and prints the group markers.
-  The virtio
-  core already has both `MmioTransport` and `PciTransport`, and the block
-  device accepts either.  The missing piece on LoongArch is discovering the
-  device, not the driver.
+- `kernel/src/contest.rs` mounts the runner's EXT4 volume through the
+  virtio-MMIO search first and a PCI virtio-block fallback second, scans
+  `/contest/basic`, orders programs by the runner's run-all script, and
+  prints the group markers.  Discovery is answer-driven, not
+  architecture-named.
 - `kernel/src/loader.rs` checks `e_machine` against `arch::ELF_MACHINE`, so
-  a LoongArch kernel must answer `EM_LOONGARCH` and can only execute ELFs
-  actually built for that machine.
-- `scripts/verify.sh` builds three kernel targets and boots the machines
-  whose boot contracts exist in `tools/xtask`.  It has no LoongArch64 row
-  yet.
+  the LoongArch kernel answers `EM_LOONGARCH` and only executes ELFs built
+  for that machine.
+- `scripts/verify.sh` builds four kernel targets and boots the machines
+  whose boot contracts exist in `tools/xtask`.  LoongArch64 has an xtask
+  machine contract and a required-line list, but it is deliberately not in
+  `BOOTABLE_MACHINES`: the runner's QEMU 10.0.2 and the host's QEMU 10.2.1
+  load the same `-kernel` ELF at different addresses, so the local gate
+  cannot reproduce the official boot without weakening its rows.
 
-## Bring-up evidence
+## Historical bring-up evidence
 
-`make kernel-la` now builds a real LoongArch ELF from `contest/kernel-la.rs`
-with the existing `contest/loongarch/linker.ld`.  The entry installs a stack
-from `.bss` in inline assembly before entering Rust, and the Rust side writes
-a handshake line to the NS16550A at `0x1fe001e0`.  That address and the PCIe
-ECAM window at `0x20000000` were read from the device tree of QEMU's
-LoongArch virt machine in the official image, not assumed from another port.
+The following two logs are the historical bring-up evidence from the early
+single-file image.  They are kept because the hardware facts they measured
+still hold: that image installed a stack from `.bss` in inline assembly and
+wrote a handshake line to the NS16550A at `0x1fe001e0`; the UART and the PCIe
+ECAM window at `0x20000000` were read from QEMU's LoongArch virt device tree
+in the official image, not assumed from another port.  `make kernel-la` no
+longer uses that image; the current build is the shared kernel described
+below.
 
-The observed log is `/tmp/realdisk/la-bringup.log`:
+The observed log was `/tmp/realdisk/la-bringup.log`:
 
 ```
 Ciallo LoongArch bring-up
@@ -80,14 +87,14 @@ transitional virtio block function produced by the runner's
 `-device virtio-blk-pci`.  This proves the host bridge window and the config
 read path.
 
-`contest/kernel-la.rs` now goes one step further and reads the runner's
-volume.  The device's BAR4 reads back a type-only value, so no firmware
+That early image then read the runner's volume.  The device's BAR4 reads back
+a type-only value, so no firmware
 assigned it an address: the image probes the BAR's size (`0x4000`), assigns
 an address inside the device-tree PCI memory window at `0x40000000`, and sets
 the command register's memory-space and bus-master bits.  It then walks the
 virtio capability list (all four types in BAR4, notify multiplier `4`),
 negotiates `VIRTIO_F_VERSION_1`, sizes queue 0 at 256 entries, and submits one
-read for LBA 2, where EXT4 puts its superblock.  The observed log is
+read for LBA 2, where EXT4 puts its superblock.  The observed log was
 `/tmp/realdisk/la-readsb.log`:
 
 ```
@@ -112,16 +119,17 @@ unaligned address and the device never completed the request.
 
 ## Mount, ELF load and markers
 
-The next step keeps the virtio transport but moves the volume onto the tree's
-own `fs` crate, so directory enumeration and file reads are the code the
-filesystem's own tests exercise rather than a second reader.  Two shared
-crates needed a LoongArch answer first: `abi::ELF_MACHINE` gained its fourth
-arm, `258`, beside the three the fanout baseline already records; and `sync`'s
-spinlock needs `arch::interrupts`, so `arch/loongarch64` implements
-`save_and_disable` and `restore` from `CRMD.IE`, bit 2 of CSR 0x0, with a
-host no-op arm the crate's test can run.  The `la-kernel` binary owns the
-bring-up ELF, its own virtio driver, its `syscall` trap handler and the marker
-lines; `Makefile` builds it with the same cargo family as `kernel-rv`.
+The next step moved the volume onto the tree's own `fs` crate, so directory
+enumeration and file reads are the code the filesystem's own tests exercise
+rather than a second reader.  Two shared crates needed a LoongArch answer
+first: `abi::ELF_MACHINE` gained its fourth arm, `258`, beside the three the
+fanout baseline already records; and `sync`'s spinlock needs
+`arch::interrupts`, so `arch/loongarch64` implements `save_and_disable` and
+`restore` from `CRMD.IE`, bit 2 of CSR 0x0, with a host no-op arm the crate's
+test can run.  The first implementation put the virtio driver, trap handler
+and marker lines in the `la-kernel` binary; that implementation has since
+been replaced by the shared `bootloader` + `kernel` path recorded in
+"Current state".
 
 Three defects were found and fixed in the same boots that proved the path.
 The queue buffer was one page while the code writes its available and used
@@ -150,8 +158,10 @@ LA userspace hello
 direct-mapping window and control reaches its entry; `LA userspace hello` is
 the program's own `write(1, ...)` arriving through the `syscall` trap; `END` is
 the handler's response to `exit(93)`.  None of the three lines is a
-precomputed string.  `sh scripts/verify.sh p3` passes with both new crates and
-the LoongArch build target in the tree.
+precomputed string.  `VERIFY_NO_BOOT=1 sh scripts/verify.sh p3` passes with both
+new crates and the LoongArch build target in the tree, including the eleven
+foreign format judges.  The full boot tier is still red on x86_64's greeting
+read, which was reproduced on clean `master` and is not a LoongArch change.
 
 To answer the unresolved question about native LoongArch programs, the
 upstream `2025_multiarch` branch was sparse-fetched and its `basic/user`
@@ -182,11 +192,84 @@ contest result: one real test point executes, and the remaining tests need
 the Linux syscall layer ported behind the trap rather than a second
 precomputed marker.
 
-The virtio transport here is a minimal in-file implementation that proves
-the machine can drive the disk; the `Design` section below keeps the
-decision to reuse the tree's `PciTransport` and shared EXT4 code once the new
-architecture crate exists.  QEMU exits only because the observation timeout
-kills it.
+That early image used a minimal in-file virtio transport to prove the machine
+could drive the disk.  The shared kernel now uses the tree's `PciTransport`
+with LoongArch DMA translation and the same EXT4 code as the other machines,
+as the `Design` section below decided.  Those observation runs ended on the
+timeout rather than by guest shutdown.
+
+## Timer and wait contract
+
+The LoongArch timer is a **clockevent only**.  `timer_frequency()` reports
+QEMU's fixed 100 MHz constant timer, and `arm_timer()` writes a one-shot
+countdown.  Periodic reload was tried first: QEMU reloaded `TVAL` immediately
+after the handler's `TINTCLR`, so the boot took a continuous storm of timer
+traps and nested traps overwrote the single exception frame.  The line's
+`raise_interrupt()` therefore answers `false`: this bring-up has no
+software-injected external interrupt to raise, and `tick::bring_up()` proves
+the timer by reading the countdown rather than by injecting a trap into
+kernel mode.
+
+The two clock roles are separate.  `TVAL` (CSR 0x42) counts **down** and
+reloads, so it is only the clockevent's countdown.  The shared deadline code
+asks whether `now >= deadline` and needs a counter that counts up; QEMU's
+`rdtime.d` provides one at the same fixed 100 MHz and is not reloaded when the
+clockevent is re-armed.  `clock_frequency()` therefore answers
+`Some(100_000_000)` and `timer_counter()` reads that stable counter, so
+monotonic-time calls have real units and deadlines remain reachable.  The
+bounded turn fallback stays as a ceiling for a probe whose condition never
+becomes true, not because the machine has no clocksource.
+
+`wait_for_a_wakeup()` is a **bounded interrupt-delivery window**, not a park.
+With `IDLE 0`, the boot's ARP and UDP waits stopped at `waits=1` until QEMU had
+to be killed; a short IRQ-enabled spin gives TCG translation blocks in which
+the pending virtio or timer interrupt can be taken, and the probe proceeds.
+The wait opens `CRMD.IE` only for that window and restores the kernel's mask
+on return.  It is finite so a caller that receives no wake returns to its own
+deadline or turn ceiling; `wait_one_turn()` adds a 123-turn ceiling for a
+machine whose condition never becomes true and prints the probe name when it
+is exhausted.  Callers loop and recheck their condition, so the scheduler
+polls in short slices on LoongArch instead of parking the core.  That is
+acceptable for the one-hart contest image but is explicitly **not** a
+power-saving idle; a proven `IDLE` wake can replace the window without
+changing those callers.  The stable counter does not change this wait: QEMU
+TCG still needs a translation block in which to deliver the interrupt.
+
+The formalised wait is verified in `.workbuddy/tmp/la-la04-net.log`: DHCP
+leases `10.0.2.15`, ARP, ICMP, UDP, IPv6, DNS, SLAAC, TCP, TLS and DCCP all
+continue, the guest ends the boot with its own shutdown, and the timer-storm
+marker `DBG irq pending` occurs zero times.
+
+## Boot gate and QEMU versions
+
+`tools/xtask` now knows `Machine::LoongArch64`: its triple is
+`loongarch64-unknown-none`, its emulator is `qemu-system-loongarch64`, and its
+required lines come from
+`tools/xtask/src/gate/expected/required/loongarch64.rs`.  The list
+names the shared bring-up steps the machine actually prints -- page table,
+frame pool, PCI virtio disk, heap, syscall table, one CPU, one-shot timer,
+network exchange, three native demo programs -- and not the devices this
+`virt` machine does not have: a second hart, an external interrupt
+controller, audio, or the contest EXT4 volume the xtask image does not carry.
+
+Measured, the local gate and the official image do not load this ELF the same
+way.  QEMU 10.0.2 in `zhouzhouyi/os-contest:20260510` loads the image through
+DMW1 and the kernel reports `heap at 0x9000000000c9b0e0..`; the host's QEMU
+10.2.1 loads the same file at the low physical address and the kernel reports
+`heap at 0x0000000000c9b0e0..`.  The pointer/DMA arithmetic is written for the
+first contract: on the second, the boot reaches `block devices listed 1` and
+then trips the allocator's own TLSF check
+(`.workbuddy/tmp/la06-local-qemu-mismatch.log`).  The same image in the
+official container reaches all three user programs and the final `exit
+statuses 1 -> 0, 2 -> 0, 3 -> 0` line
+(`.workbuddy/tmp/la06-official-gate.log`).  With the runner's QEMU binaries put
+on `PATH`, `cargo xtask check --machine loongarch64 --timeout 180` itself passes
+on the first contract: `printed 31 required line(s) and reached its heap`
+(`.workbuddy/tmp/la06-xtask-la-check.log`).  So LoongArch is built by `p0/p3`
+but deliberately absent from the host's `BOOTABLE_MACHINES`; the official
+image's log and the official-QEMU xtask check are the boot evidence, and the
+gate neither reports an emulator difference as a kernel defect nor deletes a
+row to make it pass.
 
 ## Design
 
@@ -290,9 +373,14 @@ The branch is complete only when each of the following has been observed:
    from a precomputed string.
 5. The official image is used for a full 32-point run, with a saved log and
    score file named in the branch's closing document.
-6. `sh scripts/verify.sh p3` passes with the new build target.  A boot row is
-   added to `p1` only after an xtask machine contract has real required
-   lines, so the gate never calls an unbooted machine green.
+6. `VERIFY_NO_BOOT=1 sh scripts/verify.sh p3` passes with the new build target.
+   The xtask machine contract and its required lines pass with the official
+   QEMU's binary on the host, but the boot row joins the host's
+   `BOOTABLE_MACHINES` only if the host QEMU loads the ELF the way the official
+   image does; until then the official image's own log is the boot evidence and
+   the gate never calls an unbooted machine green.  The boot-on p3 tier must
+   also be green before merge; its current x86_64 greeting failure is a known
+   baseline defect, not a LoongArch result.
 
 Anything short of item 4 is a bring-up result, not a contest result.
 

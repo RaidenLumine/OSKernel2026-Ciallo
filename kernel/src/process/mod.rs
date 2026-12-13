@@ -198,6 +198,15 @@ fn serve_native(call: arch::CallFrame, frame: &mut arch::Context) -> arch::CallO
     // original chain of `if number == ...` stopped at the first match, so this
     // does too.
     if let Some(outcome) = serve_lifecycle(call, frame, number, caller) {
+        #[cfg(target_arch = "loongarch64")]
+        {
+            arch::serial::write_str("protofire: DBG lifecycle outcome ");
+            match outcome {
+                arch::CallOutcome::Return(_) => arch::serial::write_str("return"),
+                arch::CallOutcome::Exit => arch::serial::write_str("exit"),
+            }
+            arch::serial::write_str("\n");
+        }
         return outcome;
     }
     if let Some(outcome) = serve_futex(call, frame, number) {

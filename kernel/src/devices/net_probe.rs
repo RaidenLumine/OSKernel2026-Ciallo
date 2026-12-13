@@ -104,8 +104,22 @@ const TURN_US: u64 = 50_000;
 /// So the count stays as the honest fallback it always was, and the deadline
 /// above is what a machine that can measure uses.  Forty turns of a twentieth
 /// of a second is two seconds when each turn really is a slice.
-#[cfg(target_os = "none")]
+#[cfg(any(test, target_os = "none"))]
 const TURNS_FALLBACK: u32 = 40;
+
+/// The largest number of wake windows any one probe may spend.
+///
+/// A probe that has a clock uses [`WAIT_BUDGET_US`], so this ceiling is only
+/// the fallback for a machine that cannot express a deadline.  It still has
+/// to be finite: [`wait_one_turn`] returns after a bounded window even when
+/// nothing woke it, and a silent card would otherwise keep the caller asking
+/// for one more turn for ever.  Three attempts, each allowed the full fallback
+/// plus one final check, is the same shape the ARP and UDP resend loops use.
+#[cfg(any(test, target_os = "none"))]
+const MAX_PROBE_TURNS: u32 = 3 * (TURNS_FALLBACK + 1);
+
+#[cfg(any(test, target_os = "none"))]
+const _: () = assert!(MAX_PROBE_TURNS > TURNS_FALLBACK);
 
 /// Ask the gateway who it is, and print the answer.
 ///
@@ -573,7 +587,9 @@ fn arp_exchange(card: &virtio_net::VirtioNet, mac: [u8; 6]) -> bool {
                         // again.
                         break;
                     }
-                    wait_one_turn(frequency);
+                    if !wait_one_turn(frequency, "arp", waits) {
+                        return false;
+                    }
                 }
                 Err(_) => {
                     arch::serial::write_str("protofire: virtio-net receive buffer too small\n");
@@ -728,7 +744,9 @@ fn ping_gateway(card: &virtio_net::VirtioNet, mac: [u8; 6]) -> bool {
                     arch::serial::write_str(" turn(s)\n");
                     return false;
                 }
-                wait_one_turn(frequency);
+                if !wait_one_turn(frequency, "icmp", waits) {
+                    return false;
+                }
             }
             Err(_) => {
                 arch::serial::write_str("protofire: icmp receive buffer too small\n");
@@ -895,7 +913,9 @@ fn send_udp_probe(card: &virtio_net::VirtioNet, mac: [u8; 6]) -> bool {
                     if past_deadline(deadline) || (deadline.is_none() && waits >= attempt_end) {
                         break;
                     }
-                    wait_one_turn(frequency);
+                    if !wait_one_turn(frequency, "udp", waits) {
+                        return false;
+                    }
                 }
                 Err(_) => {
                     arch::serial::write_str("protofire: udp receive buffer too small\n");
@@ -912,39 +932,39 @@ fn send_udp_probe(card: &virtio_net::VirtioNet, mac: [u8; 6]) -> bool {
 }
 
 /// Spend one bounded turn waiting for a frame: arm the machine's timer for a
-/// slice, then stop this core until an interrupt ends it.
+/// slice, take one wake-up window, and say whether the probe still has budget.
 ///
-/// ## Why the wait is bounded this way at all
+/// The boolean is the point.  `wait_for_a_wakeup` used to be a park that
+/// returned only on an interrupt, so a count of turns was not a timeout: a
+/// card that never answered left the count at 1 until the harness killed the
+/// boot.  It is now one bounded opportunity on every machine, and on
+/// LoongArch that opportunity is a short spin in which QEMU can deliver the
+/// pending timer or virtio interrupt.  A turn therefore always returns.  The
+/// ceiling below still stops a silent card before the caller asks for another
+/// turn, and the line names the probe that gave up.
 ///
-/// The first version of the ARP exchange counted turns and stopped after a
-/// `WAIT_LIMIT` of them, which is not a bound at all: `wait_for_a_wakeup`
-/// does not return until an interrupt arrives, so a card that never sent one
-/// left the count at 1 and the boot in the wait for ever, measured, the
-/// checker's own timeout was what ended that boot.  So each turn arms the
-/// machine's timer for a slice and the interrupt that ends the wait is either
-/// the card's, which is the one that matters, or the timer's, which is a turn
-/// spent and nothing more.  The loop re-checks the ring after every wake, so a
-/// wake from the timer or an IPI costs a turn and nothing else.
-///
-/// ## What a turn is *not*
-///
-/// A turn is not a fixed duration, and counting them is not a bound on
-/// elapsed time.  Every interrupt on this CPU ends a turn: the card's, the
-/// timer's, another CPU's wake IPI, and the scheduler's own preemption tick.
-/// Under load the last two arrive often enough that a loop counting turns
-/// spends its whole budget in milliseconds.  Measured on aarch64 with eight
-/// cores busy: the ARP exchange exhausted 123 turns in **4.3 milliseconds**
-/// and failed 3 boots in 8, while its own comment claimed two seconds.  So the
-/// bound a probe is given is a deadline on [`arch::timer_counter`], and a turn
-/// is only how the wait sleeps between looks.
+/// A turn is not an elapsed-time bound.  Every interrupt on this CPU can end
+/// one: the card's, the timer's, another CPU's wake IPI, and the scheduler's
+/// own tick.  A machine with [`arch::clock_frequency`] uses the deadline the
+/// caller computed from it; a machine without one, such as LoongArch today,
+/// uses [`MAX_PROBE_TURNS`] as its finite fallback.
 #[cfg(target_os = "none")]
-fn wait_one_turn(frequency: Option<u64>) {
+fn wait_one_turn(frequency: Option<u64>, probe: &str, waits: u32) -> bool {
+    if waits >= MAX_PROBE_TURNS {
+        arch::serial::write_str("protofire: ");
+        arch::serial::write_str(probe);
+        arch::serial::write_str(" probe exhausted ");
+        arch::serial::write_u32(waits);
+        arch::serial::write_str(" wait turn(s), giving up\n");
+        return false;
+    }
     if let Some(frequency) = frequency {
         // SAFETY: the timer's line is enabled, which is `arm_timer`'s
         // contract; the boot brought the timer up before this ran.
         unsafe { arch::arm_timer(frequency, TURN_US) };
     }
     arch::wait_for_a_wakeup();
+    true
 }
 
 /// The deadline a probe's answer has to arrive by, on the machine's counter.
@@ -1091,6 +1111,8 @@ mod tests {
     //! arithmetic that replaced it, and they are pure so a host can pin them
     //! without a counter.
 
+    use super::MAX_PROBE_TURNS;
+    use super::TURNS_FALLBACK;
     use super::deadline_from;
     use super::reached;
 
@@ -1130,5 +1152,17 @@ mod tests {
     fn a_deadline_near_the_end_of_the_counter_saturates() {
         assert_eq!(deadline_from(u64::MAX - 1, 2), u64::MAX);
         assert_eq!(deadline_from(u64::MAX, 1), u64::MAX);
+    }
+
+    /// A machine with no clock still has to stop asking for wake windows.
+    ///
+    /// The ceiling is three full resend attempts, so it is larger than one
+    /// attempt's fallback but small enough that a card which never answers
+    /// cannot hold the boot until the external harness times out.
+    #[test]
+    fn a_probe_wait_has_a_finite_ceiling() {
+        assert_eq!(TURNS_FALLBACK, 40);
+        assert_eq!(MAX_PROBE_TURNS, 123);
+        const { assert!(MAX_PROBE_TURNS > TURNS_FALLBACK) };
     }
 }

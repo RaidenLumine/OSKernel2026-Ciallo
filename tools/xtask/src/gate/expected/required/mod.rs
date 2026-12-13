@@ -13,5 +13,6 @@
 //! differs between them is the controller, which `controller_rows` holds.
 
 pub(crate) mod aarch64;
+pub(crate) mod loongarch64;
 pub(crate) mod riscv64;
 pub(crate) mod x86_64;

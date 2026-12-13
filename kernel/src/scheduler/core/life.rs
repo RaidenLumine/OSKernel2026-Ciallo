@@ -273,7 +273,7 @@ impl Scheduler {
         // is one the caller refuses before it maps.  Its error is the caller's:
         // `NotFound` for a path nothing answers, `PermissionDenied` for an
         // identity the policy refuses, `OutOfMemory` for a file past the bound.
-        let bytes = crate::syscall::read_file(
+        let mut bytes = crate::syscall::read_file(
             path,
             security::mac::MAC_TYPE_SYSTEM,
             crate::loader::MAX_IMAGE_BYTES,
@@ -293,13 +293,15 @@ impl Scheduler {
         // quotes the loader's reason, because "the file is not an elf image"
         // and "a segment the loader will not map" are one call apart and a
         // program that has to guess which is a program debugging blind.
-        // A Linux contest program is a static `ET_EXEC` linked at `0x1000`,
-        // below this kernel's user window.  Relocating it into the program's
-        // window before validation is what makes its segments mappable; a
-        // native program keeps the loader's fixed-base answer unchanged.
+        // A Linux contest program is linked near `0x1000`, below this kernel's
+        // user window, and a LoongArch build may be a PIE with relative
+        // pointers.  Relocating it into the program's window before validation
+        // makes its segments mappable, and applying its relative fixups to the
+        // bytes here makes those pointers name the same program; a native
+        // program keeps the loader's fixed-base answer unchanged.
         let image = match if mode == abi::AbiMode::Linux {
             crate::loader::load_relocated(
-                &bytes,
+                &mut bytes,
                 arch::ELF_MACHINE,
                 crate::process::program_base(1),
             )

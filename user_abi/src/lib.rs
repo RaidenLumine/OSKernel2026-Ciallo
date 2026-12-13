@@ -662,6 +662,35 @@ pub fn syscall6(
     answer
 }
 
+/// The call gate: `syscall 0`, number in `$a7`, arguments in `$a0`..`$a5`.
+#[cfg(all(target_os = "none", target_arch = "loongarch64"))]
+pub fn syscall6(
+    number: usize,
+    a0: usize,
+    a1: usize,
+    a2: usize,
+    a3: usize,
+    a4: usize,
+    a5: usize,
+) -> usize {
+    let answer: usize;
+    // SAFETY: `syscall` with the arguments in the registers the ABI names.
+    unsafe {
+        asm!(
+            "syscall 0",
+            in("$a7") number,
+            inlateout("$a0") a0 => answer,
+            in("$a1") a1,
+            in("$a2") a2,
+            in("$a3") a3,
+            in("$a4") a4,
+            in("$a5") a5,
+            options(nostack)
+        );
+    }
+    answer
+}
+
 /// `exit(status)`: control does not come back.
 ///
 /// One piece of assembly per machine beside the gate, because the gate
@@ -700,6 +729,21 @@ pub fn sys_exit(status: usize) -> ! {
             "ecall",
             in("a7") SYS_EXIT,
             in("a0") status,
+            options(noreturn, nostack)
+        );
+    }
+}
+
+/// `exit(status)`: control does not come back.
+#[cfg(all(target_os = "none", target_arch = "loongarch64"))]
+pub fn sys_exit(status: usize) -> ! {
+    // SAFETY: the kernel's exit handler answers `syscall 0` by ending this
+    // process, so this instruction sequence has no fall-through.
+    unsafe {
+        asm!(
+            "syscall 0",
+            in("$a7") SYS_EXIT,
+            in("$a0") status,
             options(noreturn, nostack)
         );
     }

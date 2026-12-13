@@ -30,6 +30,14 @@
 //! from `arch`'s own constant, because a loader that named a machine would be
 //! a kernel file wearing an architecture's badge.
 //!
+//! One fixup belongs to [`load_relocated`].  A contest toolchain may emit a
+//! position-independent file with `R_*_RELATIVE` entries: the pointer to a
+//! string lives in the image as a link-time address, and moving the image to
+//! a user window without adding the delta to that pointer leaves the program
+//! reading a low address it never mapped.  The fixup is bounded to those
+//! entries, applied to the file bytes before they are mapped, and refused by
+//! name if a file asks for any relocation this loader does not perform.
+//!
 //! What is accepted is deliberately narrow.  A fixed-base `ET_EXEC` with
 //! page-aligned `PT_LOAD` segments and no writable-executable page is exactly
 //! what this tree's toolchain produces, and everything else is refused with a
@@ -148,6 +156,8 @@ pub enum LoadError {
     BadSegment,
     /// The entry point is not inside an executable segment.
     EntryOutsideCode,
+    /// The file asks for a relocation the loader cannot apply.
+    Relocation,
 }
 
 impl LoadError {
@@ -164,6 +174,7 @@ impl LoadError {
             LoadError::TooManySegments => "too many loadable segments",
             LoadError::BadSegment => "a segment the loader will not map",
             LoadError::EntryOutsideCode => "the entry point is outside the code",
+            LoadError::Relocation => "a relocation the loader cannot apply",
         }
     }
 }
@@ -179,6 +190,15 @@ const PT_DYNAMIC: u32 = 2;
 const PT_INTERP: u32 = 3;
 const PROGRAM_HEADER_SIZE: usize = 56;
 const HEADER_SIZE: usize = 64;
+
+// The dynamic tags a relative fixup needs.  `DT_RELA` names the table,
+// `DT_RELASZ` its byte length, and `DT_RELAENT` the stride of one entry.
+const DT_NULL: u64 = 0;
+const DT_RELA: u64 = 7;
+const DT_RELASZ: u64 = 8;
+const DT_RELAENT: u64 = 9;
+/// One `Elf64_Rela`: `r_offset`, `r_info`, `r_addend`.
+const RELA_ENTRY_SIZE: usize = 24;
 const FLAG_EXECUTE: u32 = 1;
 const FLAG_WRITE: u32 = 2;
 const FLAG_READ: u32 = 4;
@@ -432,15 +452,20 @@ pub fn load(bytes: &[u8], expected_machine: u16) -> Result<Image, LoadError> {
     load_inner(bytes, expected_machine, 0, Policy::STRICT)
 }
 
-/// Parse a fixed-base image and move it to `target_base` before validation.
+/// Parse a contest image, fix its relative pointers, and move it to
+/// `target_base` before validation.
 ///
-/// A contest program is linked at `0x1000`, below this kernel's user window.
+/// A contest program is linked near `0x1000`, below this kernel's user window.
 /// Adding `target_base - linked_base` to each segment's virtual address and
-/// to the entry, *before* the window checks, maps it into a user window with
-/// no dynamic fixup.  `target_base` must be page aligned: the file-offset
-/// congruence check depends on the delta preserving page offsets.
+/// to the entry, *before* the window checks, maps it into a user window.
+/// The same delta has to be added to every `R_*_RELATIVE` pointer the file
+/// carries: a PIE's string address is stored as a link-time number, and a
+/// program that reads it after the move otherwise reaches an unmapped low
+/// page.  Those fixups are applied to the file bytes here, before mapping.
+/// `target_base` must be page aligned: the file-offset congruence check
+/// depends on the delta preserving page offsets.
 pub fn load_relocated(
-    bytes: &[u8],
+    bytes: &mut [u8],
     expected_machine: u16,
     target_base: usize,
 ) -> Result<Image, LoadError> {
@@ -455,12 +480,189 @@ pub fn load_relocated(
         .checked_sub(linked_base)
         .ok_or(LoadError::BadSegment)?;
     // A relocated image is the contest runner's precompiled program.  Its
-    // toolchain emits a single writable-executable LOAD for programs with no
-    // separate data segment, and a `PT_INTERP` string it never consults (every
-    // call is an inline syscall from its own libc, DYNAMIC asks for no
-    // relocations).  Both are trusted, runner-supplied bytes, so the contest
-    // policy admits them; the native exec path still applies the strict one.
+    // toolchain may emit a single writable-executable LOAD, a `PT_INTERP`
+    // string it never consults, and relative relocations its static libc
+    // would normally apply before `main`.  All three are runner-supplied
+    // bytes the contest path owns; the native exec path still applies the
+    // strict policy and does no fixup.
+    apply_relative_relocations(bytes, expected_machine, delta)?;
     load_inner(bytes, expected_machine, delta, Policy::CONTEST)
+}
+
+/// The `r_info` type of a relative relocation for one ELF machine.
+///
+/// The numbers are the ABIs' own: 3 is both `R_RISCV_RELATIVE` and
+/// `R_LARCH_RELATIVE`, 8 is `R_X86_64_RELATIVE`, and 1024 is
+/// `R_AARCH64_RELATIVE`.  A machine this kernel does not name gets no fixup;
+/// [`load_inner`] will refuse its `e_machine` before any byte is mapped.
+fn relative_relocation_type(machine: u16) -> Option<u32> {
+    match machine {
+        243 | 258 => Some(3),
+        62 => Some(8),
+        183 => Some(1024),
+        _ => None,
+    }
+}
+
+/// Add `delta` to every relative pointer in a contest image.
+///
+/// Only `R_*_RELATIVE` is applied.  Every other relocation is refused by
+/// name: guessing what a file's fixup means would be interpreting bytes this
+/// loader was not given a rule for, and the program would either fault or,
+/// worse, read the wrong memory with a plausible address.
+fn apply_relative_relocations(
+    bytes: &mut [u8],
+    expected_machine: u16,
+    delta: usize,
+) -> Result<(), LoadError> {
+    let Some(kind) = relative_relocation_type(expected_machine) else {
+        return Ok(());
+    };
+    let e_phoff = u64_at(bytes, 32).ok_or(LoadError::TooShort)? as usize;
+    let e_phentsize = u16_at(bytes, 54).ok_or(LoadError::TooShort)? as usize;
+    let e_phnum = u16_at(bytes, 56).ok_or(LoadError::TooShort)? as usize;
+    if e_phentsize != PROGRAM_HEADER_SIZE || e_phnum == 0 {
+        return Err(LoadError::BadProgramHeaders);
+    }
+    let table_end = e_phoff
+        .checked_add(
+            e_phnum
+                .checked_mul(PROGRAM_HEADER_SIZE)
+                .ok_or(LoadError::BadProgramHeaders)?,
+        )
+        .ok_or(LoadError::BadProgramHeaders)?;
+    if table_end > bytes.len() {
+        return Err(LoadError::BadProgramHeaders);
+    }
+
+    // A file without `PT_DYNAMIC` is a static executable and has nothing to
+    // fix.  Its bytes still go through the normal validation below.
+    let mut dynamic = None;
+    for header in 0..e_phnum {
+        let at = e_phoff
+            .checked_add(
+                header
+                    .checked_mul(PROGRAM_HEADER_SIZE)
+                    .ok_or(LoadError::BadProgramHeaders)?,
+            )
+            .ok_or(LoadError::BadProgramHeaders)?;
+        if u32_at(bytes, at).ok_or(LoadError::BadProgramHeaders)? != PT_DYNAMIC {
+            continue;
+        }
+        let offset = u64_at(bytes, at + 8).ok_or(LoadError::BadProgramHeaders)? as usize;
+        let size = u64_at(bytes, at + 32).ok_or(LoadError::BadProgramHeaders)? as usize;
+        let end = offset
+            .checked_add(size)
+            .ok_or(LoadError::BadProgramHeaders)?;
+        if end > bytes.len() {
+            return Err(LoadError::BadProgramHeaders);
+        }
+        dynamic = Some((offset, end));
+        break;
+    }
+    let Some((dynamic_start, dynamic_end)) = dynamic else {
+        return Ok(());
+    };
+
+    // Read the dynamic array as raw file bytes.  The program headers have
+    // already named the part of the file that holds it, so no virtual-address
+    // translation is needed to find the tags or the relocation table.
+    let (mut rela, mut rela_size, mut rela_entry) = (None, None, None);
+    let mut at = dynamic_start;
+    while at.checked_add(16).is_some_and(|end| end <= dynamic_end) {
+        let tag = u64_at(bytes, at).ok_or(LoadError::BadProgramHeaders)?;
+        let value = u64_at(bytes, at + 8).ok_or(LoadError::BadProgramHeaders)? as usize;
+        match tag {
+            DT_NULL => break,
+            DT_RELA => rela = Some(value),
+            DT_RELASZ => rela_size = Some(value),
+            DT_RELAENT => rela_entry = Some(value),
+            _ => {}
+        }
+        at += 16;
+    }
+    let (Some(offset), Some(size), Some(stride)) = (rela, rela_size, rela_entry) else {
+        // No relocation table is the static case again.  A table with only
+        // some of its three tags is a file whose meaning is incomplete, and
+        // is refused below rather than silently skipped.
+        if rela.is_none() && rela_size.is_none() && rela_entry.is_none() {
+            return Ok(());
+        }
+        return Err(LoadError::Relocation);
+    };
+    if stride != RELA_ENTRY_SIZE || size % stride != 0 {
+        return Err(LoadError::Relocation);
+    }
+    let end = offset.checked_add(size).ok_or(LoadError::Relocation)?;
+    if end > bytes.len() {
+        return Err(LoadError::Relocation);
+    }
+
+    for entry in (offset..end).step_by(stride) {
+        let r_offset = u64_at(bytes, entry).ok_or(LoadError::Relocation)? as usize;
+        let r_info = u64_at(bytes, entry + 8).ok_or(LoadError::Relocation)?;
+        let addend = i64::from_le_bytes(
+            bytes
+                .get(entry + 16..entry + 24)
+                .ok_or(LoadError::Relocation)?
+                .try_into()
+                .map_err(|_| LoadError::Relocation)?,
+        );
+        if r_info as u32 != kind {
+            return Err(LoadError::Relocation);
+        }
+        // `r_offset` is the link-time virtual address of the pointer slot.
+        // Map it back to a file offset through the same LOAD the program will
+        // be mapped from, so a header whose file and virtual addresses differ
+        // still gets the fixup in the byte the program will read.
+        let slot = file_offset_for_linked_address(
+            bytes,
+            e_phoff,
+            e_phentsize,
+            e_phnum,
+            r_offset,
+            core::mem::size_of::<u64>(),
+        )
+        .ok_or(LoadError::Relocation)?;
+        let target = (addend as i128) + (delta as i128);
+        if target < 0 || target > usize::MAX as i128 {
+            return Err(LoadError::Relocation);
+        }
+        let target = target as usize;
+        if !is_user_range(target, core::mem::size_of::<u64>()) {
+            return Err(LoadError::Relocation);
+        }
+        bytes[slot..slot + core::mem::size_of::<u64>()]
+            .copy_from_slice(&(target as u64).to_le_bytes());
+    }
+    Ok(())
+}
+
+/// Find the file offset that backs `length` bytes at a link-time `address`.
+fn file_offset_for_linked_address(
+    bytes: &[u8],
+    e_phoff: usize,
+    e_phentsize: usize,
+    e_phnum: usize,
+    address: usize,
+    length: usize,
+) -> Option<usize> {
+    let end = address.checked_add(length)?;
+    for header in 0..e_phnum {
+        let at = e_phoff.checked_add(header.checked_mul(PROGRAM_HEADER_SIZE)?)?;
+        if e_phentsize != PROGRAM_HEADER_SIZE || u32_at(bytes, at)? != PT_LOAD {
+            continue;
+        }
+        let file_offset = u64_at(bytes, at + 8)? as usize;
+        let vaddr = u64_at(bytes, at + 16)? as usize;
+        let file_size = u64_at(bytes, at + 32)? as usize;
+        if address >= vaddr && end <= vaddr.checked_add(file_size)? {
+            let slot = file_offset.checked_add(address - vaddr)?;
+            let slot_end = slot.checked_add(length)?;
+            return (slot_end <= bytes.len()).then_some(slot);
+        }
+    }
+    None
 }
 
 /// The lowest `PT_LOAD` vaddr in an ELF, without validating the whole image.
@@ -504,13 +706,12 @@ fn load_inner(
     }
     let e_type = u16_at(bytes, 16).ok_or(LoadError::TooShort)?;
     let e_machine = u16_at(bytes, 18).ok_or(LoadError::TooShort)?;
-    // ET_EXEC is the fixed-base shape.  ET_DYN is accepted **conditionally**:
-    // a position-independent *file* whose bytes are linked at a fixed base
-    // and carry no dynamic section is the same thing at load time, the bytes
-    // are the whole truth, no relocation processing will happen, and
-    // rust-lld emits exactly that for a ring-3 program.  A DYN image with a
-    // dynamic segment or an interpreter is a file the loader would have to
-    // fix up, and no fixup exists here.
+    // ET_EXEC is the fixed-base shape.  ET_DYN is accepted because its
+    // relative fixups, if any, have already been applied by `load_relocated`
+    // before this function was called; a DYN image with no dynamic section
+    // needs none, and rust-lld emits exactly that for a ring-3 program.  A
+    // file asking for any other relocation was refused by that fixup pass,
+    // so the bytes the mapping sees here are the whole truth.
     let allow_dynamic = e_type == ET_DYN;
     if e_type != ET_EXEC && !allow_dynamic {
         return Err(LoadError::NotExecutable);
@@ -910,7 +1111,7 @@ mod tests {
         // through.  lowest PT_LOAD vaddr is `linked`, so a target base one
         // window up shifts it by a page-aligned delta.
         let base = crate::address_space::USER_BASE + crate::address_space::USER_WINDOW;
-        let loaded = super::load_relocated(&image, MACHINE, base)
+        let loaded = super::load_relocated(&mut image, MACHINE, base)
             .expect("the contest path carries its interpreter");
         assert_eq!(loaded.segment_count, 1);
         assert_eq!(loaded.entry, base, "the entry moved with the segment");
@@ -920,7 +1121,7 @@ mod tests {
         let mut outside = image.clone();
         outside[at + 8..at + 16].copy_from_slice(&0xF000u64.to_le_bytes());
         assert_eq!(
-            super::load_relocated(&outside, MACHINE, base),
+            super::load_relocated(&mut outside, MACHINE, base),
             Err(LoadError::NotExecutable)
         );
     }
@@ -935,7 +1136,7 @@ mod tests {
     #[test]
     fn a_writable_executable_load_passes_only_the_contest_policy() {
         let linked = crate::address_space::USER_BASE + 0x1000;
-        let image = elf(
+        let mut image = elf(
             MACHINE,
             linked as u64,
             &[SegmentSpec {
@@ -949,10 +1150,63 @@ mod tests {
         assert_eq!(load(&image, MACHINE), Err(LoadError::BadSegment));
 
         let base = crate::address_space::USER_BASE + crate::address_space::USER_WINDOW;
-        let loaded = super::load_relocated(&image, MACHINE, base)
+        let loaded = super::load_relocated(&mut image, MACHINE, base)
             .expect("the contest policy admits one RWE LOAD");
         assert_eq!(loaded.segment_count, 1);
         assert!(loaded.segments()[0].writable && loaded.segments()[0].executable);
+    }
+
+    /// A LoongArch contest program is a PIE: its string pointer is stored as
+    /// a link-time address and needs the same delta as its segments.
+    #[test]
+    fn a_relocated_contest_image_applies_relative_relocations() {
+        let machine = 258; // EM_LOONGARCH
+        let base = crate::address_space::USER_BASE + 0x1000;
+        let mut image = elf(
+            machine,
+            0x1000,
+            &[SegmentSpec {
+                vaddr: 0,
+                offset: FIRST_OFFSET,
+                filesz: 0x3000,
+                memsz: 0x3000,
+                flags: FLAG_R | FLAG_W | FLAG_X,
+            }],
+        );
+        image[16..18].copy_from_slice(&3u16.to_le_bytes()); // e_type: ET_DYN
+
+        // A PT_DYNAMIC carried by the LOAD.  Its three tags name a single
+        // `Elf64_Rela` at file offset 0x2100.
+        let dynamic_header = 64 + 56;
+        image[dynamic_header..dynamic_header + 4].copy_from_slice(&2u32.to_le_bytes());
+        image[dynamic_header + 8..dynamic_header + 16].copy_from_slice(&0x2000u64.to_le_bytes());
+        // The LOAD's file offset is 0x1000 while its vaddr is 0, so file
+        // offset 0x2000 is virtual address 0x1000.
+        image[dynamic_header + 16..dynamic_header + 24].copy_from_slice(&0x1000u64.to_le_bytes());
+        image[dynamic_header + 32..dynamic_header + 40].copy_from_slice(&0x30u64.to_le_bytes());
+        image[dynamic_header + 40..dynamic_header + 48].copy_from_slice(&0x30u64.to_le_bytes());
+        image[dynamic_header + 4..dynamic_header + 8].copy_from_slice(&6u32.to_le_bytes());
+        image[56..58].copy_from_slice(&2u16.to_le_bytes()); // e_phnum: 2
+
+        for (index, (tag, value)) in [(7u64, 0x2100u64), (8, 24), (9, 24), (0, 0)]
+            .into_iter()
+            .enumerate()
+        {
+            let at = 0x2000 + index * 16;
+            image[at..at + 8].copy_from_slice(&tag.to_le_bytes());
+            image[at + 8..at + 16].copy_from_slice(&value.to_le_bytes());
+        }
+        // r_offset = 0x1200 (file offset 0x2200), r_info = R_LARCH_RELATIVE,
+        // r_addend = 0x2300.
+        image[0x2100..0x2108].copy_from_slice(&0x1200u64.to_le_bytes());
+        image[0x2108..0x2110].copy_from_slice(&3u64.to_le_bytes());
+        image[0x2110..0x2118].copy_from_slice(&0x2300u64.to_le_bytes());
+
+        let loaded = super::load_relocated(&mut image, machine, base)
+            .expect("a relative relocation is a fixup this loader applies");
+        let patched = u64::from_le_bytes(image[0x2200..0x2208].try_into().unwrap());
+        assert_eq!(patched as usize, base + 0x2300);
+        assert_eq!(loaded.entry, base + 0x1000);
     }
 
     #[test]

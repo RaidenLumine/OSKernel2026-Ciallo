@@ -86,6 +86,15 @@ pub(crate) fn serve_linux(
 
     let translated = reshape(number, native_number, call);
     let outcome = native(translated, frame);
+    #[cfg(target_arch = "loongarch64")]
+    {
+        arch::serial::write_str("protofire: DBG native outcome ");
+        match outcome {
+            CallOutcome::Return(_) => arch::serial::write_str("return"),
+            CallOutcome::Exit => arch::serial::write_str("exit"),
+        }
+        arch::serial::write_str("\n");
+    }
     if number == abi::linux::NANOSLEEP {
         // Native `Sleep` answers the wake-up counter, which the gate logs;
         // Linux `nanosleep` answers zero on success.  A program that checks

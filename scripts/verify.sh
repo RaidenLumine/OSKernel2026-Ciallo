@@ -51,7 +51,7 @@ esac
 # The machines every tier builds.  A kernel that compiles for one architecture
 # and not the others is a kernel whose architecture split is not finished, and
 # the failure is cheapest to find here.
-MACHINES="x86_64-unknown-none aarch64-unknown-none riscv64gc-unknown-none-elf"
+MACHINES="x86_64-unknown-none aarch64-unknown-none loongarch64-unknown-none riscv64gc-unknown-none-elf"
 
 # The machines with an image that boots, which is a subset of the ones that
 # build.  A machine is added here when `cargo xtask check --machine` has
@@ -64,6 +64,15 @@ MACHINES="x86_64-unknown-none aarch64-unknown-none riscv64gc-unknown-none-elf"
 # instead of a PLIC: the APLIC, the IMSIC and a PCI device's message are only
 # exercised there, and a gate that booted only the PLIC machine called the
 # whole AIA path implemented rather than verified.
+#
+# `loongarch64` is built here but not booted by this local gate.  Measured:
+# the contest image's QEMU 10.0.2 loads the ELF at the DMW1 link address and
+# the kernel sees `0x9000...` pointers; the host's QEMU 10.2.1 loads the same
+# ELF at the low physical address, and the pointer/DMA arithmetic that is
+# correct for the first machine is not for the second.  The official image's
+# boot is gated separately; adding a machine that cannot reproduce it here
+# would make the local gate report a defect in the emulator as one in the
+# kernel, or make it pass by weakening the rows it checks.
 BOOTABLE_MACHINES="x86_64 aarch64 riscv64 riscv64-aia"
 
 # A caller can decline the boot, and the line p2 prints when it does is the

@@ -1,7 +1,8 @@
 # 源火内核 Protofire Kernel
 
-A `no_std` bare-metal kernel for x86_64, aarch64 and riscv64, written as a
-workspace of crates so that every part of it can be built and tested on its own.
+A `no_std` bare-metal kernel for x86_64, aarch64, loongarch64 and riscv64,
+written as a workspace of crates so that every part of it can be built and
+tested on its own.
 
 It is an independent kernel.  Other systems are read for what they got right and
 not treated as the authority: where this tree follows a convention, the reason
@@ -39,6 +40,13 @@ dnf install qemu-system-x86 qemu-system-arm qemu-system-misc
 #    Arch Linux
 pacman -S qemu-system-x86 qemu-system-arm qemu-system-misc
 ```
+
+LoongArch builds do not need another QEMU, but its boot evidence does.  The
+contest image pins QEMU 10.0.2; a host QEMU 10.2.1 loads the same `-kernel`
+ELF at a different address, so the local `p1` gate does not boot that machine.
+With the contest image's QEMU 10.0.2 binaries on `PATH`, the dedicated
+`cargo xtask check --machine loongarch64` does boot it and passes its 31
+required lines.  See [RFC 0027](docs/rfcs/0027-bring-up-a-loongarch64-machine.md).
 
 ```sh
 just build-x86_64     # the image, into target/x86_64-unknown-none/debug/bootloader
@@ -108,15 +116,18 @@ middle-west and south China regional track.
 - Module dependency audit: [docs/contest/module-dependency-audit.md](docs/contest/module-dependency-audit.md).
 - Build environment: [Dockerfile](Dockerfile).
 - Build entry point: [Makefile](Makefile), whose `all` target produces the
-  `kernel-rv` and `kernel-la` ELFs the runner requires.  `kernel-la` now boots
-  on QEMU's LoongArch virt machine, finds the virtio block device on PCI,
-  mounts the runner's EXT4 image, loads a native LoongArch ELF and prints a
-  `START`/`END` marker pair through a `syscall` trap.  The real `write` test
-  from the official multi-arch suite runs end to end with its own markers;
-  the trap handler currently answers only `write` and `exit`, so this is a
-  bring-up proof rather than a port of the shared kernel or a scored run.
+  `kernel-rv` and `kernel-la` ELFs the runner requires.  Both are the shared
+  kernel now: `kernel-la` builds for `loongarch64-unknown-none` through the
+  same bootloader path, with `arch/loongarch64` supplying the entry, UART,
+  paging, trap frame, timer and DMA window.  On QEMU's LoongArch virt machine
+  it finds the virtio block device on PCI, mounts the runner's EXT4 image,
+  loads native LoongArch ELFs and reaches user mode.  The official QEMU's
+  `xtask check --machine loongarch64` passes all 31 required boot lines.
+  The local full basic baseline is 64/102 with 21 of 32 `END` markers, so
+  this is verified bring-up still being scored, not a claim of parity with
+  RISC-V's 102/102.
   [RFC 0027](docs/rfcs/0027-bring-up-a-loongarch64-machine.md) records the
-  evidence and the remaining syscall work.
+  decisions, evidence and remaining work.
 - Demo video: not yet published.  The Baidu Netdisk share link and extraction
   code will be added here before the final submission.
 - Official platform result record: not yet available.  The automated runner

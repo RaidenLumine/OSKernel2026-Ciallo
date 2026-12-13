@@ -396,11 +396,11 @@
 # crate, which is what puts it at the top of the shipped tree.
 10 bootloader
 
-# The LoongArch bring-up image on `la-impl`.  It links its own ELF rather than
-# the shared kernel: RFC 0027 keeps it isolated until the fourth machine can
-# boot, mount and enter a program on the real runner image.  It names `fs`,
-# `block` and `abi` below it, and nothing names it, which is the image layer's
-# shape; unlike `bootloader` it is not yet shipped by `make all`.
+# The old single-file LoongArch bring-up image on `la-impl`.  It measured the
+# first PCI, EXT4 and native ELF steps, but `make all` no longer ships it:
+# `bootloader` now builds `kernel-la` from the shared kernel.  It still names
+# only `fs`, `block` and `abi` below it, and nothing names it, so keeping its
+# row here records the historical image without granting it a build edge.
 10 la-kernel
 
 # ── Layer 10: not shipped ───────────────────────────────────────────────────

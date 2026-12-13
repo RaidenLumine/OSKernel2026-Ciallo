@@ -322,9 +322,15 @@ impl VirtioNet {
         // The header is the shared `static`, not a copy: it is ten zero bytes
         // that never change, so its address is valid for the device to read for
         // as long as the device exists, and no request has to own one.
+        // A descriptor names a device-readable address, which is not the
+        // virtual address on a machine whose kernel runs in a high DMW window.
+        // The transport owns the virtual-to-device translation: identity on
+        // the three identity-mapped machines, an offset on LoongArch.
+        let header_address = self.transport.dma_address(header::PLAIN.as_ptr() as u64);
+        let frame_address = self.transport.dma_address(owned.as_ptr() as u64);
         let header_desc = queue
             .allocate(Descriptor {
-                address: header::PLAIN.as_ptr() as u64,
+                address: header_address,
                 length: header::HEADER_LEN as u32,
                 flags: DESC_F_NEXT,
                 next: 0,
@@ -332,7 +338,7 @@ impl VirtioNet {
             .map_err(|_| Error::Busy)?;
         let frame_desc = queue
             .allocate(Descriptor {
-                address: owned.as_ptr() as u64,
+                address: frame_address,
                 length: owned.len() as u32,
                 flags: 0,
                 next: 0,
@@ -402,7 +408,9 @@ impl VirtioNet {
     /// accepts.
     pub fn post_receive_buffer(&self) -> Result<()> {
         let buffer = Box::new([0_u8; RECEIVE_BUFFER_LEN]);
-        let address = buffer.as_ptr() as u64;
+        // The device writes into this buffer by DMA, so it needs the device's
+        // address, not the virtual one the kernel uses to reach the same bytes.
+        let address = self.transport.dma_address(buffer.as_ptr() as u64);
 
         let mut queue = self.receive.lock();
         let descriptor = queue

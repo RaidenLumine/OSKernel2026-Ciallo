@@ -157,9 +157,10 @@ machine.
 ## Boundaries
 
 ✅ **Always**: run `cargo fmt --all` before committing; end the message with
-`Signed-off-by:`; write the safety argument at the
-`unsafe` block it belongs to; keep a change's code, its gates and its documents
-in one commit.
+✅ **Always**: run `cargo fmt --all` before committing; end the message with
+`Signed-off-by:`; declare AI tools in `docs/contest/ai-usage.md`; write the
+safety argument at the `unsafe` block it belongs to; keep a change's code, its
+gates and its documents in one commit.
 
 ⚠️ **Ask first**: renumbering a syscall, which no version boundary permits;
 raising any ratchet baseline; touching the address-space activation path;

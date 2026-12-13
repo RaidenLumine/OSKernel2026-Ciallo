@@ -450,6 +450,34 @@ fn attach_device(
                 crate::devices::BLOCK_MESSAGE,
                 crate::devices::note_block_message_interrupt,
             );
+            // A disk that already carries another filesystem is not this
+            // boot's to take.  The runner attaches the contest volume as the
+            // first virtio-blk on the machine the same way the boot's own disk
+            // is attached here, so a boot that claimed every virtio-blk it saw
+            // would format the runner's EXT4 image as PyroFS before the contest
+            // scanner opened it.  Identify the disk from its own bytes first:
+            // a PyroFS or a blank disk is this boot's, an EXT4 one belongs to
+            // the runner and is left untouched for `contest::mount_and_scan`.
+            // The answer comes from the device, not from the machine's name, so
+            // a RISC-V boot whose first virtio-blk is its own disk is
+            // unchanged.
+            if holds_another_filesystem(device.as_ref()) {
+                #[cfg(target_os = "none")]
+                arch::serial::write_str(
+                    "protofire: virtio-blk holds a foreign filesystem, left for its owner\n",
+                );
+                let memory = block::MemoryBlockDevice::new(BOOT_VOLUME_LABEL, image, false);
+                crate::service::block::record_boot_device(memory.clone());
+                return (memory, "memory (the virtio disk belongs to another volume)");
+            }
+            // One owner for the virtio function.  The later contest scan must
+            // not bring up a second transport on this PCI device: a reset
+            // there clears the queue the volume's driver is still using, and
+            // the next read waits for a completion that cannot arrive.  The
+            // measured symptom was a zero-length virtio descriptor and a
+            // `TimedOut` boot greeting on x86_64.
+            crate::devices::claim_boot_virtio_block();
+            arch::serial::write_str("protofire: virtio-blk claimed by the boot volume\n");
             // The device the volume mounts on is the device the service table
             // serves: recorded here, installed under `block` when the table
             // fills.  One object, two readers, which is the point of the
@@ -465,6 +493,23 @@ fn attach_device(
             (memory, "memory (no virtio-blk on the bus)")
         }
     }
+}
+
+/// Whether `device` already carries a filesystem that is not this boot's.
+///
+/// The boot builds its own PyroFS and writes it to the first virtio-blk it
+/// finds.  On the runner's machine that first disk is the EXT4 image holding
+/// the test programs, and overwriting it would leave the contest scanner with
+/// nothing to mount.  Reading the device's own leading bytes and asking
+/// [`fs::identify`] answers the question from the disk rather than from which
+/// bus it arrived on: a blank disk and this boot's PyroFS are both fair to
+/// reuse, while any other format belongs to someone else.  A read that fails
+/// is not evidence of a foreign filesystem, so the boot proceeds as before.
+fn holds_another_filesystem(device: &dyn block::BlockDevice) -> bool {
+    matches!(
+        fs::identify::identify_device(device),
+        Some(format) if format != fs::identify::Format::PyroFs
+    )
 }
 
 /// Write one sector and read it back, before the filesystem touches the device.

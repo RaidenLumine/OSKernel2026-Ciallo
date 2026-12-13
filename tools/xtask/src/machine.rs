@@ -25,6 +25,12 @@ pub(crate) enum Machine {
     #[value(name = "x86_64", alias = "x8664")]
     X8664,
     Aarch64,
+    /// QEMU's `loongarch64 virt`: a device-tree machine whose UART is at
+    /// `0x1fe001e0` and whose virtio disks and card arrive over PCIe.  It
+    /// boots the same shared kernel image as the other machines; only the
+    /// architecture crate below that image differs.
+    #[value(name = "loongarch64")]
+    LoongArch64,
     Riscv64,
     /// The AIA variant of `virt`: the same architecture and the same image, a
     /// machine whose tree names an **IMSIC** and an APLIC instead of a PLIC.
@@ -45,6 +51,7 @@ impl Machine {
         match self {
             Self::X8664 => "x86_64-unknown-none",
             Self::Aarch64 => "aarch64-unknown-none",
+            Self::LoongArch64 => "loongarch64-unknown-none",
             Self::Riscv64 | Self::Riscv64Aia => "riscv64gc-unknown-none-elf",
         }
     }
@@ -59,6 +66,7 @@ impl Machine {
         match self {
             Self::X8664 => "x86_64",
             Self::Aarch64 => "aarch64",
+            Self::LoongArch64 => "loongarch64",
             Self::Riscv64 => "riscv64",
             Self::Riscv64Aia => "riscv64-aia",
         }
@@ -110,14 +118,14 @@ impl Machine {
     /// Whether this machine is given an audio controller backed by a WAV file
     /// on the host.
     ///
-    /// All three, and that is the point rather than convenience: the HDA
-    /// driver is one file on every bus, and a machine whose path compiled and
-    /// never ran is the defect this tree keeps finding.  `intel-hda` is a PCI
-    /// function and a PCIe bus is what every machine's tree describes, so the
-    /// same device attaches everywhere and only the mechanism that reaches
-    /// configuration space differs.
+    /// The x86_64, aarch64 and riscv64 machines have one: the HDA driver is
+    /// one file on every bus, and a machine whose path compiled and never ran
+    /// is the defect this tree keeps finding.  LoongArch does not, matching
+    /// the machine the contest actually boots, so an audio line there would
+    /// be a requirement this machine cannot meet rather than a path this
+    /// board exercises.
     pub(crate) const fn has_audio(self) -> bool {
-        true
+        !matches!(self, Self::LoongArch64)
     }
 
     /// The emulator that boots this machine's image.
@@ -125,6 +133,7 @@ impl Machine {
         match self {
             Self::X8664 => "qemu-system-x86_64",
             Self::Aarch64 => "qemu-system-aarch64",
+            Self::LoongArch64 => "qemu-system-loongarch64",
             Self::Riscv64 | Self::Riscv64Aia => "qemu-system-riscv64",
         }
     }
@@ -323,6 +332,24 @@ impl Machine {
                 // tree implements the modern transport, so it asks for the
                 // device that has only that.  On x86_64 the same flag is
                 // unnecessary because `q35`'s default is already modern.
+                "virtio-blk-pci,drive=blk0,disable-legacy=on".to_string(),
+            ],
+            // QEMU's LoongArch virt machine.  There is no firmware hand-off
+            // to describe and no second hart to start: the shared kernel
+            // enters here in ring 0 and the architecture crate owns the
+            // exception vectors and the page table.  The disk and the card
+            // ride PCIe, which is why the same modern-only virtio devices
+            // appear here as on the other PCI machines.
+            Self::LoongArch64 => vec![
+                "-machine".to_string(),
+                "virt".to_string(),
+                "-cpu".to_string(),
+                "max".to_string(),
+                "-m".to_string(),
+                "512M".to_string(),
+                "-drive".to_string(),
+                format!("file={},format=raw,if=none,id=blk0", disk.display()),
+                "-device".to_string(),
                 "virtio-blk-pci,drive=blk0,disable-legacy=on".to_string(),
             ],
             // The OpenSBI machine: firmware first, then this image's entry in

@@ -168,6 +168,22 @@ pub fn on_program_exit(pid: u32) {
 #[cfg(not(target_os = "none"))]
 pub fn on_program_exit(_pid: u32) {}
 
+/// The order in which the boot asks for a virtio block device.
+///
+/// MMIO first because that is what the runner's RISC-V image attaches; PCI
+/// second because that is what a `-device virtio-blk-pci` machine answers.
+/// The order is a fact of the boot's policy, not a machine test, which is why
+/// it lives here and is tested on a host.  Only the test reads the names, so
+/// the constant is not compiled into a boot that already says the same thing
+/// in the scan below.
+#[cfg(test)]
+const DISCOVERY_ORDER: [&str; 2] = ["virtio-mmio", "pci"];
+
+#[cfg(test)]
+fn discovery_order() -> [&'static str; 2] {
+    DISCOVERY_ORDER
+}
+
 /// Mount the runner's volume and walk its test scripts and programs.
 ///
 /// A machine with no MMIO virtio disk, or with a disk that is not EXT4, is a
@@ -175,8 +191,22 @@ pub fn on_program_exit(_pid: u32) {}
 /// which step it was, so a boot with no output from this module is never read
 /// as a boot that scanned successfully.
 pub fn mount_and_scan(namespace: &mut fs::MountTable) {
-    let Some(transport) = crate::virtio_mmio::find_block() else {
-        arch::serial::write_str("protofire: contest: no virtio-mmio block device\n");
+    // Search MMIO first, then fall back to PCI when it answers nothing.  The
+    // choice is driven by the machine's answers rather than by its name: the
+    // runner's RISC-V image uses MMIO, LoongArch's `-device virtio-blk-pci`
+    // uses PCI, and a machine with neither reports the volume absent.
+    let transport = crate::virtio_mmio::find_block().or_else(|| {
+        #[cfg(target_os = "none")]
+        {
+            crate::devices::find_block_transport()
+        }
+        #[cfg(not(target_os = "none"))]
+        {
+            None
+        }
+    });
+    let Some(transport) = transport else {
+        arch::serial::write_str("protofire: contest: no virtio block device\n");
         return;
     };
     let device = match virtio_block::VirtioBlock::new(transport) {
@@ -343,5 +373,24 @@ fn report_group_end() {
     for group in GROUPS.lock().iter() {
         let line = alloc::format!("#### OS COMP TEST GROUP END {} ####\n", group);
         arch::serial::write_program_str(&line);
+    }
+}
+
+#[cfg(test)]
+mod discovery_tests {
+    use super::discovery_order;
+
+    /// MMIO stays first: the runner's RISC-V image attaches its disk that
+    /// way, and a PCI-first probe would change which disk it mounts.
+    #[test]
+    fn mmio_is_probed_first() {
+        assert_eq!(discovery_order()[0], "virtio-mmio");
+    }
+
+    /// PCI is the fallback: this is the branch a `-device virtio-blk-pci`
+    /// machine, including the LoongArch bring-up, takes.
+    #[test]
+    fn pci_is_the_fallback() {
+        assert_eq!(discovery_order()[1], "pci");
     }
 }

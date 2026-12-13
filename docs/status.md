@@ -5647,3 +5647,73 @@ choice, so the census names the slot the kernel numbered rather than a hart id.
 This machine broadcasts no shared-table change, and that is a fact rather than
 a gap: its ECAM window is inside the identity map, so nothing is remapped after
 the second hart is up.
+
+## LoongArch 64（共享内核移植，验证中）
+
+LoongArch 已经走 `arch/loongarch64` 的共享内核路线，不再依赖单独的
+`kernel-la` syscall handler。当前仍在 `la-impl` 分支验证，不能据此宣称 32 点
+满分或合并完成；用户态已经能执行原生 ELF，但测试点语义仍在逐项收敛。
+
+**Timer 与 clock。** `timer_frequency()` 返回 QEMU 固定 100 MHz，timer 只作为
+clockevent：`arm_timer()` 写 one-shot 倒计时，periodic 模式会因为 `TINTCLR`
+之后立刻 reload 而形成 timer storm，嵌套 trap 还会覆盖全局 exception frame。
+`raise_interrupt()` 返回 false，因为当前 virt 机器没有可供内核软件注入的
+external interrupt；启动阶段的 timer 自检由 `tick::bring_up()` 读倒计时完成。
+
+`clock_frequency()` 返回 `Some(100_000_000)`，但它描述的是另一个寄存器。
+`TVAL`（CSR 0x42）仍是倒计时，只给 clockevent 用；共享 deadline 逻辑要求的
+单调 counter 由 `rdtime.d` 读取，QEMU 以同样 100 MHz 提供且不会随 timer 重新
+装载而回跳。这样 `timer_counter()` 与 `clock_frequency()` 描述同一个计数，
+`gettimeofday` / `nanosleep` 一类调用有真实单位，deadline 满足
+`now >= deadline`。早期返回 `None` 的临时状态已在 RFC 0027 和 LA-04 中改为
+“timer 只作 clockevent、stable counter 作 clocksource”；有界 turn fallback
+保留为条件永不成立时的上限，而不是缺少 clocksource 的替代。
+
+**等待语义。** `wait_for_a_wakeup()` 是有界的中断交付窗口，不是停核 idle。QEMU
+TCG 下 `IDLE 0` 不能可靠被 timer / virtio 中断唤醒，ARP 与 UDP 曾停在
+`waits=1`；短自旋让 TCG 有机会交付 pending 中断。窗口只在 `CRMD.IE` 打开期间
+自旋，退出时恢复内核 mask，且轮数有限，调用方仍须循环复查自己的条件。调度器
+在本机因此是短片轮询而不是睡眠 idle，这对单 hart 评测镜像可接受，但不能当成
+节能实现。`wait_one_turn()` 另有 123 轮上限，条件一直不成立时耗尽会打印 probe
+名字；它不是因为本机没有 clocksource。
+
+`.workbuddy/tmp/la-la04-net.log` 记录了正式化后的证据：DHCP 得到 `10.0.2.15`，
+ARP / ICMP / UDP / IPv6 / DNS / SLAAC / TCP / TLS / DCCP 全部继续，guest 自己
+关机（`QEMU_EXIT=0`），日志中 `DBG irq pending` 为 0 次。此前
+`.workbuddy/tmp/la-full2.log` 的完整 32 点基线是 64/102、21/32 个 END，剩余失分
+发生在用户态执行之后，仍由 LA-06 继续归类。
+
+**门禁与 QEMU 版本。** `tools/xtask` 现在有 `Machine::LoongArch64`，
+`triple()` 是 `loongarch64-unknown-none`，`qemu()` 是
+`qemu-system-loongarch64`，`required_lines()` 在
+`tools/xtask/src/gate/expected/required/loongarch64.rs`。`user_abi` 也补上了
+LoongArch 的 `syscall 0` 门和不可返回的 `sys_exit`，所以本机程序的三处汇编不再
+只在另外三个架构上存在。`scripts/verify.sh` 已把 LA target 加入 `MACHINES`，
+但**没有**加入 `BOOTABLE_MACHINES`：实测显示评测镜像的 QEMU 10.0.2 把 ELF 装入
+DMW1 链接地址，内核指针是 `0x9000...`；本机 QEMU 10.2.1 把同一 ELF 装入低物理
+地址，指针是 `0x00c9...`，virtio DMA 与分配器在同一处相继失配
+（`.workbuddy/tmp/la06-local-qemu-mismatch.log` 记录了低地址路径上的 TLSF
+panic）。同一镜像在官方容器中仍能从握手走到三个用户程序结束
+（`.workbuddy/tmp/la06-official-gate.log`）。因此本地 p1 门禁不把一个模拟器差异
+报成内核缺陷，也不靠删断言假装通过；LA 的启动验证以官方镜像的日志为准。
+
+**LA 启动契约已实测通过。** 用评测容器的 QEMU 10.0.2 执行
+`cargo xtask check --machine loongarch64 --timeout 180`，结果打印了
+`check passed: loongarch64 (loongarch64-unknown-none) printed 31 required line(s) and reached its heap`。
+这证明 `Machine::LoongArch64` 的 triple、QEMU 参数、PCI virtio-blk、页表、
+trap、网络与三个 native 程序里程碑在同一台官方机器上均被真正的门禁读到，
+而不是只由人工日志观察。证据在 `.workbuddy/tmp/la06-xtask-la-check.log`。
+本地 `BOOTABLE_MACHINES` 仍不包含 LA，原因不是契约缺失，而是本机 QEMU 版本
+会走另一条加载路径；上面的检查是把官方二进制放进 `PATH` 后单独执行的。
+
+**门禁状态。** `VERIFY_NO_BOOT=1 sh scripts/verify.sh p3` 已通过：格式化、源码头、
+文档/RFC、workspace 构建与测试、四架构 kernel 构建、workspace 与四架构 clippy、
+架构扇出、分层、crate 测试普查、仓库完整性、忽略规则、absent list 和 11 个外部
+格式判定器全部为绿，日志在 `.workbuddy/tmp/la06-p3-noboot-judges.log`。这不等于
+完整 p3 通过：打开启动后，门禁仍停在 x86_64 的
+`protofire: the root's listing carries its mounts`，根因是 boot greeting 文件
+经 syscall `open/read/close` 的 `read` 返回 `TimedOut`；该现象在
+干净 `master` worktree 与官方 QEMU 10.0.2 下同样复现，与 LA 工作树无关，证据在
+`.workbuddy/tmp/la06-p3-boot.log`。因此当前只能说静态门禁、LA 真机启动契约与
+外部格式判定已通过；完整 p3 启动门禁仍被一个 x86_64 基线缺陷挡住，`la-impl`
+还不能合并回 `master`。

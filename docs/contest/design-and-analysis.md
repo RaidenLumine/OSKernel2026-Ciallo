@@ -6,20 +6,25 @@ document and the code disagree, the code is the authority.
 
 ## Scope and current status
 
-The submitted tree implements a `no_std` kernel for RISC-V 64.  It has a memory
-manager, a process model, a filesystem layer with ten filesystem drivers, a
-network stack, a virtio PCI driver set, a syscall ABI, and two user programs
-built into the boot image.  The build produces `kernel-rv` from `Makefile`.
+The submitted tree implements a `no_std` kernel for RISC-V 64 and, on the
+`la-impl` branch, LoongArch 64.  It has a memory manager, a process model, a
+filesystem layer with ten filesystem drivers, a network stack, a virtio PCI
+driver set, a syscall ABI, and two user programs built into the boot image.
+The build produces `kernel-rv` and `kernel-la` from `Makefile`.
 
-The LoongArch image, `kernel-la`, is a real ELF that boots on QEMU's LoongArch
-virt machine.  It finds the virtio block function on PCI, assigns its BAR,
-brings up the queue, mounts the runner's EXT4 image, loads a native LoongArch
-ELF and prints a `START`/`END` marker pair through a `syscall` trap.  The real
-`write` test from the official multi-arch suite runs end to end with its own
-markers; the trap handler currently answers only `write` and `exit`, so this
-is a bring-up proof, not a port of the shared kernel or a scored run.
+The LoongArch image, `kernel-la`, is now the shared kernel built for
+`loongarch64-unknown-none`, not a second syscall handler beside it.  An
+`arch/loongarch64` crate supplies the entry, UART, page walker and TLB refill,
+trap frame, one-shot timer and DMA address translation; the machine-neutral
+kernel, filesystem and virtio drivers are the same crates the other three
+architectures use.  On QEMU's LoongArch virt machine it finds the virtio
+block function on PCI, assigns its BAR, mounts the runner's EXT4 image and
+loads native LoongArch ELFs into user mode.  Its xtask machine contract passes
+31 required boot lines under the contest image's QEMU 10.0.2.  The local full
+basic baseline is 64/102 with 21 of 32 `END` markers, so the remaining work is
+ABI- and syscall-shaped rather than bring-up.
 [RFC 0027](../rfcs/0027-bring-up-a-loongarch64-machine.md) records the
-evidence and the remaining syscall work.
+measured decisions and the evidence.
 
 ## Design decisions
 

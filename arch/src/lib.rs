@@ -37,11 +37,10 @@ pub use arch_x86_64::*;
 #[cfg(target_arch = "aarch64")]
 pub use arch_aarch64::*;
 
-#[cfg(target_arch = "riscv64")]
-pub use arch_riscv64::*;
-
 #[cfg(target_arch = "loongarch64")]
 pub use arch_loongarch64::*;
+#[cfg(target_arch = "riscv64")]
+pub use arch_riscv64::*;
 
 // The handshake parser, re-exported by name.
 //
@@ -57,6 +56,8 @@ pub use arch_x86_64::boot::boot_info;
 // written its own fails to build here rather than at the call site.
 #[cfg(all(target_arch = "aarch64", target_os = "none"))]
 pub use arch_aarch64::set_interrupt_dispatch;
+#[cfg(all(target_arch = "loongarch64", target_os = "none"))]
+pub use arch_loongarch64::set_interrupt_dispatch;
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 pub use arch_riscv64::set_interrupt_dispatch;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
@@ -71,6 +72,8 @@ pub use arch_x86_64::idt::set_dispatch as set_interrupt_dispatch;
 // rather than making a caller ask which machine it is.
 #[cfg(all(target_arch = "aarch64", target_os = "none"))]
 pub use arch_aarch64::install_interrupt_table;
+#[cfg(all(target_arch = "loongarch64", target_os = "none"))]
+pub use arch_loongarch64::install_interrupt_table;
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 pub use arch_riscv64::install_interrupt_table;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
@@ -80,6 +83,8 @@ pub use arch_x86_64::idt::install as install_interrupt_table;
 // one, and `false` from the others is an answer rather than a gap.
 #[cfg(all(target_arch = "aarch64", target_os = "none"))]
 pub use arch_aarch64::install_descriptor_tables;
+#[cfg(all(target_arch = "loongarch64", target_os = "none"))]
+pub use arch_loongarch64::install_descriptor_tables;
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 pub use arch_riscv64::install_descriptor_tables;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
@@ -89,6 +94,8 @@ pub use arch_x86_64::install_descriptor_tables;
 // with a TSS uses the answer.
 #[cfg(all(target_arch = "aarch64", target_os = "none"))]
 pub use arch_aarch64::interrupt_stack_top;
+#[cfg(all(target_arch = "loongarch64", target_os = "none"))]
+pub use arch_loongarch64::interrupt_stack_top;
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 pub use arch_riscv64::interrupt_stack_top;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
@@ -103,15 +110,19 @@ pub use arch_aarch64::boot::boot_info;
 // Where a device-tree machine's virtio MMIO functions are.  A machine that
 // names none answers zero, which is a state a driver can act on rather than a
 // failure to compile.
+#[cfg(target_arch = "loongarch64")]
+pub use arch_loongarch64::boot::virtio_mmio_regions;
 #[cfg(target_arch = "riscv64")]
 pub use arch_riscv64::boot::virtio_mmio_regions;
-#[cfg(not(target_arch = "riscv64"))]
+#[cfg(not(any(target_arch = "riscv64", target_arch = "loongarch64")))]
 pub fn virtio_mmio_regions(_out: &mut [u64]) -> usize {
     0
 }
 
 #[cfg(target_arch = "aarch64")]
 pub use arch_aarch64::boot::device_tree_summary;
+#[cfg(target_arch = "loongarch64")]
+pub use arch_loongarch64::boot::device_tree_summary;
 #[cfg(target_arch = "riscv64")]
 pub use arch_riscv64::boot::device_tree_summary;
 #[cfg(target_arch = "x86_64")]
@@ -121,6 +132,8 @@ pub use arch_x86_64::boot::device_tree_summary;
 // is an answer: x86_64 reaches it through ports instead.
 #[cfg(target_arch = "aarch64")]
 pub use arch_aarch64::boot::pcie_ecam_window;
+#[cfg(target_arch = "loongarch64")]
+pub use arch_loongarch64::boot::pcie_ecam_window;
 #[cfg(target_arch = "riscv64")]
 pub use arch_riscv64::boot::pcie_ecam_window;
 
@@ -128,6 +141,8 @@ pub use arch_riscv64::boot::pcie_ecam_window;
 // firmware has already assigned them.
 #[cfg(target_arch = "aarch64")]
 pub use arch_aarch64::boot::pcie_memory_window;
+#[cfg(target_arch = "loongarch64")]
+pub use arch_loongarch64::boot::pcie_memory_window;
 #[cfg(target_arch = "riscv64")]
 pub use arch_riscv64::boot::pcie_memory_window;
 #[cfg(target_arch = "x86_64")]
@@ -137,6 +152,8 @@ pub use arch_x86_64::boot::pcie_memory_window;
 // `None` is an answer: x86_64's controller is not two memory windows.
 #[cfg(target_arch = "aarch64")]
 pub use arch_aarch64::boot::interrupt_controller;
+#[cfg(target_arch = "loongarch64")]
+pub use arch_loongarch64::boot::interrupt_controller;
 #[cfg(target_arch = "riscv64")]
 pub use arch_riscv64::boot::interrupt_controller;
 #[cfg(target_arch = "x86_64")]
@@ -146,6 +163,8 @@ pub use arch_x86_64::boot::interrupt_controller;
 // machines that can enter a lower exception level have a path.
 #[cfg(target_arch = "aarch64")]
 pub use arch_aarch64::CallFrame;
+#[cfg(target_arch = "loongarch64")]
+pub use arch_loongarch64::CallFrame;
 #[cfg(target_arch = "riscv64")]
 pub use arch_riscv64::CallFrame;
 #[cfg(target_arch = "x86_64")]
@@ -156,9 +175,13 @@ pub use arch_aarch64::CallOutcome;
 
 #[cfg(target_arch = "aarch64")]
 pub use arch_aarch64::Context;
+#[cfg(target_arch = "loongarch64")]
+pub use arch_loongarch64::CallOutcome;
 #[cfg(target_arch = "riscv64")]
 pub use arch_riscv64::CallOutcome;
 
+#[cfg(target_arch = "loongarch64")]
+pub use arch_loongarch64::Context;
 #[cfg(target_arch = "riscv64")]
 pub use arch_riscv64::Context;
 #[cfg(target_arch = "x86_64")]
@@ -172,6 +195,8 @@ pub use arch_x86_64::Context;
 // are the questions every machine answers about its own frame.
 #[cfg(target_arch = "aarch64")]
 pub use arch_aarch64::install_context;
+#[cfg(target_arch = "loongarch64")]
+pub use arch_loongarch64::install_context;
 #[cfg(target_arch = "riscv64")]
 pub use arch_riscv64::install_context;
 #[cfg(target_arch = "x86_64")]
@@ -179,6 +204,8 @@ pub use arch_x86_64::install_context;
 
 #[cfg(target_arch = "aarch64")]
 pub use arch_aarch64::is_user_context;
+#[cfg(target_arch = "loongarch64")]
+pub use arch_loongarch64::is_user_context;
 #[cfg(target_arch = "riscv64")]
 pub use arch_riscv64::is_user_context;
 #[cfg(target_arch = "x86_64")]
@@ -186,6 +213,8 @@ pub use arch_x86_64::is_user_context;
 
 #[cfg(target_arch = "aarch64")]
 pub use arch_aarch64::resume_address;
+#[cfg(target_arch = "loongarch64")]
+pub use arch_loongarch64::resume_address;
 #[cfg(target_arch = "riscv64")]
 pub use arch_riscv64::resume_address;
 #[cfg(target_arch = "x86_64")]
@@ -193,6 +222,8 @@ pub use arch_x86_64::resume_address;
 
 #[cfg(target_arch = "aarch64")]
 pub use arch_aarch64::set_resume_address;
+#[cfg(target_arch = "loongarch64")]
+pub use arch_loongarch64::set_resume_address;
 #[cfg(target_arch = "riscv64")]
 pub use arch_riscv64::set_resume_address;
 #[cfg(target_arch = "x86_64")]
@@ -200,6 +231,8 @@ pub use arch_x86_64::set_resume_address;
 
 #[cfg(target_arch = "aarch64")]
 pub use arch_aarch64::return_state;
+#[cfg(target_arch = "loongarch64")]
+pub use arch_loongarch64::return_state;
 #[cfg(target_arch = "riscv64")]
 pub use arch_riscv64::return_state;
 #[cfg(target_arch = "x86_64")]
@@ -207,6 +240,8 @@ pub use arch_x86_64::return_state;
 
 #[cfg(target_arch = "aarch64")]
 pub use arch_aarch64::return_value;
+#[cfg(target_arch = "loongarch64")]
+pub use arch_loongarch64::return_value;
 #[cfg(target_arch = "riscv64")]
 pub use arch_riscv64::return_value;
 #[cfg(target_arch = "x86_64")]
@@ -214,6 +249,8 @@ pub use arch_x86_64::return_value;
 
 #[cfg(target_arch = "aarch64")]
 pub use arch_aarch64::set_return_value;
+#[cfg(target_arch = "loongarch64")]
+pub use arch_loongarch64::set_return_value;
 #[cfg(target_arch = "riscv64")]
 pub use arch_riscv64::set_return_value;
 #[cfg(target_arch = "x86_64")]
@@ -221,6 +258,8 @@ pub use arch_x86_64::set_return_value;
 
 #[cfg(target_arch = "aarch64")]
 pub use arch_aarch64::set_stack_pointer;
+#[cfg(target_arch = "loongarch64")]
+pub use arch_loongarch64::set_stack_pointer;
 #[cfg(target_arch = "riscv64")]
 pub use arch_riscv64::set_stack_pointer;
 #[cfg(target_arch = "x86_64")]
@@ -228,6 +267,8 @@ pub use arch_x86_64::set_stack_pointer;
 
 #[cfg(target_arch = "aarch64")]
 pub use arch_aarch64::stack_pointer;
+#[cfg(target_arch = "loongarch64")]
+pub use arch_loongarch64::stack_pointer;
 #[cfg(target_arch = "riscv64")]
 pub use arch_riscv64::stack_pointer;
 #[cfg(target_arch = "x86_64")]
@@ -235,6 +276,8 @@ pub use arch_x86_64::stack_pointer;
 
 #[cfg(target_arch = "aarch64")]
 pub use arch_aarch64::starting_context;
+#[cfg(target_arch = "loongarch64")]
+pub use arch_loongarch64::starting_context;
 #[cfg(target_arch = "riscv64")]
 pub use arch_riscv64::starting_context;
 #[cfg(target_arch = "x86_64")]
@@ -245,6 +288,8 @@ pub use arch_x86_64::starting_context;
 // wrong, and the failure would be a fault at an address the kernel chose.
 #[cfg(target_arch = "aarch64")]
 pub use arch_aarch64::PROGRAM_LEN;
+#[cfg(target_arch = "loongarch64")]
+pub use arch_loongarch64::PROGRAM_LEN;
 #[cfg(target_arch = "riscv64")]
 pub use arch_riscv64::PROGRAM_LEN;
 #[cfg(target_arch = "x86_64")]
@@ -252,6 +297,8 @@ pub use arch_x86_64::PROGRAM_LEN;
 
 #[cfg(target_arch = "aarch64")]
 pub use arch_aarch64::program_bytes;
+#[cfg(target_arch = "loongarch64")]
+pub use arch_loongarch64::program_bytes;
 #[cfg(target_arch = "riscv64")]
 pub use arch_riscv64::program_bytes;
 #[cfg(target_arch = "x86_64")]
@@ -264,6 +311,10 @@ pub use arch_x86_64::program_bytes;
 pub use arch_aarch64::ELF_MACHINE;
 #[cfg(target_arch = "aarch64")]
 pub use arch_aarch64::PIPE_READER;
+#[cfg(target_arch = "loongarch64")]
+pub use arch_loongarch64::ELF_MACHINE;
+#[cfg(target_arch = "loongarch64")]
+pub use arch_loongarch64::PIPE_READER;
 #[cfg(target_arch = "riscv64")]
 pub use arch_riscv64::ELF_MACHINE;
 #[cfg(target_arch = "riscv64")]
@@ -275,6 +326,8 @@ pub use arch_x86_64::PIPE_READER;
 
 #[cfg(target_arch = "aarch64")]
 pub use arch_aarch64::PIPE_WRITER;
+#[cfg(target_arch = "loongarch64")]
+pub use arch_loongarch64::PIPE_WRITER;
 #[cfg(target_arch = "riscv64")]
 pub use arch_riscv64::PIPE_WRITER;
 #[cfg(target_arch = "x86_64")]
@@ -284,6 +337,8 @@ pub use arch_x86_64::PIPE_WRITER;
 // interrupts and is the final stop; this leaves them on and returns.
 #[cfg(target_arch = "aarch64")]
 pub use arch_aarch64::wait_for_a_wakeup;
+#[cfg(target_arch = "loongarch64")]
+pub use arch_loongarch64::wait_for_a_wakeup;
 #[cfg(target_arch = "riscv64")]
 pub use arch_riscv64::wait_for_a_wakeup;
 #[cfg(target_arch = "x86_64")]
@@ -294,6 +349,8 @@ pub use arch_x86_64::wait_for_a_wakeup;
 // and not with the boot that reports it.
 #[cfg(target_arch = "aarch64")]
 pub use arch_aarch64::SLEEP_MICROSECONDS;
+#[cfg(target_arch = "loongarch64")]
+pub use arch_loongarch64::SLEEP_MICROSECONDS;
 #[cfg(target_arch = "riscv64")]
 pub use arch_riscv64::SLEEP_MICROSECONDS;
 #[cfg(target_arch = "x86_64")]
@@ -301,6 +358,8 @@ pub use arch_x86_64::SLEEP_MICROSECONDS;
 
 #[cfg(all(target_arch = "aarch64", target_os = "none"))]
 pub use arch_aarch64::enter_user;
+#[cfg(all(target_arch = "loongarch64", target_os = "none"))]
+pub use arch_loongarch64::enter_user;
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 pub use arch_riscv64::enter_user;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
@@ -310,6 +369,8 @@ pub use arch_x86_64::enter_user;
 // needs an entry and a stack, and a resumed one needs every register it left.
 #[cfg(all(target_arch = "aarch64", target_os = "none"))]
 pub use arch_aarch64::enter_user_with_context;
+#[cfg(all(target_arch = "loongarch64", target_os = "none"))]
+pub use arch_loongarch64::enter_user_with_context;
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 pub use arch_riscv64::enter_user_with_context;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
@@ -317,6 +378,8 @@ pub use arch_x86_64::enter_user_with_context;
 
 #[cfg(all(target_arch = "aarch64", target_os = "none"))]
 pub use arch_aarch64::switch_address_space;
+#[cfg(all(target_arch = "loongarch64", target_os = "none"))]
+pub use arch_loongarch64::switch_address_space;
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 pub use arch_riscv64::switch_address_space;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
@@ -328,6 +391,12 @@ pub use arch_aarch64::set_call_sink;
 pub use arch_aarch64::set_fault_sink;
 #[cfg(all(target_arch = "aarch64", target_os = "none"))]
 pub use arch_aarch64::set_preempt_sink;
+#[cfg(all(target_arch = "loongarch64", target_os = "none"))]
+pub use arch_loongarch64::set_call_sink;
+#[cfg(all(target_arch = "loongarch64", target_os = "none"))]
+pub use arch_loongarch64::set_fault_sink;
+#[cfg(all(target_arch = "loongarch64", target_os = "none"))]
+pub use arch_loongarch64::set_preempt_sink;
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 pub use arch_riscv64::set_call_sink;
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
@@ -347,6 +416,8 @@ pub use arch_x86_64::trap::set_preempt_sink;
 // would make a boot's log a boot's worth of locks.
 #[cfg(all(target_arch = "aarch64", target_os = "none"))]
 pub use arch_aarch64::serial::set_log_sink;
+#[cfg(all(target_arch = "loongarch64", target_os = "none"))]
+pub use arch_loongarch64::serial::set_log_sink;
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 pub use arch_riscv64::serial::set_log_sink;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
@@ -357,6 +428,8 @@ pub use arch_x86_64::serial::set_log_sink;
 // it: what else should a byte reach besides the wire.
 #[cfg(all(target_arch = "aarch64", target_os = "none"))]
 pub use arch_aarch64::serial::set_console_mirror;
+#[cfg(all(target_arch = "loongarch64", target_os = "none"))]
+pub use arch_loongarch64::serial::set_console_mirror;
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 pub use arch_riscv64::serial::set_console_mirror;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
@@ -364,6 +437,8 @@ pub use arch_x86_64::serial::set_console_mirror;
 
 #[cfg(all(target_arch = "aarch64", target_os = "none"))]
 pub use arch_aarch64::interrupt_line_enabled;
+#[cfg(all(target_arch = "loongarch64", target_os = "none"))]
+pub use arch_loongarch64::interrupt_line_enabled;
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 pub use arch_riscv64::interrupt_line_enabled;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
@@ -374,6 +449,10 @@ pub use arch_x86_64::interrupt_line_enabled;
 pub use arch_aarch64::arm_timer;
 #[cfg(all(target_arch = "aarch64", target_os = "none"))]
 pub use arch_aarch64::disarm_timer;
+#[cfg(all(target_arch = "loongarch64", target_os = "none"))]
+pub use arch_loongarch64::arm_timer;
+#[cfg(all(target_arch = "loongarch64", target_os = "none"))]
+pub use arch_loongarch64::disarm_timer;
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 pub use arch_riscv64::arm_timer;
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
@@ -391,6 +470,14 @@ pub use arch_aarch64::timer_control;
 pub use arch_aarch64::timer_counter;
 #[cfg(all(target_arch = "aarch64", target_os = "none"))]
 pub use arch_aarch64::timer_frequency;
+#[cfg(all(target_arch = "loongarch64", target_os = "none"))]
+pub use arch_loongarch64::clock_frequency;
+#[cfg(all(target_arch = "loongarch64", target_os = "none"))]
+pub use arch_loongarch64::timer_control;
+#[cfg(all(target_arch = "loongarch64", target_os = "none"))]
+pub use arch_loongarch64::timer_counter;
+#[cfg(all(target_arch = "loongarch64", target_os = "none"))]
+pub use arch_loongarch64::timer_frequency;
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 pub use arch_riscv64::clock_frequency;
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
@@ -410,6 +497,8 @@ pub use arch_x86_64::timer_frequency;
 
 #[cfg(all(target_arch = "aarch64", target_os = "none"))]
 pub use arch_aarch64::timer_fired;
+#[cfg(all(target_arch = "loongarch64", target_os = "none"))]
+pub use arch_loongarch64::timer_fired;
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 pub use arch_riscv64::timer_fired;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
@@ -420,6 +509,8 @@ pub use arch_x86_64::timer_fired;
 // the machine's.
 #[cfg(target_arch = "aarch64")]
 pub use arch_aarch64::ticks_for_microseconds;
+#[cfg(target_arch = "loongarch64")]
+pub use arch_loongarch64::ticks_for_microseconds;
 #[cfg(target_arch = "riscv64")]
 pub use arch_riscv64::ticks_for_microseconds;
 #[cfg(target_arch = "x86_64")]
@@ -427,6 +518,8 @@ pub use arch_x86_64::ticks_for_microseconds;
 
 #[cfg(target_arch = "aarch64")]
 pub use arch_aarch64::timer_interrupt;
+#[cfg(target_arch = "loongarch64")]
+pub use arch_loongarch64::timer_interrupt;
 #[cfg(target_arch = "riscv64")]
 pub use arch_riscv64::timer_interrupt;
 #[cfg(target_arch = "x86_64")]
@@ -437,6 +530,8 @@ pub use arch_x86_64::timer_interrupt;
 // x86_64's APIC will send any vector at all, including zero, which is a fault.
 #[cfg(target_arch = "aarch64")]
 pub use arch_aarch64::test_interrupt;
+#[cfg(target_arch = "loongarch64")]
+pub use arch_loongarch64::test_interrupt;
 #[cfg(target_arch = "riscv64")]
 pub use arch_riscv64::test_interrupt;
 #[cfg(target_arch = "x86_64")]
@@ -446,6 +541,8 @@ pub use arch_x86_64::test_interrupt;
 // what is really there.  `None` means "use the pool's own span".
 #[cfg(target_arch = "aarch64")]
 pub use arch_aarch64::boot::managed_pool_bytes;
+#[cfg(target_arch = "loongarch64")]
+pub use arch_loongarch64::boot::managed_pool_bytes;
 #[cfg(target_arch = "riscv64")]
 pub use arch_riscv64::boot::managed_pool_bytes;
 #[cfg(target_arch = "x86_64")]
@@ -454,6 +551,8 @@ pub use arch_x86_64::boot::managed_pool_bytes;
 // The message-signalled interrupt frame, where a machine has one.
 #[cfg(target_arch = "aarch64")]
 pub use arch_aarch64::boot::msi_frame;
+#[cfg(target_arch = "loongarch64")]
+pub use arch_loongarch64::boot::msi_frame;
 #[cfg(target_arch = "riscv64")]
 pub use arch_riscv64::boot::msi_frame;
 #[cfg(target_arch = "x86_64")]
@@ -462,6 +561,8 @@ pub use arch_x86_64::boot::msi_frame;
 // The message-signalled interrupt frame, probed for the numbers it can raise.
 #[cfg(all(target_arch = "aarch64", target_os = "none"))]
 pub use arch_aarch64::message_frame;
+#[cfg(all(target_arch = "loongarch64", target_os = "none"))]
+pub use arch_loongarch64::message_frame;
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 pub use arch_riscv64::message_frame;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
@@ -470,6 +571,8 @@ pub use arch_x86_64::message_frame;
 // Enabling one interrupt line.  Every machine answers; `false` is an answer.
 #[cfg(all(target_arch = "aarch64", target_os = "none"))]
 pub use arch_aarch64::enable_interrupt_line;
+#[cfg(all(target_arch = "loongarch64", target_os = "none"))]
+pub use arch_loongarch64::enable_interrupt_line;
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 pub use arch_riscv64::enable_interrupt_line;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
@@ -479,6 +582,8 @@ pub use arch_x86_64::enable_interrupt_line;
 // the path rather than report it.
 #[cfg(all(target_arch = "aarch64", target_os = "none"))]
 pub use arch_aarch64::raise_interrupt;
+#[cfg(all(target_arch = "loongarch64", target_os = "none"))]
+pub use arch_loongarch64::raise_interrupt;
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 pub use arch_riscv64::raise_interrupt;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
@@ -490,6 +595,8 @@ pub use arch_x86_64::raise_interrupt;
 // it is running on.
 #[cfg(target_arch = "aarch64")]
 pub use arch_aarch64::boot_cpu_owns_this_trap;
+#[cfg(target_arch = "loongarch64")]
+pub use arch_loongarch64::boot_cpu_owns_this_trap;
 #[cfg(target_arch = "riscv64")]
 pub use arch_riscv64::boot_cpu_owns_this_trap;
 #[cfg(target_arch = "x86_64")]
@@ -497,6 +604,8 @@ pub use arch_x86_64::boot_cpu_owns_this_trap;
 
 #[cfg(all(target_arch = "aarch64", target_os = "none"))]
 pub use arch_aarch64::start_secondary_harts;
+#[cfg(all(target_arch = "loongarch64", target_os = "none"))]
+pub use arch_loongarch64::start_secondary_harts;
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 pub use arch_riscv64::start_secondary_harts;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
@@ -504,6 +613,8 @@ pub use arch_x86_64::start_secondary_harts;
 
 #[cfg(target_arch = "aarch64")]
 pub use arch_aarch64::current_cpu_slot;
+#[cfg(target_arch = "loongarch64")]
+pub use arch_loongarch64::current_cpu_slot;
 #[cfg(target_arch = "riscv64")]
 pub use arch_riscv64::current_cpu_slot;
 #[cfg(target_arch = "x86_64")]
@@ -511,6 +622,8 @@ pub use arch_x86_64::current_cpu_slot;
 
 #[cfg(all(target_arch = "aarch64", target_os = "none"))]
 pub use arch_aarch64::secondary_hart_id;
+#[cfg(all(target_arch = "loongarch64", target_os = "none"))]
+pub use arch_loongarch64::secondary_hart_id;
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 pub use arch_riscv64::secondary_hart_id;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
@@ -518,6 +631,8 @@ pub use arch_x86_64::secondary_hart_id;
 
 #[cfg(all(target_arch = "aarch64", target_os = "none"))]
 pub use arch_aarch64::secondary_online;
+#[cfg(all(target_arch = "loongarch64", target_os = "none"))]
+pub use arch_loongarch64::secondary_online;
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 pub use arch_riscv64::secondary_online;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
@@ -525,6 +640,8 @@ pub use arch_x86_64::secondary_online;
 
 #[cfg(all(target_arch = "aarch64", target_os = "none"))]
 pub use arch_aarch64::refused_harts;
+#[cfg(all(target_arch = "loongarch64", target_os = "none"))]
+pub use arch_loongarch64::refused_harts;
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 pub use arch_riscv64::refused_harts;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
@@ -535,6 +652,8 @@ pub use arch_x86_64::refused_harts;
 // observes.
 #[cfg(target_arch = "aarch64")]
 pub use arch_aarch64::paging::flush_translation;
+#[cfg(target_arch = "loongarch64")]
+pub use arch_loongarch64::paging::flush_translation;
 #[cfg(target_arch = "riscv64")]
 pub use arch_riscv64::paging::flush_translation;
 #[cfg(target_arch = "x86_64")]
@@ -560,6 +679,11 @@ pub fn installed_root_table() -> Option<usize> {
     // zero happens to name.
     (root != 0).then_some(root)
 }
+#[cfg(all(target_arch = "loongarch64", target_os = "none"))]
+pub fn installed_root_table() -> Option<usize> {
+    let root = arch_loongarch64::paging::current_root_table();
+    (root != 0).then_some(root)
+}
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 pub fn installed_root_table() -> Option<usize> {
     Some(arch_x86_64::paging::current_root_table())
@@ -569,8 +693,27 @@ pub fn installed_root_table() -> Option<usize> {
     None
 }
 
+#[cfg(target_arch = "loongarch64")]
+pub use arch_loongarch64::boot::boot_info;
 #[cfg(target_arch = "riscv64")]
 pub use arch_riscv64::boot::boot_info;
+
+/// The physical address a device sees for a buffer the kernel owns.
+///
+/// A device doing DMA names physical memory, while the driver holds a virtual
+/// pointer.  On the machines the kernel links at their physical address the two
+/// are equal, so the default is identity; a machine whose kernel runs in a
+/// translated direct window answers its own conversion here.  This is the one
+/// place above the machine crates that knows a device's address may differ, so
+/// a driver never has to name an architecture.
+#[cfg(target_arch = "loongarch64")]
+pub const fn dma_address(virtual_address: u64) -> u64 {
+    arch_loongarch64::dma_address(virtual_address)
+}
+#[cfg(not(target_arch = "loongarch64"))]
+pub const fn dma_address(virtual_address: u64) -> u64 {
+    virtual_address
+}
 
 #[cfg(test)]
 mod tests {

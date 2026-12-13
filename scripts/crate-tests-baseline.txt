@@ -37,7 +37,7 @@ allocator            2706   15
 arch                21275    1
 arch_aarch64         6886   52
 arch_riscv64         7437   50
-arch_loongarch64      143    1 # the fourth machine from RFC 0027: one host test reports its interrupt flag was already off, the same assertion the other three crates make, so the spinlock that uses it stays testable off the machine
+arch_loongarch64     2222   14 # the fourth machine from RFC 0027: host tests cover paging, trap frames, program ABI, serial formatting and the interrupt flag assertion, so its machine hooks are tested off the target
 arch_x86_64          6365   53
 async_io             1545   26
 audit                 603    8

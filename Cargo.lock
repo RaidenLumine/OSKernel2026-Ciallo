@@ -100,6 +100,12 @@ dependencies = [
 [[package]]
 name = "arch_loongarch64"
 version = "0.9.1"
+dependencies = [
+ "abi",
+ "fdt",
+ "irq",
+ "paging",
+]
 
 [[package]]
 name = "arch_riscv64"

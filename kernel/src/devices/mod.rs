@@ -23,6 +23,11 @@
 //! exchange the boot runs against a card, not a way of finding a device, and it
 //! reaches back here only for the bus scan and the card's message plan.
 
+#[cfg(any(target_os = "none", test))]
+use core::sync::atomic::AtomicBool;
+#[cfg(any(target_os = "none", test))]
+use core::sync::atomic::Ordering;
+
 use alloc::sync::Arc;
 
 use pci::ConfigSpace;
@@ -673,7 +678,7 @@ fn virtio_transport(config: &Arc<dyn ConfigSpace>, device: Device) -> Option<Arc
     // what a port that does not exist answers, and reports the device as
     // having none.
     match PciTransport::new(config.clone(), device, &map_bar) {
-        Ok(transport) => Some(Arc::new(transport)),
+        Ok(transport) => Some(Arc::new(transport.with_dma_translation(arch::dma_address))),
         Err(error) => {
             arch::serial::write_str("protofire: virtio transport failed: ");
             arch::serial::write_str(match error {
@@ -739,6 +744,49 @@ fn find_virtio(
     let (device, _modern) = found?;
     let transport = virtio_transport(&config, device)?;
     Some((transport, device, config))
+}
+
+/// Record that the boot volume owns the first virtio block function.
+///
+/// A virtio transport is not a view: bringing one up resets the device and
+/// installs a queue.  A second scan of the same PCI function therefore tears
+/// down the queue the boot volume's driver is still using.  Measured on
+/// x86_64: the contest scan reset the device after the boot volume had mounted,
+/// the next `/greeting.txt` read waited on a completion that could not arrive,
+/// and QEMU printed `virtio: zero sized buffers are not allowed` because the
+/// reset had cleared the ring the old driver still named.  One owner is the
+/// rule; a volume that leaves a foreign filesystem alone does not claim it.
+#[cfg(any(target_os = "none", test))]
+pub fn claim_boot_virtio_block() {
+    BOOT_VIRTIO_BLOCK_CLAIMED.store(true, Ordering::Release);
+}
+
+/// Whether the boot volume already owns the virtio block function.
+#[cfg(any(target_os = "none", test))]
+fn boot_virtio_block_claimed() -> bool {
+    BOOT_VIRTIO_BLOCK_CLAIMED.load(Ordering::Acquire)
+}
+
+#[cfg(any(target_os = "none", test))]
+static BOOT_VIRTIO_BLOCK_CLAIMED: AtomicBool = AtomicBool::new(false);
+
+/// Find a virtio block function on PCI and return its transport.
+///
+/// A machine whose virtio functions are PCI rather than memory-mapped has no
+/// answer from `virtio_mmio::find_block()`.  The scan below is the same one
+/// the other PCI devices use: walk the bus, match the virtio storage IDs,
+/// assign BARs, and bring up a modern transport.  `None` is an answer a
+/// caller can report, the same shape the MMIO search returns when it finds
+/// nothing.
+#[cfg(target_os = "none")]
+pub fn find_block_transport() -> Option<Arc<dyn virtio_core::Transport>> {
+    if boot_virtio_block_claimed() {
+        arch::serial::write_str("protofire: virtio-blk already claimed by the boot volume\n");
+        return None;
+    }
+    let (transport, _, _) = find_virtio(&BLOCK_IDS, "virtio-blk")?;
+    arch::serial::write_str("protofire: virtio-blk on pci\n");
+    Some(transport)
 }
 
 /// Scan the bus for a bochs-display, and map both of its BARs.
@@ -1282,3 +1330,17 @@ const _: () = {
         index += 1;
     }
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_claimed_virtio_block_stays_claimed() {
+        BOOT_VIRTIO_BLOCK_CLAIMED.store(false, Ordering::Release);
+        assert!(!boot_virtio_block_claimed());
+        claim_boot_virtio_block();
+        assert!(boot_virtio_block_claimed());
+        BOOT_VIRTIO_BLOCK_CLAIMED.store(false, Ordering::Release);
+    }
+}

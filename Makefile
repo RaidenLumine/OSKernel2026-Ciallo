@@ -7,12 +7,12 @@
 # uses to trust `vendor/`.  `prepare` restores both from non-hidden copies.
 # Nothing here needs `just`, a network connection, or an installed cargo cache.
 #
-# `kernel-rv` is the RISC-V kernel the tree implements in full.  `kernel-la`
-# is a LoongArch ELF built by the same cargo family: it boots the virt
-# machine, finds the virtio block device on PCI, mounts the runner's EXT4
-# volume and enters native test ELFs through a syscall trap.  It is a
-# bring-up kernel, not yet the shared kernel port, which RFC 0027 states
-# rather than hides.
+# `kernel-rv` and `kernel-la` are the same shared kernel built for two
+# targets.  The LoongArch image boots the virt machine, finds the virtio
+# block device on PCI, mounts the runner's EXT4 volume and enters native
+# test ELFs through a syscall trap.  It is still being scored: the local
+# basic baseline is 64/102, not the RISC-V result, which docs/status.md
+# states rather than hides.
 #
 # Usage:
 #   make all             build both kernels
@@ -52,8 +52,8 @@ kernel-rv: prepare
 
 kernel-la: prepare
 	RUSTUP_TOOLCHAIN=$(RUSTUP_TOOLCHAIN) $(CARGO) build --offline \
-		-p la-kernel --target $(LA_TARGET) $(LA_PROFILE_FLAG)
-	cp target/$(LA_TARGET)/$(LA_PROFILE_DIR)/la-kernel $@
+		-p bootloader --target $(LA_TARGET) $(LA_PROFILE_FLAG)
+	cp target/$(LA_TARGET)/$(LA_PROFILE_DIR)/bootloader $@
 
 sync-config:
 	cp .cargo/config.toml cargo-config.toml

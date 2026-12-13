@@ -295,6 +295,14 @@ impl VirtioBlock {
         let header = Box::new(encode_header(request_type, lba));
         let status = Box::new([0xFF_u8; STATUS_LEN as usize]);
 
+        // The device reaches these buffers by DMA, so each descriptor must
+        // name the address the *device* sees.  On a machine whose kernel runs
+        // in a translated window that is not the pointer the driver holds;
+        // the transport is the one place that knows the machine's answer.
+        let header_address = self.transport.dma_address(header.as_ptr() as u64);
+        let data_address = self.transport.dma_address(data_address);
+        let status_address = self.transport.dma_address(status.as_ptr() as u64);
+
         // A request with no data is **two** descriptors, not three.
         //
         // The specification says so (5.2.6.1 for `Flush`: the header and the
@@ -315,7 +323,7 @@ impl VirtioBlock {
 
         let header_desc = queue
             .allocate(Descriptor {
-                address: header.as_ptr() as u64,
+                address: header_address,
                 length: HEADER_LEN,
                 flags: DESC_F_NEXT,
                 next: 0, // filled below
@@ -341,7 +349,7 @@ impl VirtioBlock {
         };
         let status_desc = queue
             .allocate(Descriptor {
-                address: status.as_ptr() as u64,
+                address: status_address,
                 length: STATUS_LEN,
                 flags: DESC_F_WRITE,
                 next: 0,
