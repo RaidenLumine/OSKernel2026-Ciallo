@@ -37,6 +37,7 @@ allocator            2706   15
 arch                21275    1
 arch_aarch64         6886   52
 arch_riscv64         7437   50
+arch_loongarch64      143    1 # the fourth machine from RFC 0027: one host test reports its interrupt flag was already off, the same assertion the other three crates make, so the spinlock that uses it stays testable off the machine
 arch_x86_64          6365   53
 async_io             1545   26
 audit                 603    8
@@ -57,6 +58,7 @@ inflate               795    8
 ipc                   343    9
 irq                   462   12
 kernel              62658  351
+la-kernel             997    0 # exempt: a bare-metal bring-up image whose machine code is gated off on the host; its proof is the boot and the START/END markers, the same reason `bootloader` and `init` carry no host tests
 memory               2288   36
 net                 23735  337 # the protocols a machine configures and names itself with, beside the ones it carries: DHCP's four messages, DNS's query and answer, and the prefix a router lets a host configure itself from, each with the host tests a boot cannot isolate
 netdev                137    3

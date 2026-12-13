@@ -58,7 +58,7 @@ pub use time::TimeRecord;
 
 /// The `e_machine` a program image for this build's machine must carry.
 ///
-/// The three numbers are the ELF specification's, and this crate is where a
+/// The four numbers are the ELF specification's, and this crate is where a
 /// fact both sides have to agree on belongs: the kernel's loader compares an
 /// image's `e_machine` against this number, and a program that builds or
 /// inspects an ELF -- `init` builds hostile images to prove the loader refuses
@@ -82,5 +82,9 @@ pub const ELF_MACHINE: u16 = {
     #[cfg(target_arch = "riscv64")]
     {
         243
+    }
+    #[cfg(target_arch = "loongarch64")]
+    {
+        258
     }
 };

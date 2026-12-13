@@ -205,6 +205,10 @@
 3 arch_x86_64
 3 arch_aarch64
 3 arch_riscv64
+# The fourth machine, added by RFC 0027.  Its first operation is the interrupt
+# flag `sync`'s spinlock needs, so it names nothing yet: a crate with no edges
+# still belongs in the machine layer, beside the three it will grow to match.
+3 arch_loongarch64
 
 # `arch` is the route between them.  It is a layer above the implementations
 # because it names all three, and the manifests' `cfg(target_arch)` tables are
@@ -391,6 +395,13 @@
 # The only crate that links an image.  It names the kernel and the machine's arch
 # crate, which is what puts it at the top of the shipped tree.
 10 bootloader
+
+# The LoongArch bring-up image on `la-impl`.  It links its own ELF rather than
+# the shared kernel: RFC 0027 keeps it isolated until the fourth machine can
+# boot, mount and enter a program on the real runner image.  It names `fs`,
+# `block` and `abi` below it, and nothing names it, which is the image layer's
+# shape; unlike `bootloader` it is not yet shipped by `make all`.
+10 la-kernel
 
 # ── Layer 10: not shipped ───────────────────────────────────────────────────
 #

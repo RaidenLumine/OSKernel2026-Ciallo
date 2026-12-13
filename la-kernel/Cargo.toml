@@ -1,0 +1,17 @@
+[package]
+name = "la-kernel"
+description = "the LoongArch64 bring-up image that mounts and runs contest ELFs"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[target.'cfg(target_os = "none")'.dependencies]
+abi.workspace = true
+block = { path = "../devices/block" }
+fs = { path = "../fs" }
+
+[lints]
+workspace = true

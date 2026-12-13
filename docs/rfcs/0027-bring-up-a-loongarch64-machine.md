@@ -110,6 +110,49 @@ the device's own configuration space.  Queue buffers are page aligned, which
 the first attempt lacked: that one published a descriptor table at an
 unaligned address and the device never completed the request.
 
+## Mount, ELF load and markers
+
+The next step keeps the virtio transport but moves the volume onto the tree's
+own `fs` crate, so directory enumeration and file reads are the code the
+filesystem's own tests exercise rather than a second reader.  Two shared
+crates needed a LoongArch answer first: `abi::ELF_MACHINE` gained its fourth
+arm, `258`, beside the three the fanout baseline already records; and `sync`'s
+spinlock needs `arch::interrupts`, so `arch/loongarch64` implements
+`save_and_disable` and `restore` from `CRMD.IE`, bit 2 of CSR 0x0, with a
+host no-op arm the crate's test can run.  The `la-kernel` binary owns the
+bring-up ELF, its own virtio driver, its `syscall` trap handler and the marker
+lines; `Makefile` builds it with the same cargo family as `kernel-rv`.
+
+Three defects were found and fixed in the same boots that proved the path.
+The queue buffer was one page while the code writes its available and used
+rings at `+0x1000` and `+0x2000`: the linker put `CAPACITY` at `+0x1000`, and
+the device reported `virtio: zero sized buffers are not allowed` until the
+buffer covered three pages.  The available ring's `idx` and the used ring's
+`idx` are cumulative, so every request after the first returned immediately
+with the previous request's status; each request now advances the available
+index and waits for the used index to move.  The assembled selftest's first
+`PT_LOAD` carried the ELF header at its `e_entry`, so the CPU executed
+`\x7fELF` and raised `EXCCODE_INE` (13) until `p_offset` skipped the header and
+program header.
+
+The observed log is `.workbuddy/tmp/la-elf-run9.log`, from the official image's
+`qemu-system-loongarch64` 10.0.2 against a fresh EXT4 disk with `/basic`:
+
+```
+ext4 mounted at /contest
+no native loongarch elf on this disk; using assembled selftest
+========== START la-selftest ==========
+LA userspace hello
+========== END loongarch ==========
+```
+
+`START` is emitted only after an ELF's `PT_LOAD` segments are copied into the
+direct-mapping window and control reaches its entry; `LA userspace hello` is
+the program's own `write(1, ...)` arriving through the `syscall` trap; `END` is
+the handler's response to `exit(93)`.  None of the three lines is a
+precomputed string.  `sh scripts/verify.sh p3` passes with both new crates and
+the LoongArch build target in the tree.
+
 This is still a bring-up proof, not the final architecture and not a contest
 result.  The virtio transport here is a minimal in-file implementation that
 proves the machine can drive the disk; the `Design` section below keeps the

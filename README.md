@@ -109,10 +109,11 @@ middle-west and south China regional track.
 - Build environment: [Dockerfile](Dockerfile).
 - Build entry point: [Makefile](Makefile), whose `all` target produces the
   `kernel-rv` and `kernel-la` ELFs the runner requires.  `kernel-la` now boots
-  on QEMU's LoongArch virt machine, finds the virtio block device on PCI, and
-  reads the EXT4 superblock from the runner's image (`magic=ef53`).  It is a
-  bring-up proof, not a port of the shared kernel; it runs no test point and
-  prints no contest marker.  See
+  on QEMU's LoongArch virt machine, finds the virtio block device on PCI,
+  mounts the runner's EXT4 image, loads a native LoongArch ELF and prints a
+  `START`/`END` marker pair through a `syscall` trap.  It is a bring-up proof,
+  not a port of the shared kernel or a scored test point: the local disk holds
+  no native test ELFs, so the executed program is an assembled selftest.  See
   [RFC 0027](docs/rfcs/0027-bring-up-a-loongarch64-machine.md).
 - Demo video: not yet published.  The Baidu Netdisk share link and extraction
   code will be added here before the final submission.

@@ -1,0 +1,12 @@
+[package]
+name = "arch_loongarch64"
+description = "the loongarch64 machine"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

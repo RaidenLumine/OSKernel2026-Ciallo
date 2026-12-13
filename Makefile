@@ -8,10 +8,11 @@
 # Nothing here needs `just`, a network connection, or an installed cargo cache.
 #
 # `kernel-rv` is the RISC-V kernel the tree implements in full.  `kernel-la`
-# is a real LoongArch ELF that boots the virt machine, finds the virtio block
-# device on PCI and reads the EXT4 superblock.  The shared kernel port is not
-# complete yet, which the contest design document and RFC 0027 state rather
-# than hide.
+# is a LoongArch ELF built by the same cargo family: it boots the virt
+# machine, finds the virtio block device on PCI, mounts the runner's EXT4
+# volume and enters native test ELFs through a syscall trap.  It is a
+# bring-up kernel, not yet the shared kernel port, which RFC 0027 states
+# rather than hides.
 #
 # Usage:
 #   make all             build both kernels
@@ -30,6 +31,8 @@ LA_TARGET := loongarch64-unknown-none
 PROFILE ?= debug
 RV_PROFILE_DIR := $(if $(filter release,$(PROFILE)),release,debug)
 RV_PROFILE_FLAG := $(if $(filter release,$(PROFILE)),--release,)
+LA_PROFILE_DIR := $(RV_PROFILE_DIR)
+LA_PROFILE_FLAG := $(RV_PROFILE_FLAG)
 
 .PHONY: all prepare sync-config clean
 
@@ -48,11 +51,9 @@ kernel-rv: prepare
 	cp target/$(RV_TARGET)/$(RV_PROFILE_DIR)/bootloader $@
 
 kernel-la: prepare
-	RUSTUP_TOOLCHAIN=$(RUSTUP_TOOLCHAIN) $(RUSTC) --edition 2024 \
-		--crate-type bin --target $(LA_TARGET) -C panic=abort \
-		-C relocation-model=static \
-		-C link-arg=-Tcontest/loongarch/linker.ld \
-		-o $@ contest/kernel-la.rs
+	RUSTUP_TOOLCHAIN=$(RUSTUP_TOOLCHAIN) $(CARGO) build --offline \
+		-p la-kernel --target $(LA_TARGET) $(LA_PROFILE_FLAG)
+	cp target/$(LA_TARGET)/$(LA_PROFILE_DIR)/la-kernel $@
 
 sync-config:
 	cp .cargo/config.toml cargo-config.toml

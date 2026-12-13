@@ -65,6 +65,12 @@ rustflags = [
     "-C", "link-arg=-Tarch/riscv64/linker-riscv64.ld",
 ]
 
+[target.loongarch64-unknown-none]
+rustflags = [
+    "-C", "relocation-model=static",
+    "-C", "link-arg=-Tcontest/loongarch/linker.ld",
+]
+
 # ## The registry, from the tree instead of from crates.io
 #
 # 25 crates in `Cargo.lock` come from the registry, and every gate runs

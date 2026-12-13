@@ -40,6 +40,9 @@ pub use arch_aarch64::*;
 #[cfg(target_arch = "riscv64")]
 pub use arch_riscv64::*;
 
+#[cfg(target_arch = "loongarch64")]
+pub use arch_loongarch64::*;
+
 // The handshake parser, re-exported by name.
 //
 // `pub use crate::*` above brings in the implementation crate's root items, and

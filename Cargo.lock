@@ -80,6 +80,7 @@ name = "arch"
 version = "0.9.1"
 dependencies = [
  "arch_aarch64",
+ "arch_loongarch64",
  "arch_riscv64",
  "arch_x86_64",
 ]
@@ -95,6 +96,10 @@ dependencies = [
  "paging",
  "spin",
 ]
+
+[[package]]
+name = "arch_loongarch64"
+version = "0.9.1"
 
 [[package]]
 name = "arch_riscv64"
@@ -299,6 +304,15 @@ dependencies = [
  "virtio_input",
  "virtio_net",
  "xhci",
+]
+
+[[package]]
+name = "la-kernel"
+version = "0.9.1"
+dependencies = [
+ "abi",
+ "block",
+ "fs",
 ]
 
 [[package]]
