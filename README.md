@@ -105,14 +105,16 @@ middle-west and south China regional track.
 
 - Design and analysis: [docs/contest/design-and-analysis.md](docs/contest/design-and-analysis.md).
 - AI tool statement: [docs/contest/ai-usage.md](docs/contest/ai-usage.md).
+- Module dependency audit: [docs/contest/module-dependency-audit.md](docs/contest/module-dependency-audit.md).
 - Build environment: [Dockerfile](Dockerfile).
 - Build entry point: [Makefile](Makefile), whose `all` target produces the
   `kernel-rv` and `kernel-la` ELFs the runner requires.  The LoongArch image
   is a placeholder; the design document states the limit.
-- Demo video: to be uploaded to Baidu Netdisk.  The share link and extraction
-  code will be inserted here before submission.
-- Contest test-platform result record: to be inserted here after the first
-  complete functional and performance run.
+- Demo video: not yet published.  The Baidu Netdisk share link and extraction
+  code will be added here before the final submission.
+- Official platform result record: not yet available.  The automated runner
+  requires at least one complete functional and performance run; the local
+  real-image result below is a self-test and does not replace that record.
 - Local real-image self-test: 102/102 on the basic group, using the runner's
   toolchain, EXT4 layout and QEMU device arguments.  The measured trajectory
   was 76 (fix9 image), 80 (restoring an empty `mnt/` directory), 92 (Linux
