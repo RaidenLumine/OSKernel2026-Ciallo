@@ -144,6 +144,7 @@ its status says which of the two happened.
 | [0024](0024-let-the-author-of-a-new-area-maintain-it.md) | Implemented | Let the author of a new area maintain it |
 | [0025](0025-return-the-prose-to-cc-by-sa-4.0.md) | Implemented | Return the prose to CC BY-SA 4.0 |
 | [0026](0026-serve-the-linux-user-abi.md) | Implemented | Serve the Linux user ABI |
+| [0027](0027-bring-up-a-loongarch64-machine.md) | Accepted | Bring up a LoongArch64 machine |
 | [0028](0028-make-the-quick-gate-the-daily-floor.md) | Accepted | Make the quick gate the daily floor |
 | [0029](0029-require-only-signed-off-by.md) | Accepted | Require only Signed-off-by |
 <!-- rfcs-table:end -->
