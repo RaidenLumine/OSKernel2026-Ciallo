@@ -12,9 +12,11 @@ network stack, a virtio PCI driver set, a syscall ABI, and two user programs
 built into the boot image.  The build produces `kernel-rv` from `Makefile`.
 
 The LoongArch image, `kernel-la`, is a real ELF that boots on QEMU's LoongArch
-virt machine and prints a serial handshake.  It is a bring-up proof, not a
-port of the shared kernel: it does not yet scan the contest volume or run a
-test point.  [RFC 0027](../rfcs/0027-bring-up-a-loongarch64-machine.md)
+virt machine.  It finds the virtio block function on PCI, assigns its BAR,
+brings up the queue and reads the EXT4 superblock from the runner's image,
+printing `magic=ef53`.  It is a bring-up proof, not a port of the shared
+kernel: it does not yet enumerate the contest directory, load a test ELF or
+run a test point.  [RFC 0027](../rfcs/0027-bring-up-a-loongarch64-machine.md)
 records the remaining path to a scored machine.
 
 ## Design decisions

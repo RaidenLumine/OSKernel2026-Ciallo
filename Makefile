@@ -8,9 +8,10 @@
 # Nothing here needs `just`, a network connection, or an installed cargo cache.
 #
 # `kernel-rv` is the RISC-V kernel the tree implements in full.  `kernel-la`
-# is a real LoongArch ELF that boots the virt machine and prints a serial
-# handshake.  The shared kernel port is not complete yet, which the contest
-# design document and RFC 0027 state rather than hide.
+# is a real LoongArch ELF that boots the virt machine, finds the virtio block
+# device on PCI and reads the EXT4 superblock.  The shared kernel port is not
+# complete yet, which the contest design document and RFC 0027 state rather
+# than hide.
 #
 # Usage:
 #   make all             build both kernels

@@ -78,11 +78,44 @@ The same ELF also walks PCI bus 0 through ECAM and prints each live function's
 configuration ID.  Device 2 reports vendor `1af4` and device `1001`, the
 transitional virtio block function produced by the runner's
 `-device virtio-blk-pci`.  This proves the host bridge window and the config
-read path; it does not yet read a sector from the volume.
+read path.
 
-QEMU exits only because the ten-second observation timeout kills it.  No
-marker is printed and none is claimed.  These are the first items of the
-proof list below, not a contest result.
+`contest/kernel-la.rs` now goes one step further and reads the runner's
+volume.  The device's BAR4 reads back a type-only value, so no firmware
+assigned it an address: the image probes the BAR's size (`0x4000`), assigns
+an address inside the device-tree PCI memory window at `0x40000000`, and sets
+the command register's memory-space and bus-master bits.  It then walks the
+virtio capability list (all four types in BAR4, notify multiplier `4`),
+negotiates `VIRTIO_F_VERSION_1`, sizes queue 0 at 256 entries, and submits one
+read for LBA 2, where EXT4 puts its superblock.  The observed log is
+`/tmp/realdisk/la-readsb.log`:
+
+```
+blk bar4 size=0000000000004000
+blk bar4=000000004000000c cmd=00100006
+virtio caps=07 common_bar=04 notify_mult=00000004
+blk features=00000101:30006e54
+blk features_ok=0b
+blk sectors=0000000000010000
+blk queue_size=0100 notify_off=0000
+blk used=0001 spins=000000000000026a status=00
+ext4 magic=ef53
+```
+
+The device reports `status=00` for the request and the two bytes at the
+superblock's magic offset read `ef53`, little-endian `0xEF53`, matching
+`fs/src/ext4/constants.rs`.  Every constant used here was measured on this
+machine: UART and ECAM from the device tree, BAR and capability offsets from
+the device's own configuration space.  Queue buffers are page aligned, which
+the first attempt lacked: that one published a descriptor table at an
+unaligned address and the device never completed the request.
+
+This is still a bring-up proof, not the final architecture and not a contest
+result.  The virtio transport here is a minimal in-file implementation that
+proves the machine can drive the disk; the `Design` section below keeps the
+decision to reuse the tree's `PciTransport` and shared EXT4 code once the new
+architecture crate exists.  QEMU exits only because the observation timeout
+kills it.  No marker is printed and none is claimed.
 
 ## Design
 
