@@ -220,21 +220,22 @@ They are exempt from the 72-column body wrap; keep each on one line.
 
 ## Language
 
-Source code, comments, doc comments, commit messages, and every document under
-`docs/` are written in **English**.  Issues and pull requests may be written in
-English or Simplified Chinese.
+Source code comments, doc comments, commit messages for new commits, and
+documents under `docs/` may be written in **English or Simplified Chinese**.
+This matches the 2026 contest technical proposal, which accepts source comments
+in either language.  Issues and pull requests may use either language as well.
+Published history is not rewritten: this relaxes new contributions only.
 
-The split is not about who is welcome.  It is about what a reader can search.
-`git log`, `grep` and `rustdoc` are the whole of how this tree is looked
-through, and a rule stated in two languages is a rule where the two statements
-drift and the search finds one of them.  A conversation is read once, by the
-person it answers; a document is read by everyone who arrives later.
+The type prefix and the trailer keys stay ASCII, so `git log --grep=docs` and
+the attribution trailers keep working in both languages.  Keep one language
+per sentence, and do not translate a rule into two sentences that can drift.
+`git log`, `grep` and `rustdoc` are still the whole of how this tree is looked
+through.
 
-A commit message outside ASCII is refused by `scripts/hooks/commit-msg` and by
-`scripts/check-commits.sh`.  A comment outside ASCII is not: a name, a quotation
-or a symbol sometimes has no English spelling, and the reviewer decides whether
-the one in front of them is that case.  Write the issue in the language you
-argue in, and the artifact in the one the tree reads.
+`scripts/hooks/commit-msg` refuses a control byte but accepts printable UTF-8
+in a subject and in body prose.  It no longer refuses a Simplified Chinese
+commit message.  `scripts/check-commits.sh` runs the same hook over a range,
+so the gate and the local commit see the same rule.
 
 ## Becoming a maintainer
 

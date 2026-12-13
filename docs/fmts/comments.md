@@ -20,20 +20,22 @@ header prose.
 
 ## 1. Language
 
-**Code comments are written in English.** Module docs, item docs, block
-comments, `// SAFETY:` arguments, `TODO` markers, all of them. Documentation
-under `docs/` is English too.
+**Code comments and documents may be written in English or Simplified
+Chinese.** The 2026 contest technical proposal accepts source comments in
+either language (中英文均可), and this submission is read by a team that works
+in both. Module docs, item docs, block comments, `// SAFETY:` arguments and
+`TODO` markers follow the same choice. English stays the default for a new
+shared interface because it is searchable by the widest audience, but a
+Chinese comment that explains a hardware quirk precisely is better than an
+English comment that hedges. This relaxes new comments only; the comments
+already in history are not rewritten.
 
-Non-ASCII text does appear in the tree, but only where it is *data* rather than
-prose: encoding tables in the `unicode` and `gb18030` codepaths, and UTF-8 test
-fixtures. That is not a licence to write explanatory comments in another
-language.
+Non-ASCII text also appears as *data* rather than prose: encoding tables in
+the `unicode` and `gb18030` codepaths, and UTF-8 test fixtures.
 
-The one thing worse than a comment in the wrong language is a garbled one. If
-you are not comfortable writing an English comment that says what you mean,
-write the comment in your review thread and ask a maintainer to help, the rule
-is about the comment being correct, so it is fine to iterate on it before the
-commit lands.
+Whichever language is chosen, the comment must be correct. If neither an
+English nor a Chinese sentence says what you mean, discuss it in the review
+thread and iterate before the commit lands.
 
 ---
 

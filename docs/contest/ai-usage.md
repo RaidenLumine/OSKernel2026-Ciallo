@@ -12,6 +12,13 @@ helped with.  The trailer format is defined in `docs/fmts/commits.md` and the
 submission rule is described in `CONTRIBUTING.md`.  Counting those trailers
 gives the following tool and version list.
 
+The trailers are retained even though the format rules now allow Chinese
+prose.  Section 8 of the contest charter requires the AI tool name, version,
+purpose and usage method to be stated in the design document, and the contest
+technical proposal makes the AI statement worth ten percent of the score.  The
+trailers are the audit trail behind that required statement, so removing them
+would weaken a scored deliverable without changing the kernel.
+
 - DeepSeek V4.1 Flash, in several version tags (Deepseek-V4.1-Flash,
   Deepseek-V4.1-Flash-1017, deepseek-flash, deepseek-v4-flash-0731).
 - GLM 5.3 Flash (GLM-5.3-Flash).
@@ -41,9 +48,11 @@ code that implements them landed.
 
 There is no mechanical line-level measurement of AI generated text in this
 tree, so this statement does not claim one.  The measurable proxy is the
-commit trailer: 1616 trailer lines appear across 1604 commits, because some
-commits name more than one tool.  That is a statement about how often a tool
-was involved, not about how many lines it wrote.  The count is a lower bound:
+commit trailer.  At the 102/102 documentation baseline it was 1616 trailer
+lines across 1604 commits, because some commits name more than one tool.  Later
+commits add trailers under the same rule.  That is a statement about how often
+a tool was involved, not about how many lines it wrote.  The count is a lower
+bound:
 the contest-hardening commits pushed while the runner image was being iterated
 were signed off but did not carry an `Assisted-by:` trailer, although they were
 drafted and reviewed in the same assisted workflow.  They are not normalised

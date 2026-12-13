@@ -51,33 +51,27 @@ case "$subject" in
         fail "subject '$subject' carries no information — describe the change" ;;
 esac
 
-# 6. The subject is English, which for a title means ASCII.  `CONTRIBUTING.md`
-#    asks for English everywhere a reader greps, and this is the one place the
-#    request is mechanical.  A name in a trailer is not prose and is exempt
-#    below; a subject is prose.
-if printf '%s' "$subject" | LC_ALL=C grep -q '[^ -~]'; then
-    fail "subject must be ASCII (write it in English, see CONTRIBUTING.md)"
+# 6. A subject may be English or Simplified Chinese for a new commit.  The
+#    contest rules accept source comments and documents in either language,
+#    and this hook only refuses control bytes, which are never valid prose.
+#    Published history is not rewritten: this relaxes new commits only.
+if printf '%s' "$subject" | LC_ALL=C.utf8 grep -q '[^[:print:][:space:]]'; then
+    fail "subject contains a control byte"
 fi
 
-# 7. Subject length <= 72 characters.  Unconditional, now that step 6 has
-#    refused every non-ASCII byte: the exemption this carried for a CJK subject
-#    served a permission that no longer exists.
-slen="$(printf '%s' "$subject" | wc -c)"
+# 7. Subject length <= 72 characters.  Count characters, not bytes, so a
+#    Simplified Chinese subject is measured by the same 72-character rule as
+#    an English one.
+slen="$(printf '%s' "$subject" | LC_ALL=C.utf8 awk '{ print length($0) }')"
 [ "$slen" -le 72 ] || fail "subject too long ($slen > 72 chars)"
 
-# 8. The body is English too.  A trailer line is exempt because the name in
-#    `Signed-off-by:` is a person's and some names have no ASCII spelling; the
-#    role that trailer names is fixed by CONTRIBUTING.md.
+# 8. Body prose may be English or Simplified Chinese too.  A name in a trailer
+#    is a person's or a tool's and is not prose.  Only control bytes are
+#    refused here; the wrap check in step 9 still applies to prose lines.
 if printf '%s\n' "$cleaned" | \
-    awk 'NR > 1 && /[^ -~]/ && $0 !~ /^[[:alpha:]][[:alnum:]_-]*:/ {
-            print "  body line " NR " has a non-ASCII byte" > "/dev/stderr"
-            bad = 1
-         }
-         END { exit bad }'
+    LC_ALL=C.utf8 grep -q '[^[:print:][:space:]]'
 then
-    :
-else
-    fail "body has non-ASCII prose (write it in English, see CONTRIBUTING.md)"
+    fail "body contains a control byte"
 fi
 
 # 9. Body lines wrapped at 72 characters.  awk counts characters, so a line with
