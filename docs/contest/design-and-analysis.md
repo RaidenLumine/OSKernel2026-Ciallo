@@ -14,11 +14,12 @@ built into the boot image.  The build produces `kernel-rv` from `Makefile`.
 The LoongArch image, `kernel-la`, is a real ELF that boots on QEMU's LoongArch
 virt machine.  It finds the virtio block function on PCI, assigns its BAR,
 brings up the queue, mounts the runner's EXT4 image, loads a native LoongArch
-ELF and prints a `START`/`END` marker pair through a `syscall` trap.  It is a
-bring-up proof, not a port of the shared kernel or a scored test point: the
-local disk holds no native test ELFs, so the executed program is an assembled
-selftest.  [RFC 0027](../rfcs/0027-bring-up-a-loongarch64-machine.md) records
-the remaining path to a scored machine.
+ELF and prints a `START`/`END` marker pair through a `syscall` trap.  The real
+`write` test from the official multi-arch suite runs end to end with its own
+markers; the trap handler currently answers only `write` and `exit`, so this
+is a bring-up proof, not a port of the shared kernel or a scored run.
+[RFC 0027](../rfcs/0027-bring-up-a-loongarch64-machine.md) records the
+evidence and the remaining syscall work.
 
 ## Design decisions
 

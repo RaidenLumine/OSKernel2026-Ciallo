@@ -153,12 +153,40 @@ the handler's response to `exit(93)`.  None of the three lines is a
 precomputed string.  `sh scripts/verify.sh p3` passes with both new crates and
 the LoongArch build target in the tree.
 
-This is still a bring-up proof, not the final architecture and not a contest
-result.  The virtio transport here is a minimal in-file implementation that
-proves the machine can drive the disk; the `Design` section below keeps the
+To answer the unresolved question about native LoongArch programs, the
+upstream `2025_multiarch` branch was sparse-fetched and its `basic/user`
+built for `ARCH=loongarch64` with the runner image's
+`loongarch64-linux-musl` 13.2.0 toolchain.  It makes 36 ELFs, all
+`EM_LOONGARCH` with the tree's expected syscall numbers.  Copying the real
+`write` program into `/basic` and booting the same image gives
+`.workbuddy/tmp/la-real-write.log`:
+
+```
+ext4 mounted at /contest
+basic/write size=00008b68
+running native elf /basic/write
+========== START write ==========
+========== START test_write ==========
+Hello operating system contest.
+========== END test_write ==========
+========== END loongarch ==========
+```
+
+Those four inner lines are the contest program's own output: its `TEST_START`
+and `TEST_END` markers and its `write(1, ...)` body, not strings from the
+bring-up image.  Running `getpid` from the same build reaches its
+`TEST_START` and then asserts, because the trap handler answers only
+`write(64)` and `exit(93)`; the log is `.workbuddy/tmp/la-real-getpid.log`.
+That measured boundary is why this is still a bring-up proof and not a
+contest result: one real test point executes, and the remaining tests need
+the Linux syscall layer ported behind the trap rather than a second
+precomputed marker.
+
+The virtio transport here is a minimal in-file implementation that proves
+the machine can drive the disk; the `Design` section below keeps the
 decision to reuse the tree's `PciTransport` and shared EXT4 code once the new
 architecture crate exists.  QEMU exits only because the observation timeout
-kills it.  No marker is printed and none is claimed.
+kills it.
 
 ## Design
 
@@ -270,13 +298,15 @@ Anything short of item 4 is a bring-up result, not a contest result.
 
 ## Unresolved questions
 
-- Does the official runner supply native LoongArch ELFs?  The public ranking
-  shows scored LoongArch entries across the suite and libc matrix, which is
-  strong evidence that it does.  The local image still carries RISC-V ELFs,
-  so a full local marker run needs a LoongArch-built volume.  The branch
-  proceeds on that inference and records the local limitation honestly.
+- Does the official runner supply native LoongArch ELFs?  **Answered: yes.**
+  The upstream `2025_multiarch` branch builds `basic/user` for
+  `ARCH=loongarch64`, and the runner image's own toolchain produces 36 native
+  ELFs.  The real `write` program runs on the branch with its own markers;
+  the local runner disk still ships RISC-V ELFs, so a local volume must have
+  the LoongArch build copied in, as the evidence section records.
 - What are the exact LoongArch virt UART, PCI ECAM and interrupt answers
-  under the runner's QEMU version?  These are measured on the branch before
-  they are written as constants.
+  under the runner's QEMU version?  **Answered:** UART `0x1fe001e0`, ECAM
+  `0x20000000`, PCI memory `0x40000000`, all read from the device tree and
+  recorded above.
 - Does the ranking weight LoongArch equal to RISC-V?  This decides how much
   further work the branch justifies after the first boot passes.

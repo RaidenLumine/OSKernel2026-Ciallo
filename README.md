@@ -111,10 +111,12 @@ middle-west and south China regional track.
   `kernel-rv` and `kernel-la` ELFs the runner requires.  `kernel-la` now boots
   on QEMU's LoongArch virt machine, finds the virtio block device on PCI,
   mounts the runner's EXT4 image, loads a native LoongArch ELF and prints a
-  `START`/`END` marker pair through a `syscall` trap.  It is a bring-up proof,
-  not a port of the shared kernel or a scored test point: the local disk holds
-  no native test ELFs, so the executed program is an assembled selftest.  See
-  [RFC 0027](docs/rfcs/0027-bring-up-a-loongarch64-machine.md).
+  `START`/`END` marker pair through a `syscall` trap.  The real `write` test
+  from the official multi-arch suite runs end to end with its own markers;
+  the trap handler currently answers only `write` and `exit`, so this is a
+  bring-up proof rather than a port of the shared kernel or a scored run.
+  [RFC 0027](docs/rfcs/0027-bring-up-a-loongarch64-machine.md) records the
+  evidence and the remaining syscall work.
 - Demo video: not yet published.  The Baidu Netdisk share link and extraction
   code will be added here before the final submission.
 - Official platform result record: not yet available.  The automated runner
