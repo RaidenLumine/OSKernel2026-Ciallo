@@ -5665,12 +5665,12 @@ the second hart is up.
 ## LoongArch 64（共享内核移植，验证中）
 
 LoongArch 已经走 `arch/loongarch64` 的共享内核路线，不再依赖单独的
-`kernel-la` syscall handler。当前仍在 `la-impl` 分支验证，不能据此宣称 32 点
-满分或合并完成。
+`kernel-la` syscall handler。修复在 `la-fix` 分支上，尚未合并回 `master`。
 
 **basic 组实测（2026-12-14）。** 官方 basic 程序放在本地 EXT4 盘上，LA 与 RV 都
 打印 32 个 START 和 32 个 END，guest 自己关机（`QEMU_EXIT=0`），LA 在 QEMU
-10.0.2 与 10.2.2 下结果相同。这是标记计数，不是评分。盘的 EXT4 特性与官方发布的
+10.0.2 与 10.2.2 下结果相同。这是标记计数，不是评分。两份串口日志在
+[`docs/contest/evidence/`](contest/evidence/README.md)。盘的 EXT4 特性与官方发布的
 镜像一致，包括 `metadata_csum` 与 `64bit`；不带 `metadata_csum` 的盘结果相同。
 
 **测试结果写回磁盘。** 最后一个测试程序退出后，`contest::sync_volume()` 把缓存写回
@@ -5726,14 +5726,17 @@ TLSF panic。入口现在把窗口基址并入跳转目标，两个版本都能�
 10.2.2 与评测镜像的 10.0.2 下都打印
 `check passed: loongarch64 (loongarch64-unknown-none) printed 31 required line(s) and reached its heap`。
 
-**门禁状态。** `VERIFY_NO_BOOT=1 sh scripts/verify.sh p3` 已通过：格式化、源码头、
-文档/RFC、workspace 构建与测试、四架构 kernel 构建、workspace 与四架构 clippy、
-架构扇出、分层、crate 测试普查、仓库完整性、忽略规则、absent list 和 11 个外部
-格式判定器全部为绿，日志在 `.workbuddy/tmp/la06-p3-noboot-judges.log`。这不等于
-完整 p3 通过：打开启动后，门禁仍停在 x86_64 的
-`protofire: the root's listing carries its mounts`，根因是 boot greeting 文件
-经 syscall `open/read/close` 的 `read` 返回 `TimedOut`；该现象在
-干净 `master` worktree 与官方 QEMU 10.0.2 下同样复现，与 LA 工作树无关，证据在
-`.workbuddy/tmp/la06-p3-boot.log`。因此当前只能说静态门禁、LA 真机启动契约与
-外部格式判定已通过；完整 p3 启动门禁仍被一个 x86_64 基线缺陷挡住，`la-impl`
-还不能合并回 `master`。
+**门禁状态。** `sh scripts/verify.sh p3` 在 2026-12-14 不带任何跳过开关地通过：
+格式化、文档与提交检查、workspace 测试、四架构构建与 clippy、x86_64、aarch64、
+riscv64、riscv64-aia、loongarch64 五台机器的启动、x86_64 热插拔，以及 11 个外部
+格式判定器。x86_64 与 aarch64 用评测镜像的 QEMU 10.0.2 启动，另外三台用 10.2.2。
+
+此前 x86_64 停在 `the root's listing carries its mounts`，原因是 contest 的第二次
+扫描重置了 boot volume 正在使用的 virtio-blk，随后的 `read` 等不到完成而返回
+`TimedOut`。`claim_boot_virtio_block()` 让这个设备只有一个所有者，之后没有再出现。
+btrfs 判定器当时也不能在新工具上运行：btrfs-progs 6.19 起默认打开
+`block-group-tree`，驱动能读这种卷但拒绝在上面分配。脚本现在明确要求驱动支持的
+布局；对新布局的写入仍未支持。
+
+x86_64 热插拔这一步会偶发失败：拔出事件没有出现在日志里。本分支 8 次中失败 2 次，
+`master`（`7241f629`）10 次中失败 1 次，报错相同，所以不是 LA 移植引入的。原因未查明。

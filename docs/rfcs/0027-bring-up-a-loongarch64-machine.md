@@ -157,8 +157,8 @@ the program's own `write(1, ...)` arriving through the `syscall` trap; `END` is
 the handler's response to `exit(93)`.  None of the three lines is a
 precomputed string.  `VERIFY_NO_BOOT=1 sh scripts/verify.sh p3` passes with both
 new crates and the LoongArch build target in the tree, including the eleven
-foreign format judges.  The full boot tier is still red on x86_64's greeting
-read, which was reproduced on clean `master` and is not a LoongArch change.
+foreign format judges.  At that point the full boot tier was still red on
+x86_64's greeting read; "How this is proven" records how that was closed.
 
 To answer the unresolved question about native LoongArch programs, the
 upstream `2025_multiarch` branch was sparse-fetched and its `basic/user`
@@ -382,8 +382,19 @@ The branch is complete only when each of the following has been observed:
 6. `VERIFY_NO_BOOT=1 sh scripts/verify.sh p3` passes with the new build target.
    The xtask machine contract and its required lines pass on the host's QEMU
    and on the official one.  The boot-on p3 tier must
-   also be green before merge; its current x86_64 greeting failure is a known
-   baseline defect, not a LoongArch result.
+   also be green before merge.
+
+State on 2026-12-14, on branch `la-fix`:
+
+- Items 1 to 4 are observed.  All 32 basic programs print both markers on the
+  shared kernel, and the guest powers itself off.
+- Item 5 is half done.  The serial logs of a 32-point run on each machine are
+  in [`docs/contest/evidence/`](../contest/evidence/README.md), with the
+  runner image's QEMU 10.0.2.  No score file exists for them yet.
+- Item 6 is observed, and the boot-on tier is green with it: the whole of
+  `sh scripts/verify.sh p3` passed with nothing declined.  The x86_64 greeting
+  failure was the contest scan resetting the virtio function the boot volume
+  was still using, and `claim_boot_virtio_block()` gives it one owner.
 
 Anything short of item 4 is a bring-up result, not a contest result.
 

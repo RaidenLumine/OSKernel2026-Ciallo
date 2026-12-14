@@ -1,0 +1,277 @@
+
+OpenSBI v1.5.1
+   ____                    _____ ____ _____
+  / __ \                  / ____|  _ \_   _|
+ | |  | |_ __   ___ _ __ | (___ | |_) || |
+ | |  | | '_ \ / _ \ '_ \ \___ \|  _ < | |
+ | |__| | |_) |  __/ | | |____) | |_) || |_
+  \____/| .__/ \___|_| |_|_____/|____/_____|
+        | |
+        |_|
+
+Platform Name             : riscv-virtio,qemu
+Platform Features         : medeleg
+Platform HART Count       : 1
+Platform IPI Device       : aclint-mswi
+Platform Timer Device     : aclint-mtimer @ 10000000Hz
+Platform Console Device   : uart8250
+Platform HSM Device       : ---
+Platform PMU Device       : ---
+Platform Reboot Device    : syscon-reboot
+Platform Shutdown Device  : syscon-poweroff
+Platform Suspend Device   : ---
+Platform CPPC Device      : ---
+Firmware Base             : 0x80000000
+Firmware Size             : 327 KB
+Firmware RW Offset        : 0x40000
+Firmware RW Size          : 71 KB
+Firmware Heap Offset      : 0x49000
+Firmware Heap Size        : 35 KB (total), 2 KB (reserved), 11 KB (used), 21 KB (free)
+Firmware Scratch Size     : 4096 B (total), 416 B (used), 3680 B (free)
+Runtime SBI Version       : 2.0
+
+Domain0 Name              : root
+Domain0 Boot HART         : 0
+Domain0 HARTs             : 0*
+Domain0 Region00          : 0x0000000000100000-0x0000000000100fff M: (I,R,W) S/U: (R,W)
+Domain0 Region01          : 0x0000000010000000-0x0000000010000fff M: (I,R,W) S/U: (R,W)
+Domain0 Region02          : 0x0000000002000000-0x000000000200ffff M: (I,R,W) S/U: ()
+Domain0 Region03          : 0x0000000080040000-0x000000008005ffff M: (R,W) S/U: ()
+Domain0 Region04          : 0x0000000080000000-0x000000008003ffff M: (R,X) S/U: ()
+Domain0 Region05          : 0x000000000c400000-0x000000000c5fffff M: (I,R,W) S/U: (R,W)
+Domain0 Region06          : 0x000000000c000000-0x000000000c3fffff M: (I,R,W) S/U: (R,W)
+Domain0 Region07          : 0x0000000000000000-0xffffffffffffffff M: () S/U: (R,W,X)
+Domain0 Next Address      : 0x0000000080200000
+Domain0 Next Arg1         : 0x00000000bfe00000
+Domain0 Next Mode         : S-mode
+Domain0 SysReset          : yes
+Domain0 SysSuspend        : yes
+
+Boot HART ID              : 0
+Boot HART Domain          : root
+Boot HART Priv Version    : v1.12
+Boot HART Base ISA        : rv64imafdch
+Boot HART ISA Extensions  : sstc,zicntr,zihpm,zicboz,zicbom,sdtrig,svadu
+Boot HART PMP Count       : 16
+Boot HART PMP Granularity : 2 bits
+Boot HART PMP Address Bits: 54
+Boot HART MHPM Info       : 16 (0x0007fff8)
+Boot HART Debug Triggers  : 2 triggers
+Boot HART MIDELEG         : 0x0000000000001666
+Boot HART MEDELEG         : 0x0000000000f0b509
+protofire 0.9.1: entered via dtb, console up, stage 1
+protofire: device tree v17, 1 memory region(s), uart at 0x10000000
+protofire: page table built and installed, 4 KiB granule
+protofire: frame pool 16384 frame(s), 16384 free, 0 in page tables, pool check ok
+protofire: interrupt table installed, interrupts on
+protofire: interrupt delivered to its handler
+protofire: heap at 0x80c1e040..0x84c1e040
+protofire: pcspkr played 1000 Hz, then silenced
+protofire: pcie ecam at 0x30000000, window 262144 KiB, already mapped
+protofire: nvme scan found 1 device(s), none of them a controller
+protofire: pcie ecam at 0x30000000, window 262144 KiB, already mapped
+protofire: ahci scan found 1 device(s), none of them a controller
+protofire: pcie ecam at 0x30000000, window 262144 KiB, already mapped
+protofire: xhci scan found 1 device(s), none of them a controller
+protofire: pcie ecam at 0x30000000, window 262144 KiB, already mapped
+protofire: pci scan found 1 device(s) on 1 bus, looking for virtio-input
+protofire: pcie ecam at 0x30000000, window 262144 KiB, already mapped
+protofire: pci scan found 1 device(s) on 1 bus, looking for virtio-gpu
+protofire: pcie ecam at 0x30000000, window 262144 KiB, already mapped
+protofire: hda scan found 1 device(s), none of them a controller
+protofire: pcie ecam at 0x30000000, window 262144 KiB, already mapped
+protofire: pci scan found 1 device(s) on 1 bus, looking for virtio-blk
+protofire: block device from memory (no virtio-blk on the bus)
+protofire: block devices listed 1
+protofire: /system made in the boot volume
+protofire: /apps made in the boot volume
+protofire: btrfs volume built, 40960 byte(s) used, mounted at /btrfs
+protofire: device tree names 8 virtio-mmio function(s)
+protofire: virtio-blk on mmio at 0x10001000
+protofire: contest: EXT4 mounted at /contest
+protofire: contest: listed 1 test script(s), 32 ELF file(s)
+protofire: contest: basic: 32 program(s) queued
+protofire: namespace: pyrofs on / (protofire), tmpfs on /tmp (memory), iso9660 on /cdrom (bootdisc), btrfs on /btrfs (protofire-btrfs), ext4 on /contest (contest), procfs on /proc (/dev/protofire-procfs), servicefs on /service (/dev/protofire-servicefs), devfs on /dev (/dev/protofire-devfs), tmpfs on /dev/media (memory)
+protofire: /cdrom/README.TXT reads back from the disc
+protofire: /btrfs/greeting.txt reads back what the boot wrote through the volume it built
+protofire: /proc/version reads back from the kernel
+protofire: /dev lists 2 device(s)
+protofire: heap checked after mount, carved 0x208130 byte(s), and the free lists agree
+protofire: pcie ecam at 0x30000000, window 262144 KiB, already mapped
+protofire: display scan found 1 device(s), none of them a display
+protofire: syscall table installed, 99 number(s) served
+protofire: mac policy enabled, 3 rule(s), 0 label(s)
+protofire: mac allowed system read of /greeting.txt
+protofire: mac denied untrusted read of /greeting.txt
+protofire: filesystem mounted and read /greeting.txt through syscall open/read/close, label protofire
+protofire: external controller at 0xc000000, context 1, 95 source(s), hart line on
+protofire: console source 10 enabled at the controller
+protofire: timer line enabled = 1
+protofire: timer counter 113 ticks apart
+protofire: timer clock claims 10 MHz, moved 11300 ticks per claimed MHz of spin
+protofire: timer control 546
+protofire: timer armed at 10000 ticks/ms
+protofire: time origin 0xec5e9a at 10 MHz
+protofire: random seeded, two reads differ
+protofire: cpus online = 1
+protofire: cpu 0 id 0, scheduler owner, 0 tick(s)
+protofire: tlb shootdown 0 sent, 0 acknowledged, 0 timed out
+protofire: tlb shootdown every cpu answered
+protofire: console interrupt(s) taken = 1
+protofire: services installed = 2, frozen
+protofire: /service lists 2 service(s), installed and frozen
+protofire: clock service answered 0xed6cd4 through the table
+protofire: pcie ecam at 0x30000000, window 262144 KiB, already mapped
+protofire: pci scan found 1 device(s) on 1 bus, looking for virtio-net
+protofire: local socket 5 byte(s) forward, 6 back, both ways through one name
+#### OS COMP TEST GROUP START basic ####
+========== START test_brk ==========
+Before alloc,heap pos: 1073758208
+After alloc,heap pos: 1073758272
+Alloc again,heap pos: 1073758336
+========== END test_brk ==========
+========== START test_chdir ==========
+chdir ret: 0
+  current working dir : /contest/basic/test_chdir
+========== END test_chdir ==========
+========== START test_clone ==========
+  Child says successfully!
+clone process successfully.
+pid:4
+========== END test_clone ==========
+========== START test_close ==========
+  close 3 success.
+========== END test_close ==========
+========== START test_dup ==========
+  new fd is 3.
+========== END test_dup ==========
+========== START test_dup2 ==========
+  from fd 100
+========== END test_dup2 ==========
+========== START test_execve ==========
+  I am test_echo.
+execve success.
+========== END main ==========
+========== START test_exit ==========
+exit OK.
+========== END test_exit ==========
+========== START test_fork ==========
+  child process.
+  parent process. wstatus:0
+========== END test_fork ==========
+========== START test_fstat ==========
+fstat ret: 0
+fstat: dev: 0, inode: 0, mode: 33188, nlink: 1, size: 52, atime: 0, mtime: 0, ctime: 0
+========== END test_fstat ==========
+========== START test_getcwd ==========
+getcwd: /contest/basic successfully!
+========== END test_getcwd ==========
+========== START test_getdents ==========
+open fd:3
+getdents fd:23
+getdents success.
+brk
+
+========== END test_getdents ==========
+========== START test_getpid ==========
+getpid success.
+pid = 16
+========== END test_getpid ==========
+========== START test_getppid ==========
+  getppid success. ppid : 1
+========== END test_getppid ==========
+========== START test_gettimeofday ==========
+gettimeofday success.
+start:1424, end:1673
+interval: 249
+========== END test_gettimeofday ==========
+========== START test_mkdir ==========
+mkdir ret: 0
+  mkdir success.
+========== END test_mkdir ==========
+========== START test_mmap ==========
+file len: 27
+mmap content:   Hello, mmap successfully!
+========== END test_mmap ==========
+========== START test_mount ==========
+Mounting dev:/dev/vda2 to ./mnt
+mount return: 0
+mount successfully
+umount return: 0
+========== END test_mount ==========
+========== START test_munmap ==========
+file len: 27
+munmap return: 0
+munmap successfully!
+========== END test_munmap ==========
+========== START test_open ==========
+Hi, this is a text file.
+syscalls testing success!
+
+========== END test_open ==========
+========== START test_openat ==========
+open dir fd: 3
+openat fd: 4
+openat success.
+========== END test_openat ==========
+========== START test_pipe ==========
+cpid: 0
+cpid: 26
+  Write to pipe successfully.
+
+========== END test_pipe ==========
+========== START test_read ==========
+Hi, this is a text file.
+syscalls testing success!
+
+========== END test_read ==========
+========== START test_sleep ==========
+sleep success.
+========== END test_sleep ==========
+========== START test_times ==========
+mytimes success
+{tms_utime:0, tms_stime:0, tms_cutime:0, tms_cstime:0}
+========== END test_times ==========
+========== START test_umount ==========
+Mounting dev:/dev/vda2 to ./mnt
+mount return: 0
+umount success.
+return: 0
+========== END test_umount ==========
+========== START test_uname ==========
+Uname: Linux protofire 1.0 #1 riscv64 
+========== END test_uname ==========
+========== START test_unlink ==========
+  unlink success!
+========== END test_unlink ==========
+========== START test_wait ==========
+This is child process
+wait child success.
+wstatus: 0
+========== END test_wait ==========
+========== START test_waitpid ==========
+This is child process
+waitpid successfully.
+wstatus: 3
+========== END test_waitpid ==========
+========== START test_write ==========
+Hello operating system contest.
+========== END test_write ==========
+========== START test_yield ==========
+  I am child process: 40. iteration 1.
+  I am child process: 41. iteration 2.
+  I am child process: 41. iteration 2.
+  I am child process: 39. iteration 0.
+  I am child process: 41. iteration 2.
+  I am child process: 40. iteration 1.
+  I am child process: 41. iteration 2.
+  I am child process: 41. iteration 2.
+  I am child process: 40. iteration 1.
+  I am child process: 39. iteration 0.
+  I am child process: 40. iteration 1.
+  I am child process: 40. iteration 1.
+  I am child process: 39. iteration 0.
+  I am child process: 39. iteration 0.
+  I am child process: 39. iteration 0.
+========== END test_yield ==========
+#### OS COMP TEST GROUP END basic ####
