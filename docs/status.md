@@ -5669,9 +5669,11 @@ LoongArch 已经走 `arch/loongarch64` 的共享内核路线，不再依赖单�
 
 **basic 组实测（2026-12-14）。** 官方 basic 程序放在本地 EXT4 盘上，LA 与 RV 都
 打印 32 个 START 和 32 个 END，guest 自己关机（`QEMU_EXIT=0`），LA 在 QEMU
-10.0.2 与 10.2.2 下结果相同。这是标记计数，不是评分。两份串口日志在
+10.0.2 与 10.2.2 下结果相同。用官方 `judge_basic-musl.py` 判分，LA 与
+RV 都是 102/102；这是本地自测，不是平台记录。日志与分数在
 [`docs/contest/evidence/`](contest/evidence/README.md)。盘的 EXT4 特性与官方发布的
-镜像一致，包括 `metadata_csum` 与 `64bit`；不带 `metadata_csum` 的盘结果相同。
+镜像一致，包括 `metadata_csum` 与 `64bit`；不带
+`metadata_csum` 的盘标记计数相同，最终版本没有在那种盘上判分。
 
 **测试结果写回磁盘。** 最后一个测试程序退出后，`contest::sync_volume()` 把缓存写回
 磁盘，然后才关机；此前程序建的文件在关机时全部丢失，磁盘一个字节都没变。补上之后

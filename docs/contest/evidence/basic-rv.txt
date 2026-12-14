@@ -107,11 +107,11 @@ protofire: filesystem mounted and read /greeting.txt through syscall open/read/c
 protofire: external controller at 0xc000000, context 1, 95 source(s), hart line on
 protofire: console source 10 enabled at the controller
 protofire: timer line enabled = 1
-protofire: timer counter 113 ticks apart
-protofire: timer clock claims 10 MHz, moved 11300 ticks per claimed MHz of spin
+protofire: timer counter 117 ticks apart
+protofire: timer clock claims 10 MHz, moved 11700 ticks per claimed MHz of spin
 protofire: timer control 546
 protofire: timer armed at 10000 ticks/ms
-protofire: time origin 0xec5e9a at 10 MHz
+protofire: time origin 0xf12b3d at 10 MHz
 protofire: random seeded, two reads differ
 protofire: cpus online = 1
 protofire: cpu 0 id 0, scheduler owner, 0 tick(s)
@@ -120,7 +120,7 @@ protofire: tlb shootdown every cpu answered
 protofire: console interrupt(s) taken = 1
 protofire: services installed = 2, frozen
 protofire: /service lists 2 service(s), installed and frozen
-protofire: clock service answered 0xed6cd4 through the table
+protofire: clock service answered 0xf21fe7 through the table
 protofire: pcie ecam at 0x30000000, window 262144 KiB, already mapped
 protofire: pci scan found 1 device(s) on 1 bus, looking for virtio-net
 protofire: local socket 5 byte(s) forward, 6 back, both ways through one name
@@ -182,8 +182,8 @@ pid = 16
 ========== END test_getppid ==========
 ========== START test_gettimeofday ==========
 gettimeofday success.
-start:1424, end:1673
-interval: 249
+start:1388, end:1703
+interval: 315
 ========== END test_gettimeofday ==========
 ========== START test_mkdir ==========
 mkdir ret: 0
@@ -215,8 +215,8 @@ openat fd: 4
 openat success.
 ========== END test_openat ==========
 ========== START test_pipe ==========
-cpid: 0
 cpid: 26
+cpid: 0
   Write to pipe successfully.
 
 ========== END test_pipe ==========
@@ -259,19 +259,19 @@ Hello operating system contest.
 ========== END test_write ==========
 ========== START test_yield ==========
   I am child process: 40. iteration 1.
-  I am child process: 41. iteration 2.
-  I am child process: 41. iteration 2.
   I am child process: 39. iteration 0.
-  I am child process: 41. iteration 2.
+  I am child process: 39. iteration 0.
   I am child process: 40. iteration 1.
   I am child process: 41. iteration 2.
   I am child process: 41. iteration 2.
   I am child process: 40. iteration 1.
   I am child process: 39. iteration 0.
+  I am child process: 41. iteration 2.
+  I am child process: 39. iteration 0.
+  I am child process: 41. iteration 2.
   I am child process: 40. iteration 1.
+  I am child process: 39. iteration 0.
+  I am child process: 41. iteration 2.
   I am child process: 40. iteration 1.
-  I am child process: 39. iteration 0.
-  I am child process: 39. iteration 0.
-  I am child process: 39. iteration 0.
 ========== END test_yield ==========
 #### OS COMP TEST GROUP END basic ####

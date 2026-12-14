@@ -388,9 +388,10 @@ State on 2026-12-14, on branch `la-fix`:
 
 - Items 1 to 4 are observed.  All 32 basic programs print both markers on the
   shared kernel, and the guest powers itself off.
-- Item 5 is half done.  The serial logs of a 32-point run on each machine are
-  in [`docs/contest/evidence/`](../contest/evidence/README.md), with the
-  runner image's QEMU 10.0.2.  No score file exists for them yet.
+- Item 5 is observed on a local disk.  With the runner image's QEMU 10.0.2
+  and the contest's judge, both machines score 102/102; the logs and the score
+  are in [`docs/contest/evidence/`](../contest/evidence/README.md).  The disk
+  holds the official programs and was not taken out of the runner image.
 - Item 6 is observed, and the boot-on tier is green with it: the whole of
   `sh scripts/verify.sh p3` passed with nothing declined.  The x86_64 greeting
   failure was the contest scan resetting the virtio function the boot volume

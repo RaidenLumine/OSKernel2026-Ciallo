@@ -124,7 +124,8 @@ middle-west and south China regional track.
   `xtask check --machine loongarch64` passes all 31 required boot lines.
   On a local EXT4 disk holding the official basic programs, all 32 print
   their `START` and `END` markers and the guest powers itself off, on QEMU
-  10.0.2 and 10.2.2 alike.  That counts markers; it is not a score.  It holds
+  10.0.2 and 10.2.2 alike, and the contest's judge gives LoongArch and RISC-V
+  102/102 each.  [The logs](docs/contest/evidence/README.md) are kept.  It holds
   on a disk with the published contest image's EXT4 features, `metadata_csum`
   among them, and `e2fsck` finds nothing wrong with the disk afterwards.
   [RFC 0027](docs/rfcs/0027-bring-up-a-loongarch64-machine.md) records the
