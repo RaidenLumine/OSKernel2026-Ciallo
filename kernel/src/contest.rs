@@ -57,6 +57,10 @@ static QUEUE: spin::Mutex<alloc::collections::VecDeque<alloc::string::String>> =
 #[cfg(target_os = "none")]
 static ACTIVE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
+/// The runner's volume, kept past its mount for [`sync_volume`].
+#[cfg(target_os = "none")]
+static VOLUME: spin::Mutex<Option<alloc::sync::Arc<fs::ext4::Ext4Volume>>> = spin::Mutex::new(None);
+
 /// The groups whose markers wrap the run, in listing order.
 ///
 /// The runner reads a group's markers around its test points.  Printing them
@@ -161,6 +165,27 @@ pub fn on_program_exit(pid: u32) {
         // Nothing left to run: close the group before the boot reports its
         // finish, so every test point's markers sit inside the pair.
         report_group_end();
+        sync_volume();
+    }
+}
+
+/// Write what the programs changed to the runner's disk.
+///
+/// The machine powers off after the last exit, and the cache is written back
+/// by nothing else by then: every file a program made was gone at the next
+/// boot.  After the markers, so a disk that refuses cannot cost the output.
+#[cfg(target_os = "none")]
+fn sync_volume() {
+    use fs::FileSystem as _;
+
+    let Some(volume) = VOLUME.lock().take() else {
+        return;
+    };
+    if let Err(error) = volume.sync() {
+        arch::serial::set_quiet(false);
+        arch::serial::write_str("protofire: contest: sync failed: ");
+        arch::serial::write_str(error.as_str());
+        arch::serial::write_str("\n");
     }
 }
 
@@ -221,6 +246,10 @@ pub fn mount_and_scan(namespace: &mut fs::MountTable) {
             return;
         }
     };
+    #[cfg(target_os = "none")]
+    {
+        *VOLUME.lock() = Some(volume.clone());
+    }
     if namespace
         .mount(CONTEST_PATH, "ext4", "contest", volume)
         .is_err()

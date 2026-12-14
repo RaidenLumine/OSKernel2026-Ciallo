@@ -5668,6 +5668,12 @@ LoongArch 已经走 `arch/loongarch64` 的共享内核路线，不再依赖单�
 `kernel-la` syscall handler。当前仍在 `la-impl` 分支验证，不能据此宣称 32 点
 满分或合并完成；用户态已经能执行原生 ELF，但测试点语义仍在逐项收敛。
 
+**测试结果写回磁盘。** 最后一个测试程序退出后，`contest::sync_volume()` 把缓存写回
+磁盘，然后才关机；此前程序建的文件在关机时全部丢失，磁盘一个字节都没变。补上之后
+又露出一处缺陷：virtio-blk 把描述符数当作队列深度报给缓存，而一次写要占三个描述符，
+脏块超过三分之一队列时 flush 就以 `Busy` 中止，盘上只留下一半元数据。两处都已修复，
+启动后的盘在 LA 与 RV 上都通过 `e2fsck -fn`，并能再次启动。
+
 **Trap 与嵌套。** LoongArch 异常不换栈。`trap_entry` 按 `PRMD.PPLV` 决定 frame 的
 位置：来自用户态时从 trap 栈顶开始，来自内核态时接在被打断的栈帧下面，每次 trap
 各有一份 frame。此前入口总是回到 `trap_stack_top` 并写同一个全局 frame，而
