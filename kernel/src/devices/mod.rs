@@ -23,9 +23,7 @@
 //! exchange the boot runs against a card, not a way of finding a device, and it
 //! reaches back here only for the bus scan and the card's message plan.
 
-#[cfg(any(target_os = "none", test))]
 use core::sync::atomic::AtomicBool;
-#[cfg(any(target_os = "none", test))]
 use core::sync::atomic::Ordering;
 
 use alloc::sync::Arc;
@@ -756,7 +754,6 @@ fn find_virtio(
 /// and QEMU printed `virtio: zero sized buffers are not allowed` because the
 /// reset had cleared the ring the old driver still named.  One owner is the
 /// rule; a volume that leaves a foreign filesystem alone does not claim it.
-#[cfg(any(target_os = "none", test))]
 pub fn claim_boot_virtio_block() {
     BOOT_VIRTIO_BLOCK_CLAIMED.store(true, Ordering::Release);
 }
@@ -767,7 +764,6 @@ fn boot_virtio_block_claimed() -> bool {
     BOOT_VIRTIO_BLOCK_CLAIMED.load(Ordering::Acquire)
 }
 
-#[cfg(any(target_os = "none", test))]
 static BOOT_VIRTIO_BLOCK_CLAIMED: AtomicBool = AtomicBool::new(false);
 
 /// Find a virtio block function on PCI and return its transport.

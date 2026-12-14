@@ -367,6 +367,9 @@ pub unsafe fn clock_frequency() -> Option<u64> {
     // That is a real clocksource: deadlines can use `now >= deadline`, and a
     // program asking for the monotonic time gets a reading with known units.
     // TVAL remains only the countdown the clockevent arms.
+    //
+    // SAFETY: reading the fixed rate has no side effect and belongs to the
+    // privileged boot context that calls this machine hook.
     unsafe { timer::frequency() }
 }
 
