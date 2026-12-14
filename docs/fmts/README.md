@@ -54,29 +54,21 @@ Rust file's header naming its own path (`check_source_headers` in
 ([`scripts/check-comment-punctuation.sh`](../../scripts/check-comment-punctuation.sh)),
 every path a document cites ([`scripts/check-docs.sh`](../../scripts/check-docs.sh)),
 the RFC directory's own invariants
-([`scripts/check-rfcs.sh`](../../scripts/check-rfcs.sh)), every item a doc
-comment links to (`cargo doc` with `RUSTDOCFLAGS=-D warnings`), that the
-workspace builds and every crate's tests pass (`cargo build --workspace`, `cargo
-test --workspace`), that the kernel builds for all three machines (`cargo build
--p kernel --target <machine>`), and that every commit in the range obeys
-[`commits.md`](commits.md) with no merge among them
-([`scripts/check-commits.sh`](../../scripts/check-commits.sh)).
+([`scripts/check-rfcs.sh`](../../scripts/check-rfcs.sh)), every crate's tests
+(`cargo test --workspace`), one bare-metal build, the six ratchets, and every
+commit in the range obeying [`commits.md`](commits.md)
+([`scripts/check-commits.sh`](../../scripts/check-commits.sh)).  The ratchets
+cover architecture fan-out, dependency layering, per-crate tests, tracked
+ignored files, ignored untracked files and the absent list.
 
-At `p1`: that the image boots and prints what it must (`cargo xtask check
---machine <each machine>`).
+At `p1`: every item a doc comment links to (`cargo doc` with
+`RUSTDOCFLAGS=-D warnings`), lints and undocumented `unsafe` on every target
+(`cargo clippy -- -D warnings`), and the other two kernel targets.
 
-At `p2`: that a dependency points downward
-([`scripts/check-layering.sh`](../../scripts/check-layering.sh)), that no
-architecture gate sits outside `arch/`
-([`scripts/check-arch-fanout.sh`](../../scripts/check-arch-fanout.sh)), that
-every crate with code has tests and none lost any
-([`scripts/check-crate-tests.sh`](../../scripts/check-crate-tests.sh)), that
-nothing ignored is tracked and no build product is
-([`scripts/check-repo-integrity.sh`](../../scripts/check-repo-integrity.sh)), and
-that nothing a contributor wrote is hidden by an ignore rule
-([`scripts/check-ignored-files.sh`](../../scripts/check-ignored-files.sh)).
+At `p2`: that the image boots and prints what it must (`cargo xtask check
+--machine <each machine>`) and that the x86_64 hotplug run survives its unplug.
 
-At `p3`: lints, and every undocumented `unsafe` (`cargo clippy -- -D warnings`).
+At `p3`: the foreign judges, one per filesystem and partition format.
 
 **Everything else in this directory is review.**
 
@@ -88,11 +80,12 @@ right, not less: nothing will remind you.
 ### The gate
 
 ```sh
-sh scripts/verify.sh p3
+sh scripts/verify.sh
 ```
 
-`p0` is formatting, documentation and tests; `p1` adds the boot; `p2` adds the
-five checks; `p3` adds clippy in every configuration.  [`AGENTS.md`](../../AGENTS.md)
+`p0` is formatting, document checks, tests, the ratchets and one kernel target;
+`p1` adds rustdoc, clippy and the remaining targets; `p2` adds the boots; `p3`
+adds the foreign judges.  RFC 0028 records why.  [`AGENTS.md`](../../AGENTS.md)
 says what each tier is for and why the boot is in the gate rather than an extra.
 
 ## Changing a specification

@@ -92,8 +92,9 @@ else
 fi
 
 # 10. Every commit carries a person's Signed-off-by (DCO).  This is the one
-#     mandatory attribution trailer: people own the work, tools only assist
-#     (see CONTRIBUTING.md for the three roles).
+#     mandatory attribution trailer: people own the work, and a tool trailer is
+#     optional (see CONTRIBUTING.md for the trailer policy and RFC 0029 for why
+#     this tree does not require `Assisted-by:`).
 case "$cleaned" in
     *"Signed-off-by:"*) : ;;
     *) fail "missing Signed-off-by trailer (git commit -s)" ;;

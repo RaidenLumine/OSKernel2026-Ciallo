@@ -10,84 +10,52 @@ what a change has to satisfy.
 ## The floor
 
 ```sh
-sh scripts/verify.sh p3
+sh scripts/verify.sh
 ```
 
-That is the gate, and it is the whole of what "green" means.  It runs, in
-order:
+That is `p0`, the daily floor and the whole of what "green" means for an
+ordinary change.  RFC 0028 records why the expensive checks moved out of it.
+The tiers accumulate, so `p1` runs `p0` and adds more, and so on.
 
-- `cargo fmt --check`, refuses formatting drift.
-- `check_source_headers`, refuses a Rust file whose `# File:` header names a
-  path it is not at.  It is a function inside `scripts/verify.sh` rather than a
-  script of its own, because it reads no file the rest of the gate does not.
-- `scripts/check-comment-punctuation.sh`, refuses an em dash and a rule line of
-  box-drawing characters.  `docs/fmts/comments.md` §4 and §6 state the rule;
-  this is the form a commit cannot pass by accident.
-- `scripts/check-docs.sh`, refuses a document that cites a file the tree does
-  not have.
-- `scripts/check-rfcs.sh`, refuses an RFC directory that disagrees with itself:
-  a number that is not four decimal digits, a status outside the six, a
-  supersede link that holds at one end only, an index row written by hand.
-- `scripts/check-commits.sh`, refuses a commit message the hook refuses, and a
-  merge commit in the range `master` is about to receive.
-- `cargo doc --workspace`, refuses a doc comment that links to an item the
-  crate does not have.
-- `cargo build --workspace`, refuses a crate that does not build for the host.
-- `cargo build -p kernel --target <machine>`, three times, refuses a machine
-  the kernel does not build for.
-- `cargo test --workspace`, refuses a failing test.
-- `cargo xtask check --machine <machine>`, for each machine that has an image
-  refuses a boot that does not print what its gate requires.
-- `scripts/check-arch-fanout.sh`, refuses a `target_arch` gate outside `arch/`
-  that nothing argued for.
-- `scripts/check-layering.sh`, refuses a dependency that points at its own
-  layer or above.
-- `scripts/check-crate-tests.sh`, refuses a crate with code and no tests, or
-  one that lost tests.
-- `scripts/check-repo-integrity.sh`, refuses a tracked file that is ignored,
-  or a build product that is tracked.
-- `scripts/check-ignored-files.sh`, refuses the other direction: a file that is
-  ignored and **not** tracked, when it is not a build product.  `git add -A`
-  skips one without a word, so a source file hidden by an ignore rule reaches
-  neither the index nor the commit.
-- `cargo clippy`, four times, refuses a lint, in every configuration the tree
-  builds.
+- **`p0`** runs `cargo fmt --check`, `check_source_headers`,
+  `scripts/check-comment-punctuation.sh`, `scripts/check-docs.sh`,
+  `scripts/check-rfcs.sh`, `scripts/check-commits.sh`, `cargo test --workspace`,
+  one `x86_64-unknown-none` kernel build, and the six ratchets.  The ratchets
+  are architecture fan-out, dependency layering, per-crate test counts, tracked
+  ignored files, ignored untracked files, and the absent list.  A workspace
+  build is not repeated here because `cargo test --workspace` compiles every
+  workspace member.
+- **`p1`** adds `cargo doc --workspace`, `cargo clippy` on the host and each
+  bare-metal target, and the aarch64 and riscv64 kernel builds.  CI runs this
+  static release tier.
+- **`p2`** adds `cargo xtask check --machine <machine>` for each machine with
+  an image and the x86_64 hotplug run.  A boot that does not print its required
+  lines is a failure.
+- **`p3`** adds the foreign judges.  Each `scripts/check-<format>-image.sh`
+  mounts a volume its own tool made and hands the result to that tool's
+  checker.
 
-The tiers below `p3` exist so the common case is fast: `p0` is formatting, the
-documents, the builds and the tests; `p1` adds the boot of every machine with an
-image; `p2` adds the five checks above it; `p3` adds clippy.
+Moving a check to a later tier does not make it optional or weaker.  A change
+that claims a release tier has to say which one it ran.
 
 `just --list` is the short form of the commands; the recipes are one line each
 and name the command they run.
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs `scripts/ci.sh` on every pull request.  It is a
-**subset** of the gate, and it says so rather than passing quietly: a runner
-that is not this tree's development host may have no QEMU and no `/dev/kvm`, so
-CI declines the boot and runs everything else, which is `VERIFY_NO_BOOT=1 sh
-scripts/verify.sh p3` plus `scripts/check-commits.sh` over the pull request's
-commits.
+`.github/workflows/ci.yml` runs `scripts/ci.sh` on every pull request.  It runs
+`sh scripts/verify.sh p1` plus `scripts/check-commits.sh` over the pull request
+commits, so it keeps the static release checks and leaves boot and foreign
+judges to the contributor's development host.
 
-Two rules follow from that shape, and both are why the workflow is work and a
-comment and nothing else:
+Two rules follow from that shape:
 
 - **The workflow defines nothing.**  It calls one script, and the script is in
   the tree where a contributor can run it.  A rule that exists only inside a
-  YAML file is a rule no local command reproduces, which is the drift
-  `AGENTS.md`'s "a rule that can be a gate belongs in a gate" argues against.
-- **A green CI is not the floor.**  The floor is `sh scripts/verify.sh p3` on
-  the development host, boot included.  A change is not ready for review until
-  that is green locally; CI repeats the part a machine without QEMU can repeat.
-
-When the boot is declined, the run says so:
-
-```
-verify[p3]: boot declined (VERIFY_NO_BOOT=1), this run did not start an image
-```
-
-That line is the difference between "the boot passed" and "the boot did not
-run", which is the one distinction a gate that boots has to keep visible.
+  YAML file is a rule no local command reproduces.
+- **A green CI is not a boot.**  CI does not start an image.  A release claim
+  that names `p2` or `p3` belongs to the development host where QEMU and the
+  foreign judge tools are installed.
 
 The commit message is checked by `scripts/check-commits.sh`, which is in the
 gate and in CI.  It applies `scripts/hooks/commit-msg` to every commit in the
@@ -129,7 +97,7 @@ Name the branch for the change: `futex-wake-key`, not `fix` or `my-work`.
 git switch -c futex-wake-key origin/master
 # work, commit
 git rebase --autosquash origin/master
-sh scripts/verify.sh p3
+sh scripts/verify.sh
 git push -u origin futex-wake-key
 ```
 
@@ -185,13 +153,13 @@ approval.
 
 ## Attribution
 
-Three roles, and they never cross: **people own the work, tools assist.**
+People own the work.  One trailer is required, and it is a person's.
 
 | Trailer | Names | Required | Form |
 | --- | --- | --- | --- |
 | `Signed-off-by:` | a person | on every commit | `Name <email>` |
 | `Co-authored-by:` | a person | one per human co-author | `Name <email>` |
-| `Assisted-by:` | a tool | when a tool wrote or shaped the change | `AGENT:MODEL [TOOLS]` |
+| `Assisted-by:` | a tool | optional | `AGENT:MODEL [TOOLS]` |
 
 `Signed-off-by:` is the Developer's Certificate of Origin, version 1.1
 ([`DCO`](DCO)): by adding it you state that you wrote the change, or have the
@@ -199,17 +167,25 @@ right to submit it, and that you submit it under this tree's licence.  `git
 commit -s` adds it.  A tool never signs, because a tool cannot make that
 statement.
 
-`Assisted-by:` has no address, because a tool has none, and it names the tool
-rather than the person driving it:
+Only `Signed-off-by:` is required.  This tree does not ask for a tool trailer on
+each commit: the AI tool statement is
+[`docs/contest/ai-usage.md`](docs/contest/ai-usage.md), it names the tools, their
+versions and the method, and one statement in one place is what the contest
+rules ask for.  RFC 0029 records why the per-commit trailer is not required; it
+came with the Protofire tree this one was copied from.
+
+A contributor who wants the per-commit note may add `Assisted-by:`.  It has no
+address, because a tool has none, and it names the tool rather than the person
+driving it:
 
 ```
-Assisted-by: Claude:claude-sonnet-4.5 coccinelle
-Assisted-by: Deepseek:Deepseek-V4.1-Flash-1017
+Assisted-by: Deepseek:Deepseek-V4.1-Flash
 ```
 
-A change a model drafted and a person read is assisted.  A change a person wrote
-and a formatter reformatted is not: `cargo fmt` and `clippy` are part of the
-build, not collaborators.
+When it is present it comes after the person who signed, never before.  A change
+a model drafted and a person read is assisted; a change a person wrote and a
+formatter reformatted is not, because `cargo fmt` and `clippy` are part of the
+build rather than collaborators.
 
 **Your contribution lands under this tree's licences.**  Code under Apache-2.0,
 prose under CC BY-SA 4.0, as [`NOTICE`](NOTICE) states.  There is no separate

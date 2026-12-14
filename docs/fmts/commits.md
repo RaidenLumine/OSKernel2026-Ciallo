@@ -251,10 +251,11 @@ single line.
 
 ## 6. Attribution trailers
 
-The trailer policy, which trailer names what, and the rule that the roles never
-cross, is specified in
+The trailer policy, which trailer names what, and the order they appear in, is
+specified in
 [`CONTRIBUTING.md`](../../CONTRIBUTING.md) and is not
-duplicated here. The complete form for an AI-assisted commit:
+duplicated here. The trailer block of a commit with a human co-author and a
+tool note:
 
 ```
 Fix ATA timeouts on cold boot
@@ -267,7 +268,10 @@ Assisted-by: Claude:claude-sonnet-4.5 coccinelle
 ```
 
 `Signed-off-by:` is the only one the hook requires, and `git commit -s` adds it.
-It is also the only one that must name a person.
+It is also the only one that must name a person.  A co-author is named when
+there is one.  `Assisted-by:` is optional here: the tool disclosure is
+[`docs/contest/ai-usage.md`](../contest/ai-usage.md), and RFC 0029 records why a
+note per commit is not required.
 
 ---
 
@@ -285,14 +289,12 @@ is still a title: no trailing full stop in any language's punctuation, and the
 summary is a command rather than a report of something already done (§1).  In
 English the first word is capitalised; Simplified Chinese has no case.
 
-A trailer line is not prose.  `Signed-off-by:` still names a person,
-`Assisted-by:` still names a tool, and the order in §6 still says who takes
-responsibility.  The `Assisted-by:` trailer is deliberately kept: the contest
-technical proposal requires an AI tool statement worth ten percent of the
-score, and the contest charter requires the tool name, version and usage
-method to be disclosed.  The trailers are the audit trail behind
-[`docs/contest/ai-usage.md`](../contest/ai-usage.md).  Removing them would make
-that required statement weaker without making the code any faster.
+A trailer line is not prose.  `Signed-off-by:` still names a person, and the
+order in §6 still says who takes responsibility, so a tool note never signs and
+never stands above the signature.  `Assisted-by:` is optional in this tree: the
+contest technical proposal scores one AI tool statement, which is
+[`docs/contest/ai-usage.md`](../contest/ai-usage.md), and RFC 0029 records why
+the per-commit trailer is not required as well.
 
 A comment and a document follow the same language choice now.  See
 `docs/fmts/comments.md` §1.
@@ -338,7 +340,8 @@ a fixup commit carries no `Signed-off-by:` unless you ask for one.
       the diff.
 - [ ] No body line starts with `#`.
 - [ ] `Signed-off-by:` present, naming a person, not a tool.
-- [ ] `Assisted-by:` present if a tool was involved; no role crossing.
+- [ ] No trailer crosses roles: a tool never signs, and `Assisted-by:` is
+      optional and, when written, comes after the signer.
 - [ ] The subject and the body prose are English.
 - [ ] `git log --oneline -1` reads as a sentence you would want to find later.
 

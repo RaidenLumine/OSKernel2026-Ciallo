@@ -30,13 +30,13 @@ scores separately.
 | aarch64 | `arch/aarch64` | `scripts/verify.sh` builds and boots it, all three baselines above | `CONTRIBUTING.md`, `docs/architecture.md`, `docs/status.md`, `docs/contest/design-and-analysis.md` | Keep |
 | riscv64 | `arch/riscv64` | `scripts/verify.sh` builds it, all three baselines above | `docs/status.md`, `docs/contest/design-and-analysis.md` | Keep, this is the scored path |
 
-Deleting `arch/x86_64` is not a directory removal. The p1 boot tier starts an
+Deleting `arch/x86_64` is not a directory removal. The p2 boot tier starts an
 x86_64 machine and runs a hotplug check against it, so `scripts/verify.sh`
 would need a replacement boot machine first. The architecture census in
 `scripts/arch-fanout-baseline.txt`, the dependency census in
 `scripts/layering.txt` and the test census in
 `scripts/crate-tests-baseline.txt` each record a count that would move. The
-same is true of `arch/aarch64`, whose boot is a separate p1 case.
+same is true of `arch/aarch64`, whose boot is a separate p2 case.
 
 ## Filesystem modules
 

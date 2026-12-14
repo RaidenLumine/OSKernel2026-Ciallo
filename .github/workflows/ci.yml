@@ -9,10 +9,10 @@
 # previous tree's overgrown `Makefile` needed a gate whose only job was checking
 # that its own recipes still agreed with each other.
 #
-# `scripts/ci.sh` declines the boot: a runner may have no QEMU and no `/dev/kvm`,
-# and the boot's own tier is `sh scripts/verify.sh p3` on the development host.
-# The script prints a line when it declines, so a green run here cannot be
-# mistaken for a run that started an image.
+# `scripts/ci.sh` runs the static release tier and does not reach the boot: a
+# runner may have no QEMU and no `/dev/kvm`.  The boot's own tier is `sh
+# scripts/verify.sh p2` on the development host, and the full tier with the
+# foreign judges is `p3`.
 
 name: ci
 

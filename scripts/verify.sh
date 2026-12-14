@@ -4,35 +4,32 @@
 #
 # ## The tiers
 #
-# p0 is what a change cannot land without: formatting, the whole workspace
-# built for the host, each machine's kernel built for its own target, and every
-# crate's tests.  It is fast because it does not boot anything.
+# p0 is the daily floor and the default.  It runs the format, document and
+# commit checks, every crate's tests, the ratchets, and one bare-metal build.
+# It is deliberately cheap enough to run on every change.
 #
-# p1 adds the boot: the image is built for x86_64, started under QEMU, and its
-# first console line is required.  A tree that compiles and never runs is a tree
-# whose boot path has not been exercised since the last change to it, and every
-# defect this project has found in its own boot path was found by a boot.
+# p1 is the static release tier.  It adds rustdoc, clippy in every configuration
+# the tree builds, and the remaining kernel target builds.  CI runs this tier.
 #
-# p2 is the ratchets: the architecture census (a `cfg(target_arch)` outside
-# `arch/` is a question the arch layer should be answering), the dependency
-# census, the per-crate test census, and the repository's own integrity.
+# p2 is the boot release tier.  It adds a QEMU boot of every machine with an
+# image and the x86_64 hotplug run.  A tree that compiles and never runs is a
+# tree whose boot path has not been exercised since the last change to it.
 #
-# p3 is the release floor.  It is p2 plus clippy in every configuration the
-# tree builds, host and target alike, it boots all three machines, and it runs
-# the foreign judges: one per format, each mounting a volume the format's own
-# tool made and handing the result to that tool's checker.
+# p3 is the full release tier.  It adds the foreign judges: one per format,
+# each mounting a volume the format's own tool made and handing the result to
+# that tool's checker.
 #
-# The previous tree learned this the expensive way: a gate nobody runs is a gate
-# that rots, and one that runs everything is a gate people learn to skip.  The
-# tiers are chosen so that the common case, a change to one crate, is answered
-# by p0 in seconds, and the release answer is one command.
+# RFC 0028 records why the expensive steps moved up.  A gate nobody runs is a
+# gate that rots, and a gate that always runs everything is a gate people learn
+# to skip.  The tiers keep every assertion; they only decide when it is asked.
 #
 # Usage:
-#   sh scripts/verify.sh            # p0
-#   sh scripts/verify.sh p1         # p0 + the boot
-#   VERIFY_TIER=p3 sh scripts/verify.sh
-#   VERIFY_NO_BOOT=1 sh scripts/verify.sh p3   # the floor without an image
-#   VERIFY_NO_JUDGES=1 sh scripts/verify.sh p3 # the floor without a foreign judge
+#   sh scripts/verify.sh            # p0, the daily floor
+#   sh scripts/verify.sh p1         # p0 + the static release checks
+#   sh scripts/verify.sh p2         # p1 + the boots
+#   sh scripts/verify.sh p3         # p2 + the foreign judges
+#   VERIFY_NO_BOOT=1 sh scripts/verify.sh p2   # the boot tier without an image
+#   VERIFY_NO_JUDGES=1 sh scripts/verify.sh p3 # the full tier without a judge
 
 set -eu
 
@@ -69,18 +66,18 @@ MACHINES="x86_64-unknown-none aarch64-unknown-none riscv64gc-unknown-none-elf"
 # whole AIA path implemented rather than verified.
 BOOTABLE_MACHINES="x86_64 aarch64 riscv64 riscv64-aia"
 
-# A caller can decline the boot, and the line p1 prints when it does is the
+# A caller can decline the boot, and the line p2 prints when it does is the
 # difference between "the boot passed" and "the boot did not run".  A gate that
 # boots has to keep that distinction visible: a log with no image in it and a
 # log with a passing image in it otherwise read the same, and the second is the
-# one a reader assumes.  `scripts/ci.sh` is the caller that sets this, because a
-# CI runner may have no QEMU and no `/dev/kvm`; a person on the development host
-# runs p3 without it.
+# one a reader assumes.  A runner without QEMU or `/dev/kvm` sets this; a
+# development host running the boot release tier does not.
 NO_BOOT="${VERIFY_NO_BOOT:-0}"
 
 # The foreign judges are declined the same way the boot is, and for the same
-# reason: they need tools a runner does not install.  The variable is read
-# here so `run_p3` can name it, and `scripts/ci.sh` is the caller that sets it.
+# reason: they need tools a runner does not install.  The variable is read here
+# so `run_p3` can name it.  CI does not reach p3, so no caller in this tree sets
+# it by default.
 NO_JUDGES="${VERIFY_NO_JUDGES:-0}"
 
 step() {
@@ -98,59 +95,58 @@ fail() {
 # coverage rather than a bare pass so a run that checked nothing cannot look
 # the same as one that checked everything.
 check_source_headers() {
-    path_ok=0
-    blank_ok=0
-    separated_ok=0
-    total=0
-    while IFS= read -r file; do
-        total=$((total + 1))
-        first=$(sed -n '1p' "$file")
-        if [ "$first" = "//! $file" ]; then
-            path_ok=$((path_ok + 1))
-        else
-            printf 'bad header path: %s (line 1 is "%s")\n' "$file" "$first" >&2
-        fi
-        second=$(sed -n '2p' "$file")
-        if [ "$second" = "//!" ]; then
-            blank_ok=$((blank_ok + 1))
-        else
-            printf 'bad header line 2: %s (expected a bare "//!", got "%s")\n' "$file" "$second" >&2
-        fi
-        third=$(sed -n '3p' "$file")
-        case "$third" in
-            "//!"*|"") ;;
-            *) printf 'bad header line 3: %s (expected a description line or the blank separator, got "%s")\n' "$file" "$third" >&2 ;;
-        esac
-        separated=0
-        line_no=3
-        while :; do
-            line=$(sed -n "${line_no}p" "$file")
-            case "$line" in
-                "//!"*) line_no=$((line_no + 1)) ;;
-                "") separated=1; break ;;
-                *) break ;;
-            esac
-        done
-        if [ "$separated" = 1 ]; then
-            separated_ok=$((separated_ok + 1))
-        else
-            printf 'header runs into the body: %s\n' "$file" >&2
-        fi
+    # One pass instead of four `sed` processes per file: the old loop cost three
+    # minutes on a warm tree, which was more than the rest of p0 together.  The
+    # rule it checks is unchanged.
+    #
     # `vendor/` is excluded, and the exclusion is the exception that proves the
     # rule rather than a hole in it.  The header rule is about **this tree's**
     # files: line 1 names the file's own path so a reader who finds it in
-    # isolation knows where it came from.  A vendored crate's source is not this
-    # tree's, it is cargo's, and its `.cargo-checksum.json` is a hash of the
-    # bytes: rewriting a vendored file's header makes cargo reject the source it
-    # cannot verify, so the exemption is what keeps the directory usable at all.
-    # The rule still fires on everything a contributor writes.
-    done <<EOF
-$(find . -name '*.rs' -not -path './target/*' -not -path './vendor/*' | sed 's|^\./||' | sort)
-EOF
-    printf 'check_source_headers: path=%d blank=%d separated=%d total=%d\n' \
-        "$path_ok" "$blank_ok" "$separated_ok" "$total"
-    [ "$path_ok" -eq "$total" ] && [ "$blank_ok" -eq "$total" ] \
-        && [ "$separated_ok" -eq "$total" ]
+    # isolation knows where it came from.  A vendored crate's source is cargo's,
+    # and its `.cargo-checksum.json` is a hash of the bytes: rewriting it would
+    # make cargo reject the source it cannot verify.
+    python3 - <<'PY'
+import os
+import sys
+
+path_ok = 0
+blank_ok = 0
+separated_ok = 0
+files = []
+for base, directories, names in os.walk("."):
+    directories[:] = [d for d in directories if d not in (".git", "target", "vendor")]
+    for name in names:
+        if name.endswith(".rs"):
+            files.append(os.path.join(base, name)[2:])
+
+for file in sorted(files):
+    with open(file, encoding="utf-8", errors="replace") as source:
+        lines = source.read().splitlines()
+    first = lines[0] if lines else ""
+    second = lines[1] if len(lines) > 1 else ""
+    third = lines[2] if len(lines) > 2 else ""
+    if first == "//! " + file:
+        path_ok += 1
+    else:
+        print(f'bad header path: {file} (line 1 is "{first}")', file=sys.stderr)
+    if second == "//!":
+        blank_ok += 1
+    else:
+        print(f'bad header line 2: {file} (expected a bare "//!", got "{second}")', file=sys.stderr)
+    if third and not third.startswith("//!"):
+        print(f'bad header line 3: {file} (expected a description line or the blank separator, got "{third}")', file=sys.stderr)
+    index = 2
+    while index < len(lines) and lines[index].startswith("//!"):
+        index += 1
+    if index < len(lines) and lines[index] == "":
+        separated_ok += 1
+    else:
+        print(f"header runs into the body: {file}", file=sys.stderr)
+
+total = len(files)
+print(f"check_source_headers: path={path_ok} blank={blank_ok} separated={separated_ok} total={total}")
+sys.exit(0 if path_ok == total and blank_ok == total and separated_ok == total else 1)
+PY
 }
 
 run_p0() {
@@ -195,42 +191,82 @@ run_p0() {
     sh scripts/check-commits.sh \
         || fail "a commit message breaks the rules in docs/fmts/commits.md"
 
-    # The same question one level in: a doc comment that names an item the
-    # crate does not have is a reader sent somewhere that is not there, and
-    # `cargo doc` is what knows.  It denies `rustdoc::broken_intra_doc_links`
-    # through `RUSTDOCFLAGS`, because a warning a run tolerates is a warning
-    # nobody reads.
-    step "cargo doc --workspace"
-    RUSTDOCFLAGS="-D warnings" cargo doc --offline --workspace --no-deps \
-        || fail "a doc comment links to an item the crate does not have"
-
-    step "cargo build --workspace"
-    cargo build --offline --workspace || fail "the workspace does not build"
-
-    for machine in $MACHINES; do
-        step "cargo build -p kernel --target $machine"
-        cargo build --offline -p kernel --target "$machine" \
-            || fail "the kernel does not build for $machine"
-    done
-
     step "cargo test --workspace"
     # `--workspace` runs each crate's own tests, which is the point of the
-    # crate split: a failure names the crate that caused it.
+    # crate split: a failure names the crate that caused it.  It also compiles
+    # every workspace member, so a separate host build would be a second mode
+    # answering the same question.
     cargo test --offline --workspace || fail "a crate's tests failed"
+
+    # One bare-metal build keeps the daily floor honest without paying for all
+    # three targets.  The other two join at p1; none is dropped.
+    step "cargo build -p kernel --target x86_64-unknown-none"
+    cargo build --offline -p kernel --target x86_64-unknown-none \
+        || fail "the kernel does not build for x86_64-unknown-none"
+
+    # The ratchets were p2 in the old layout.  They are cheap compared with a
+    # doc or clippy rebuild, and a census that only runs in a release tier is a
+    # census a contributor can break for weeks before anyone sees it.
+    step "scripts/check-arch-fanout.sh"
+    sh scripts/check-arch-fanout.sh || fail "an architecture gate outside arch/"
+
+    step "scripts/check-layering.sh"
+    sh scripts/check-layering.sh || fail "a dependency that crosses a layer upward"
+
+    step "scripts/check-crate-tests.sh"
+    sh scripts/check-crate-tests.sh || fail "a crate with no tests, or one whose tests fell"
+
+    step "scripts/check-repo-integrity.sh"
+    sh scripts/check-repo-integrity.sh \
+        || fail "an ignored file is tracked, or a product is"
+
+    step "scripts/check-ignored-files.sh"
+    sh scripts/check-ignored-files.sh \
+        || fail "an ignore rule hides a file that is not a build product"
+
+    step "scripts/check-absent-list.sh"
+    sh scripts/check-absent-list.sh \
+        || fail "docs/roadmap.md sizes a module as absent that this tree has"
 }
 
 run_p1() {
     run_p0
 
+    # The two checks that need a different compiler mode.  RFC 0028 moved them
+    # out of the daily floor because rustdoc and clippy each rebuild the
+    # workspace, but kept them in the static release tier because each has
+    # found a defect no other step here finds.
+    step "cargo doc --workspace"
+    RUSTDOCFLAGS="-D warnings" cargo doc --offline --workspace --no-deps \
+        || fail "a doc comment links to an item the crate does not have"
+
+    step "cargo clippy --workspace"
+    cargo clippy --offline --workspace --all-targets -- -D warnings \
+        || fail "clippy"
+
+    for machine in $MACHINES; do
+        step "cargo clippy -p kernel --target $machine"
+        cargo clippy --offline -p kernel --target "$machine" -- -D warnings \
+            || fail "clippy for $machine"
+    done
+
+    # p0 builds x86_64 once; the release answer builds every kernel the tree
+    # claims, so a machine that stopped compiling aarch64 or riscv64 cannot
+    # hide behind the daily floor.
+    for machine in aarch64-unknown-none riscv64gc-unknown-none-elf; do
+        step "cargo build -p kernel --target $machine"
+        cargo build --offline -p kernel --target "$machine" \
+            || fail "the kernel does not build for $machine"
+    done
+}
+
+run_p2() {
+    run_p1
+
     # Every machine whose image this tree can boot is booted here, not just the
-    # one whose console printed first.
-    #
-    # This is the rule the tree keeps relearning: a machine's boot is either
-    # exercised or it is not, and a machine that is only built has never had an
-    # instruction fetched from it.  aarch64 printed four lines and stopped after
-    # the heap, and a gate that booted only x86_64 called that green, so p1 now
-    # boots each machine that has an image, and riscv64 is added when it has
-    # one rather than when someone remembers.
+    # one whose console printed first.  aarch64 once printed four lines and
+    # stopped while a gate that booted only x86_64 called that green, so the
+    # boot tier names every machine with an image and every required line.
     if [ "$NO_BOOT" = "1" ]; then
         step "boot declined (VERIFY_NO_BOOT=1)"
         printf 'verify[%s]: boot declined (VERIFY_NO_BOOT=1), this run did not start an image\n' \
@@ -246,83 +282,18 @@ run_p1() {
                 --timeout 180 \
                 || fail "the $machine image did not print its required lines"
         done
-        # The unplug, and the device that comes back.
-        #
-        # Its own boot rather than a step of `check`, because it cannot be one:
-        # a removal during a boot compacts the block-device list under the
-        # programs that read it, and waiting for the boot's lines instead leaves
-        # a halted machine with no tick to drain the controller's event ring.
-        # Measured both ways; `tools/xtask/src/hotplug.rs` states it in full.
-        #
-        # Only the machine with an xHCI controller has a stick to pull, and only
-        # it has the bus.  The command answers an error on any other machine,
-        # which is why the loop names one rather than asking each in turn.
+        # The unplug, and the device that comes back.  It is its own boot
+        # because a removal during a boot compacts the block-device list under
+        # the programs that read it.  Measured both ways; `tools/xtask/src/hotplug.rs`
+        # states the reason in full.
         step "cargo xtask hotplug --machine x86_64"
         cargo run --offline --quiet -p xtask -- hotplug --machine x86_64 \
             || fail "the x86_64 machine did not survive an unplug and a re-insertion"
     fi
 }
 
-run_p2() {
-    run_p1
-
-    # The architecture census: a `target_arch` gate outside `arch/` is a place a
-    # fourth machine has to be taught, and nothing else in the build notices one.
-    step "scripts/check-arch-fanout.sh"
-    sh scripts/check-arch-fanout.sh || fail "an architecture gate outside arch/"
-
-    # The dependency census: every crate may name only the crates below it, and
-    # `scripts/layering.txt` is where the order is stated.  "No cycles" alone
-    # would be the weaker rule: an acyclic graph can still put the filesystem
-    # above the scheduler and be wrong in a way no compiler sees.
-    step "scripts/check-layering.sh"
-    sh scripts/check-layering.sh || fail "a dependency that crosses a layer upward"
-
-    # The test census: a crate the workspace builds and nothing runs is the
-    # crate split not paying for itself, and a test that disappeared is a defect
-    # that stopped being caught.
-    step "scripts/check-crate-tests.sh"
-    sh scripts/check-crate-tests.sh || fail "a crate with no tests, or one whose tests fell"
-
-    # The repository itself: a file that is ignored and tracked is one a reader
-    # misunderstands, and a committed build product is one a clone pays for.
-    # Neither is a defect a compiler or a boot can see.
-    step "scripts/check-repo-integrity.sh"
-    sh scripts/check-repo-integrity.sh || fail "an ignored file is tracked, or a product is"
-
-    # The other direction of the same question, and the one that had no answer:
-    # a file that is **not** tracked and is ignored.  `git add -A` skips one
-    # without a word, so a source file hidden by an ignore rule reaches neither
-    # the index nor the commit — which is how `.mailmap` was written, added, and
-    # absent from the commit whose message said it was added.
-    step "scripts/check-ignored-files.sh"
-    sh scripts/check-ignored-files.sh \
-        || fail "an ignore rule hides a file that is not a build product"
-
-    # The page's absent list, in the direction that matters: a module it sizes
-    # as "not in this tree" must still not be here.  The list answers a question
-    # "every level is done" invites and does not give, so a reader trusts it in
-    # place of doing the search; its first run found `layout` counted as absent
-    # while `fs/src/layout.rs` was implemented, which is the shape this exists
-    # for.  A tree that grows something the list does not name is not a failure:
-    # the list is what the old tree carried, and growing is the tree doing more.
-    step "scripts/check-absent-list.sh"
-    sh scripts/check-absent-list.sh \
-        || fail "docs/roadmap.md sizes a module as absent that this tree has"
-}
-
 run_p3() {
     run_p2
-
-    step "cargo clippy --workspace"
-    cargo clippy --offline --workspace --all-targets -- -D warnings \
-        || fail "clippy"
-
-    for machine in $MACHINES; do
-        step "cargo clippy -p kernel --target $machine"
-        cargo clippy --offline -p kernel --target "$machine" -- -D warnings \
-            || fail "clippy for $machine"
-    done
 
     # The foreign judges: one per format, each mounting a volume the format's
     # own tool made and handing the result to that tool's checker.
@@ -331,9 +302,9 @@ run_p3() {
     # one of them needs a tool this tree does not vendor -- `mkfs.exfat`,
     # `mkfs.btrfs`, `mke2fs`, `xorriso` -- so a tier that ran them would fail
     # on a machine that has no exfatprogs, and a gate that fails for a reason
-    # the tree cannot fix is a gate people stop reading.  p3 is the floor a
-    # contributor runs on the host where those tools are installed, and the
-    # next paragraph is what a host without them does.
+    # the tree cannot fix is a gate people stop reading.  p3 is the full release
+    # gate on a host where those tools are installed; the next paragraph is what
+    # a host without them does.
     #
     # `VERIFY_NO_JUDGES=1` declines them, the way `VERIFY_NO_BOOT=1` declines
     # the image, and it prints a line so a green run cannot be mistaken for a

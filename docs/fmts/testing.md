@@ -187,8 +187,8 @@ same tests needed the module graph and a boot.
 
 A test cannot exercise what happens on a machine: a page table, an MMIO write, a
 device's completion.  That is what `cargo xtask check --machine x86_64` is, and
-the gate requires it at `p1` and above.  A `p3` that never boots anything is a
-`p2` with a longer name, and both of this tree's recent runtime defects would
+the gate requires it at `p2` and above.  A `p2` that never boots anything is a
+`p1` with a longer name, and both of this tree's recent runtime defects would
 have passed one.
 
 Two habits, each of which cost a session before it was learned:
@@ -203,10 +203,11 @@ Two habits, each of which cost a session before it was learned:
 
 ### What the gate runs
 
-The tiers accumulate.  **`p0`** runs every crate on the host and builds the
-three kernels.  **`p1`** adds the boot on each machine that has an image, all
-three.  **`p2`** adds the censuses: architecture, dependencies, per-crate tests,
-repository integrity.  **`p3`** adds clippy in every configuration.
+The tiers accumulate.  **`p0`** runs every crate on the host, the ratchets and
+one bare-metal build.  **`p1`** adds rustdoc, clippy in every configuration and
+the other two kernel targets.  **`p2`** adds the boot on each machine that has
+an image and the hotplug run.  **`p3`** adds the foreign judges.  RFC 0028
+explains the split.
 
 ---
 

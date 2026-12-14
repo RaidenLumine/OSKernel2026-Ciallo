@@ -41,45 +41,42 @@ not a follow-up.
 ## The gate
 
 ```sh
-sh scripts/verify.sh p3
+sh scripts/verify.sh        # p0, the daily floor
+sh scripts/verify.sh p1     # the static release tier
+sh scripts/verify.sh p2     # the boot release tier
+sh scripts/verify.sh p3     # the full release tier
 ```
 
-The tiers accumulate: each one runs everything below it and adds its own.
+RFC 0028 moved the expensive steps up.  The tiers accumulate: each one runs
+everything below it and adds its own.  Moving a check never weakens it.
 
-- **`p0`**, formatting, the documents and their own invariants, every crate's
-  tests, the three kernels, and the commits in the range: each message against
-  the hook, and no merge commit, because `master` lands by fast-forward
-  (`scripts/check-commits.sh`).
-- **`p1`**, the boot: `cargo xtask check --machine <each machine with an
-  image>`.  A machine is a hardware description as well as an architecture: the
-  riscv64 image boots twice, once on a tree that names a PLIC and once
-  (`riscv64-aia`) on one that names an APLIC and an IMSIC.  A controller a boot
-  never found is a controller no gate has exercised, which is why the AIA nodes
-  live in the gate rather than in a measurement made by hand.  A caller can
-  decline the boot with `VERIFY_NO_BOOT=1`, which `scripts/ci.sh` does because a
-  runner may have no QEMU; the run then prints that it declined, so a green line
-  from a run that started nothing does not read like one that booted.
-- **`p2`**, five checks: architecture fan-out and layering (each a census with a
-  baseline), per-crate test counts, and the repository's own integrity in both
-  directions (nothing ignored is tracked, and nothing written is hidden by an
-  ignore rule).
-- **`p3`**, clippy in every configuration the tree builds, and the **foreign
-  judges**: `scripts/check-<format>-image.sh` for each of btrfs, ext4, fat32,
-  ntfs, iso9660, partition, exfat, xfs, erofs, f2fs and squashfs.  Each mounts
-  a volume that format's own tool made and hands the result to that tool's
+- **`p0`**, the daily floor: formatting, source headers, comment punctuation,
+  document citations, RFC invariants, commit messages, every crate's tests, the
+  six ratchets, and one bare-metal build.  It omits rustdoc and clippy because
+  each rebuilds the workspace in a different mode.
+- **`p1`**, the static release tier: rustdoc and clippy in every configuration
+  the tree builds, plus the two kernel targets `p0` does not build.  CI runs
+  this tier.
+- **`p2`**, the boot release tier: `cargo xtask check --machine <each machine
+  with an image>` and the x86_64 hotplug run.  A machine is a hardware
+  description as well as an architecture: the riscv64 image boots twice, once
+  on a tree that names a PLIC and once (`riscv64-aia`) on one that names an
+  APLIC and an IMSIC.  A caller can decline the boot with `VERIFY_NO_BOOT=1`;
+  the run then prints that it declined, so a green line from a run that started
+  nothing does not read like one that booted.
+- **`p3`**, the full release tier: the **foreign judges**
+  `scripts/check-<format>-image.sh` for each of btrfs, ext4, fat32, ntfs,
+  iso9660, partition, exfat, xfs, erofs, f2fs and squashfs.  Each mounts a
+  volume that format's own tool made and hands the result to that tool's
   checker, which is the only reading of a format that cannot be wrong in the
-  same way its fixtures are: `scripts/check-exfat-image.sh` found five defects
-  a suite that built its own fixtures through all of them, and the four most
-  recent -- xfs, erofs, f2fs and squashfs -- each found a layout the driver had
-  misread since it was written.  A caller can decline them with
-  `VERIFY_NO_JUDGES=1`, which `scripts/ci.sh` does because a runner installs no
-  `exfatprogs`; the run then prints that it declined them.
+  same way its fixtures are.  A caller can decline them with
+  `VERIFY_NO_JUDGES=1`; the run prints that it declined them.
 
-The gate requires the boot for a reason no other tier can cover: every runtime
-defect this tree has had would have passed a gate that never ran an image.  It
-boots every machine whose image exists, because the defect this rule was
-written for was aarch64 printing four lines and stopping while a gate that
-booted only x86_64 called it green.
+The boot remains a release claim no other tier can cover: every runtime defect
+this tree has had would have passed a gate that never ran an image.  It boots
+every machine whose image exists, because the defect this rule was written for
+was aarch64 printing four lines and stopping while a gate that booted only
+x86_64 called it green.
 
 `just --list` is the short form of the commands.  `just` is not part of the Rust
 toolchain and has to be installed once (`cargo install just`, or a distribution
@@ -160,7 +157,7 @@ machine.
 ## Boundaries
 
 ✅ **Always**: run `cargo fmt --all` before committing; end the message with
-`Signed-off-by:` and then `Assisted-by:`; write the safety argument at the
+`Signed-off-by:`; write the safety argument at the
 `unsafe` block it belongs to; keep a change's code, its gates and its documents
 in one commit.
 

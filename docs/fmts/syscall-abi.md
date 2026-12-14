@@ -798,7 +798,7 @@ Before requesting review of a syscall change, confirm each line:
       the commit message.
 - [ ] `cargo test -p abi` is green: the numbering, the count and the frozen
       boundary are pinned there.
-- [ ] `sh scripts/verify.sh p3` is green.
+- [ ] `sh scripts/verify.sh` is green.
 
 ---
 

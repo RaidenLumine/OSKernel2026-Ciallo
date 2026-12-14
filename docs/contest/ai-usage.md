@@ -7,17 +7,15 @@ and originality of the result.
 
 ## Tools and versions
 
-The commit history records an `Assisted-by:` trailer on each commit an AI tool
-helped with.  The trailer format is defined in `docs/fmts/commits.md` and the
-submission rule is described in `CONTRIBUTING.md`.  Counting those trailers
-gives the following tool and version list.
+This file is the statement.  It names each tool, its version, what the tool was
+used for, and how the work was reviewed.  It does not depend on the commit log:
+this tree does not require a tool trailer on every commit, and RFC 0029 records
+that decision.
 
-The trailers are retained even though the format rules now allow Chinese
-prose.  Section 8 of the contest charter requires the AI tool name, version,
-purpose and usage method to be stated in the design document, and the contest
-technical proposal makes the AI statement worth ten percent of the score.  The
-trailers are the audit trail behind that required statement, so removing them
-would weaken a scored deliverable without changing the kernel.
+The history does carry `Assisted-by:` trailers.  They come from the Protofire
+tree this one was copied from, and from the commits made while the earlier rule
+was in force.  They are kept as published, and they are where the versions below
+come from.
 
 - DeepSeek V4.1 Flash, in several version tags (Deepseek-V4.1-Flash,
   Deepseek-V4.1-Flash-1017, deepseek-flash, deepseek-v4-flash-0731).
@@ -47,17 +45,19 @@ code that implements them landed.
 ## Proportion and review
 
 There is no mechanical line-level measurement of AI generated text in this
-tree, so this statement does not claim one.  The measurable proxy is the
-commit trailer.  At the 102/102 documentation baseline it was 1616 trailer
-lines across 1604 commits, because some commits name more than one tool.  Later
-commits add trailers under the same rule.  That is a statement about how often
-a tool was involved, not about how many lines it wrote.  The count is a lower
-bound:
-the contest-hardening commits pushed while the runner image was being iterated
-were signed off but did not carry an `Assisted-by:` trailer, although they were
-drafted and reviewed in the same assisted workflow.  They are not normalised
-here because the commits are already published and rewriting them would need
-a separate, approved history change.
+tree, so this statement does not claim one.  The trailer count is the one number
+that exists: at the 102/102 documentation baseline the inherited history carried
+1616 `Assisted-by:` trailer lines across 1604 commits, because some commits name
+more than one tool.  That is a statement about how often a tool was involved,
+not about how many lines it wrote, and it describes that history rather than the
+work after it, because new commits carry the trailer only when the author adds
+one.
+
+The count is a lower bound either way.  The contest-hardening commits pushed
+while the runner image was being iterated were signed off without the trailer,
+although they were drafted and reviewed in the same assisted workflow.  They are
+not normalised here because the commits are already published and rewriting them
+would need a separate, approved history change.
 
 As an honest estimate from reviewing the history: roughly 70 percent of the
 Rust source was first drafted with AI assistance and then modified by the

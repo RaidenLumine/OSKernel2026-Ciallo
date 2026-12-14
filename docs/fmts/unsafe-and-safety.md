@@ -20,7 +20,7 @@ The rule is a gate: `[workspace.lints.clippy]` denies
 `undocumented_unsafe_blocks`, every crate opts in with `[lints] workspace =
 true`, and `cargo clippy --workspace --all-targets -- -D warnings`, the host
 half of the gate with the per-target halves beside it in
-`scripts/verify.sh p3`, refuses a block whose argument is not there.
+`scripts/verify.sh p1`, refuses a block whose argument is not there.
 
 It was not always.  This document once said the manifests denied that lint and
 that it reported zero, and **neither was true**: no manifest carried a `[lints]`
@@ -384,7 +384,7 @@ For every `unsafe` block in the diff:
 - [ ] MMIO accesses are volatile, correctly sized, and ordered where required.
 - [ ] No configuration gained an undocumented block
       (`cargo check --workspace-unsafe-comments`).
-- [ ] `sh scripts/verify.sh p3` is green.
+- [ ] `sh scripts/verify.sh p1` is green.
 
 ---
 

@@ -7,7 +7,7 @@
 # `scripts/hooks/commit-msg` is installed by hand and runs on `git commit`.  A
 # contributor who never installs it writes whatever they like, and until this
 # script existed nothing in the gate read `git log`: a commit message could
-# break every rule in `docs/fmts/commits.md` and `sh scripts/verify.sh p3`
+# break every rule in `docs/fmts/commits.md` while `sh scripts/verify.sh`
 # stayed green.  A rule that only a hook nobody installed enforces is a rule
 # with no gate behind it.
 #

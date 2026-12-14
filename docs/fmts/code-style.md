@@ -524,7 +524,7 @@ everyday code:
 - [ ] New architecture gates outside `arch/` carry the `fact:` or `gap:`
       reason §14 requires, and `sh scripts/check-arch-fanout.sh` is re-recorded
       if they move.
-- [ ] `sh scripts/verify.sh p3` is green.
+- [ ] `sh scripts/verify.sh` is green.
 
 ---
 

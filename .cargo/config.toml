@@ -81,7 +81,7 @@ rustflags = [
 # clone with an empty `CARGO_HOME` resolves and builds with no network at all.
 #
 # What this costs is 27 MiB and one directory of sources that nobody reads.
-# What it buys is that `sh scripts/verify.sh p3` means the same thing on a
+# What it buys is that every `sh scripts/verify.sh` tier means the same thing on a
 # machine that has never seen this tree, which is the only version of the gate
 # a contributor can trust.  Re-run `cargo vendor --versioned-dirs vendor` and
 # commit the result when a dependency changes; `cargo` names the crates whose

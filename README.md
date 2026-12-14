@@ -66,15 +66,15 @@ format each kind of file is written in, and `MAINTAINERS` says who reviews what.
 ## The gate
 
 ```sh
-sh scripts/verify.sh p3
+sh scripts/verify.sh
 ```
 
-`p0` is formatting, every crate's tests, and the three kernels.  `p1` adds the
-boot, of every machine that has an image, not just the first one whose console
-printed, and each machine's own claims: x86_64's disk write-back, aarch64's
-interrupt delivered through its controller.  `p2` adds three censuses,
-the architecture gates, the dependency layering, and the per-crate test counts.
-`p3` adds clippy in every configuration.
+That is `p0`, the daily floor: formatting, document and commit checks, every
+crate's tests, the ratchets, and one bare-metal build.  `p1` adds rustdoc,
+clippy in every configuration and the remaining kernel targets.  `p2` adds the
+boot of every machine that has an image, not just the first one whose console
+printed, and each machine's own claims.  `p3` adds the foreign judges.  RFC
+0028 records why the expensive steps moved out of the default.
 
 A census is a ratchet: it records a number, refuses growth, and refuses a
 baseline row that no longer describes the tree.  Meeting one by recording a new

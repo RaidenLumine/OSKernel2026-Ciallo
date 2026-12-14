@@ -977,7 +977,7 @@ something about the ten that is true, not because it argues for a cut:
   `mkfs.erofs` with `dump.erofs`, `mkfs.f2fs` with `fsck.f2fs`, and
   `mksquashfs` with `unsquashfs`.  `scripts/check-partition-image.sh` proves
   the partition table rather than a format, so it is not counted here.  All
-  ten run in `verify.sh`'s p3 floor behind eleven ignored tests; a host
+  ten run in `verify.sh`'s p3 full release tier behind eleven ignored tests; a host
   without the tools declines them with `VERIFY_NO_JUDGES=1`, the way it can
   decline a boot.
 

@@ -109,4 +109,5 @@ at 64 while the per-process number space is a heap table, which is how
 caused.  `docs/rfcs/0026-serve-the-linux-user-abi.md` records the ABI decision.
 
 `docs/contest/ai-usage.md` records the AI tools used and how they were used.
-`sh scripts/verify.sh p3` is the gate a change has to pass.
+`sh scripts/verify.sh` is the daily gate a change has to pass; `p2` and `p3`
+are the release tiers with boots and foreign judges.

@@ -5249,8 +5249,8 @@ roadmap keeps, measured again:
   checks both files' answers.  Unknown namespaces are skipped rather than
   guessed, and a basic inode still has no ID to follow.
 
-All ten judges run in `verify.sh`'s p3 floor; a host without the tools
-declines them with `VERIFY_NO_JUDGES=1`.
+All ten judges run in `verify.sh`'s p3 full release tier; a host without the
+tools declines them with `VERIFY_NO_JUDGES=1`.
 
 ## x86_64
 

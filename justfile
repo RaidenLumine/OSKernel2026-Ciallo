@@ -104,7 +104,7 @@ run-riscv64-aia:
 check-riscv64-aia:
     cargo run --offline --quiet -p xtask -- check --machine riscv64-aia
 
-# The gate.  `just verify` is p0; `just verify p3` is the release floor.
+# The gate.  `just verify` is p0, the daily floor; `just verify p3` is the full release tier.
 verify tier="p0":
     sh scripts/verify.sh {{tier}}
 
