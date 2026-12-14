@@ -5665,7 +5665,8 @@ the second hart is up.
 ## LoongArch 64（共享内核移植，验证中）
 
 LoongArch 已经走 `arch/loongarch64` 的共享内核路线，不再依赖单独的
-`kernel-la` syscall handler。修复在 `la-fix` 分支上，尚未合并回 `master`。
+`kernel-la` syscall handler。修复在 `la-impl` 分支上（原 `la-fix`，2026-12-14
+线性化后已推送），尚未合并回 `master`。
 
 **basic 组实测（2026-12-14）。** 官方 basic 程序放在本地 EXT4 盘上，LA 与 RV 都
 打印 32 个 START 和 32 个 END，guest 自己关机（`QEMU_EXIT=0`），LA 在 QEMU
@@ -5707,7 +5708,7 @@ external interrupt；启动阶段的 timer 自检由 `tick::bring_up()` 读倒�
 **等待语义。** `wait_for_a_wakeup()` 打开中断、执行 `idle 0`、再关中断。已经
 pending 的中断会在开中断与 `idle` 之间被处理，直接返回就要多等一次，所以 trap
 路径把落在这段区域内的中断返回地址移到区域末尾，与 Linux 的做法相同。这里原来是
-20,000 次的有界自旋，理由是 `IDLE 0` 曾停在 `waits=1`；在仍带自旋的 `1fe18e2e`
+20,000 次的有界自旋，理由是 `IDLE 0` 曾停在 `waits=1`；在仍带自旋的 `a154a676`
 上换回 `idle 0` 没有复现该现象，早期停住的原因未查明。`wait_one_turn()` 另有
 123 轮上限，条件一直不成立时耗尽会打印 probe 名字。
 

@@ -230,7 +230,7 @@ moves an interrupt that landed in that region to the region's end, as Linux's
 
 A bounded spin of 20,000 turns stood here first, because boots had been seen to
 stop at `waits=1` with `IDLE 0`.  That stop was not reproduced: on commit
-`1fe18e2e`, which still had the spin, putting `idle 0` back boots to the end on
+`a154a676`, which still had the spin, putting `idle 0` back boots to the end on
 QEMU 10.0.2.  Nor does leaving the region unguarded hang, even with the wait
 delayed until the timer is pending, because the scheduler's tick ends it one
 slice later.  The guard removes that delay; it is not the repair of a deadlock,
@@ -384,7 +384,7 @@ The branch is complete only when each of the following has been observed:
    and on the official one.  The boot-on p3 tier must
    also be green before merge.
 
-State on 2026-12-14, on branch `la-fix`:
+State on 2026-12-14, on branch `la-impl` (then named `la-fix`):
 
 - Items 1 to 4 are observed.  All 32 basic programs print both markers on the
   shared kernel, and the guest powers itself off.

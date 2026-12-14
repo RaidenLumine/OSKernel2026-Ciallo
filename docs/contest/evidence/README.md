@@ -1,7 +1,7 @@
 # Basic group logs and score
 
 Two serial logs and the judge's answer for them, taken on 2026-12-14 from
-commit `c050fc08` of `la-fix`.
+commit `8ffac66e` of `la-impl`.
 
 | File | Machine | Markers | QEMU exit | Score |
 |------|---------|---------|-----------|-------|
