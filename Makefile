@@ -10,9 +10,8 @@
 # `kernel-rv` and `kernel-la` are the same shared kernel built for two
 # targets.  The LoongArch image boots the virt machine, finds the virtio
 # block device on PCI, mounts the runner's EXT4 volume and enters native
-# test ELFs through a syscall trap.  It is still being scored: the local
-# basic baseline is 64/102, not the RISC-V result, which docs/status.md
-# states rather than hides.
+# test ELFs through a syscall trap.  What each image has been measured to run
+# is in docs/status.md.
 #
 # Usage:
 #   make all             build both kernels

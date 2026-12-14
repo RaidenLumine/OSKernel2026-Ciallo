@@ -20,9 +20,10 @@ kernel, filesystem and virtio drivers are the same crates the other three
 architectures use.  On QEMU's LoongArch virt machine it finds the virtio
 block function on PCI, assigns its BAR, mounts the runner's EXT4 image and
 loads native LoongArch ELFs into user mode.  Its xtask machine contract passes
-31 required boot lines under the contest image's QEMU 10.0.2.  The local full
-basic baseline is 64/102 with 21 of 32 `END` markers, so the remaining work is
-ABI- and syscall-shaped rather than bring-up.
+31 required boot lines under the contest image's QEMU 10.0.2 and under 10.2.2.
+On a local EXT4 disk with the published image's features, `metadata_csum`
+among them, all 32 official basic programs
+reach their `END` marker; `docs/status.md` states what that does not cover.
 [RFC 0027](../rfcs/0027-bring-up-a-loongarch64-machine.md) records the
 measured decisions and the evidence.
 

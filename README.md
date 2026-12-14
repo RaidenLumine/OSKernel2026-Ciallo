@@ -122,9 +122,11 @@ middle-west and south China regional track.
   it finds the virtio block device on PCI, mounts the runner's EXT4 image,
   loads native LoongArch ELFs and reaches user mode.  The official QEMU's
   `xtask check --machine loongarch64` passes all 31 required boot lines.
-  The local full basic baseline is 64/102 with 21 of 32 `END` markers, so
-  this is verified bring-up still being scored, not a claim of parity with
-  RISC-V's 102/102.
+  On a local EXT4 disk holding the official basic programs, all 32 print
+  their `START` and `END` markers and the guest powers itself off, on QEMU
+  10.0.2 and 10.2.2 alike.  That counts markers; it is not a score.  It holds
+  on a disk with the published contest image's EXT4 features, `metadata_csum`
+  among them, and `e2fsck` finds nothing wrong with the disk afterwards.
   [RFC 0027](docs/rfcs/0027-bring-up-a-loongarch64-machine.md) records the
   decisions, evidence and remaining work.
 - Demo video: not yet published.  The Baidu Netdisk share link and extraction

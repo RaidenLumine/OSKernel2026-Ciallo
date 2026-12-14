@@ -26,8 +26,8 @@ real scoring gap rather than an acceptable limit.
 
 The first placeholder test produced zero `START` and zero `END` markers under
 `qemu-system-loongarch64` 10.0.2.  The branch has since reached
-`kernel/src/contest.rs`, native ELF entry and 21 of 32 `END` markers locally;
-the 64/102 baseline is still below RISC-V's 102/102.  A machine that never
+`kernel/src/contest.rs`, native ELF entry and all 32 `END` markers locally.
+A machine that never
 reaches the contest scanner cannot run a test point, whatever the RISC-V side
 has already proved.
 

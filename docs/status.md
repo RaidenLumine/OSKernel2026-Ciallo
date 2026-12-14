@@ -5666,7 +5666,12 @@ the second hart is up.
 
 LoongArch 已经走 `arch/loongarch64` 的共享内核路线，不再依赖单独的
 `kernel-la` syscall handler。当前仍在 `la-impl` 分支验证，不能据此宣称 32 点
-满分或合并完成；用户态已经能执行原生 ELF，但测试点语义仍在逐项收敛。
+满分或合并完成。
+
+**basic 组实测（2026-12-14）。** 官方 basic 程序放在本地 EXT4 盘上，LA 与 RV 都
+打印 32 个 START 和 32 个 END，guest 自己关机（`QEMU_EXIT=0`），LA 在 QEMU
+10.0.2 与 10.2.2 下结果相同。这是标记计数，不是评分。盘的 EXT4 特性与官方发布的
+镜像一致，包括 `metadata_csum` 与 `64bit`；不带 `metadata_csum` 的盘结果相同。
 
 **测试结果写回磁盘。** 最后一个测试程序退出后，`contest::sync_volume()` 把缓存写回
 磁盘，然后才关机；此前程序建的文件在关机时全部丢失，磁盘一个字节都没变。补上之后
