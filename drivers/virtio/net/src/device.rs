@@ -505,8 +505,13 @@ impl VirtioNet {
     }
 
     /// Collect the frames the card has written into posted buffers.
+    ///
+    /// A completion this refuses is replaced here: nothing is handed up for
+    /// it, so [`VirtioNet::receive_frame`] never learns that its buffer was
+    /// spent, and the ring would be one shorter after every bad frame.
     fn drain_receive(&self) -> usize {
         let mut taken = 0;
+        let mut refused = 0;
         loop {
             let completion = {
                 let mut queue = self.receive.lock();
@@ -540,12 +545,14 @@ impl VirtioNet {
                 // believed.
                 *self.health.lock() = Health::Degraded;
                 taken += 1;
+                refused += 1;
                 continue;
             }
             if !header::is_plain(&posted.buffer[..header::HEADER_LEN]) {
                 // An offload this driver never negotiated.
                 *self.health.lock() = Health::Degraded;
                 taken += 1;
+                refused += 1;
                 continue;
             }
             let frame_len = length - header::HEADER_LEN;
@@ -553,6 +560,9 @@ impl VirtioNet {
             frame_bytes.extend_from_slice(&posted.buffer[header::HEADER_LEN..length]);
             self.delivered.lock().push(frame_bytes);
             taken += 1;
+        }
+        for _ in 0..refused {
+            let _ = self.post_receive_buffer();
         }
 
         let mut queue = self.receive.lock();
@@ -629,6 +639,13 @@ mod tests {
     use crate::device::TRANSMIT_QUEUE;
     use crate::device::VirtioNet;
     use crate::features::VIRTIO_NET_F_MAC;
+
+    /// How far the card's view of memory is from the driver's.
+    ///
+    /// The card takes this off every descriptor, so one that carried the
+    /// driver's own pointer fails every test that moves a frame, and not only
+    /// the boot of the one machine whose kernel runs in a translated window.
+    const BUS_OFFSET: u64 = 1 << 60;
 
     /// A card that records what the driver asked it to do, and services the
     /// two queues when the doorbell rings.
@@ -756,7 +773,13 @@ mod tests {
             let addresses = self.addresses_for(queue)?;
             // SAFETY: the descriptor table is the driver's and `index` is one
             // the driver allocated.
-            Some(unsafe { *((addresses.descriptors as *const WireDescriptor).add(index as usize)) })
+            let mut descriptor =
+                unsafe { *((addresses.descriptors as *const WireDescriptor).add(index as usize)) };
+            descriptor.address = descriptor
+                .address
+                .checked_sub(BUS_OFFSET)
+                .expect("a descriptor names a bus address");
+            Some(descriptor)
         }
 
         /// Service the transmit queue the way a card does.
@@ -894,6 +917,10 @@ mod tests {
 
         fn notify_offset(&self, _queue: u16) -> u16 {
             0
+        }
+
+        fn dma_address(&self, virtual_address: u64) -> u64 {
+            virtual_address + BUS_OFFSET
         }
 
         fn notify(&self, _queue: u16) {
@@ -1161,6 +1188,38 @@ mod tests {
             "the frame was not handed up"
         );
         assert_eq!(net.health(), crate::device::Health::Degraded);
+    }
+
+    /// A completion the driver refuses still gives the card its buffer back.
+    ///
+    /// The refused frame's buffer is spent like any other.  A driver that only
+    /// replaced the ones it handed up would lose a slot to every bad frame,
+    /// and a card whose ring has emptied drops what comes next in silence.
+    #[test]
+    fn a_refused_frame_does_not_cost_the_ring_a_buffer() {
+        let card = RecordingCard::new(2, alloc::vec![8, 8]);
+        let net = VirtioNet::new(card.clone()).expect("bring up");
+        net.post_receive_buffer().expect("post");
+
+        let head = card
+            .next_available(RECEIVE_QUEUE, &card.receive_consumed)
+            .expect("posted");
+        card.publish_completion(
+            RECEIVE_QUEUE,
+            head,
+            crate::header::HEADER_LEN as u32,
+            &card.receive_used,
+        );
+        let mut buffer = [0_u8; crate::device::RECEIVE_BUFFER_LEN];
+        assert_eq!(net.receive_frame(&mut buffer).expect("drained"), None);
+
+        let frame = alloc::vec![0xCD_u8; 60];
+        card.deliver(&frame);
+        assert_eq!(
+            net.receive_frame(&mut buffer).expect("drained"),
+            Some(frame.len()),
+            "the next good frame had a buffer to land in"
+        );
     }
 
     /// A frame the device never wrote is not handed up as an empty one.

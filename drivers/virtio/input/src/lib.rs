@@ -237,7 +237,9 @@ impl VirtioInput {
             let bytes: alloc::boxed::Box<[u8; EVENT_SIZE]> =
                 alloc::boxed::Box::new([0u8; EVENT_SIZE]);
             let descriptor = match queue.allocate(Descriptor {
-                address: bytes.as_ptr() as u64,
+                // The device writes here by DMA, so the descriptor names the
+                // address the device sees and not the driver's pointer.
+                address: self.transport.dma_address(bytes.as_ptr() as u64),
                 length: EVENT_SIZE as u32,
                 flags: DESC_F_WRITE,
                 next: 0,
@@ -296,7 +298,7 @@ impl VirtioInput {
                 let bytes: alloc::boxed::Box<[u8; EVENT_SIZE]> =
                     alloc::boxed::Box::new([0u8; EVENT_SIZE]);
                 let posted = self.queue.lock().allocate(Descriptor {
-                    address: bytes.as_ptr() as u64,
+                    address: self.transport.dma_address(bytes.as_ptr() as u64),
                     length: EVENT_SIZE as u32,
                     flags: DESC_F_WRITE,
                     next: 0,
@@ -331,6 +333,112 @@ mod tests {
     //! boot's own line names.
 
     use super::*;
+
+    use core::sync::atomic::AtomicU8;
+    use core::sync::atomic::Ordering;
+
+    use virtio_core::queue::DeviceAddresses;
+
+    /// How far the keyboard's view of memory is from the driver's.
+    const BUS_OFFSET: u64 = 1 << 60;
+
+    /// A keyboard that fills the buffers the driver posts, reaching each by
+    /// the bus address its descriptor names.
+    struct FakeKeyboard {
+        status: AtomicU8,
+        rings: Mutex<Option<DeviceAddresses>>,
+        completed: Mutex<u16>,
+    }
+
+    impl FakeKeyboard {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                status: AtomicU8::new(0),
+                rings: Mutex::new(None),
+                completed: Mutex::new(0),
+            })
+        }
+
+        /// Complete the next posted buffer with one key press.
+        fn press(&self, code: u16) {
+            const DEPTH: usize = QUEUE_DEPTH as usize;
+            let rings = self.rings.lock().expect("the queue was programmed");
+            let mut completed = self.completed.lock();
+            let slot = *completed as usize % DEPTH;
+            // SAFETY: the rings are the driver's own and outlive this call, the
+            // slot is inside the depth the driver was told, and the buffer is
+            // one it posted for the device to write eight bytes into.
+            unsafe {
+                let head = *((rings.available as *const u16).add(2 + slot));
+                let descriptor = (rings.descriptors as *const u8).add(head as usize * 16);
+                let address = core::ptr::read_unaligned(descriptor as *const u64)
+                    .checked_sub(BUS_OFFSET)
+                    .expect("a descriptor names a bus address");
+                let event = address as *mut u16;
+                core::ptr::write_unaligned(event, event_kind::KEY);
+                core::ptr::write_unaligned(event.add(1), code);
+                core::ptr::write_unaligned(event.add(2) as *mut u32, 1);
+                let element = (rings.used as *mut u32).add(1 + slot * 2);
+                core::ptr::write_unaligned(element, head as u32);
+                core::ptr::write_unaligned(element.add(1), EVENT_SIZE as u32);
+                *completed = completed.wrapping_add(1);
+                core::ptr::write_volatile((rings.used as *mut u16).add(1), *completed);
+            }
+        }
+    }
+
+    const QUEUE_DEPTH: u16 = 16;
+
+    impl Transport for FakeKeyboard {
+        fn device_features(&self) -> u64 {
+            virtio_core::features::VIRTIO_F_VERSION_1
+        }
+        fn set_driver_features(&self, _features: u64) {}
+        fn read_status(&self) -> u8 {
+            self.status.load(Ordering::Relaxed)
+        }
+        fn write_status(&self, status: u8) {
+            self.status.store(status, Ordering::Relaxed);
+        }
+        fn queue_count(&self) -> u16 {
+            1
+        }
+        fn max_queue_size(&self, _index: u16) -> u16 {
+            QUEUE_DEPTH
+        }
+        fn configure_queue(&self, _index: u16, size: u16) -> u16 {
+            size
+        }
+        fn set_queue_addresses(&self, _index: u16, addresses: DeviceAddresses) {
+            *self.rings.lock() = Some(addresses);
+        }
+        fn enable_queue(&self, _index: u16) {}
+        fn notify_offset(&self, _queue: u16) -> u16 {
+            0
+        }
+        fn notify(&self, _queue: u16) {}
+        fn read_device_config_dword(&self, _offset: u64) -> u32 {
+            0
+        }
+        fn dma_address(&self, virtual_address: u64) -> u64 {
+            virtual_address + BUS_OFFSET
+        }
+    }
+
+    /// Both places a buffer is posted name it by its bus address: the eight at
+    /// bring-up, and the replacement each drain puts back.  The ninth press is
+    /// the first one that lands in a replacement.
+    #[test]
+    fn a_key_reaches_a_first_buffer_and_a_replacement() {
+        let keyboard = FakeKeyboard::new();
+        let input = VirtioInput::new(keyboard.clone()).expect("bring up");
+        for press in 0..POSTED_BUFFERS as u16 + 1 {
+            keyboard.press(KEY_A + press);
+            let mut seen = None;
+            assert_eq!(input.drain(|event| seen = Some(event.code)), 1);
+            assert_eq!(seen, Some(KEY_A + press));
+        }
+    }
 
     /// The event is eight bytes, and its halves are little-endian in the
     /// order the specification writes them: type, code, value.

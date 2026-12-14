@@ -168,20 +168,14 @@ pub fn on_program_exit(pid: u32) {
 #[cfg(not(target_os = "none"))]
 pub fn on_program_exit(_pid: u32) {}
 
-/// The order in which the boot asks for a virtio block device.
+/// Ask the memory-mapped bus for the disk, and PCI only when it has none.
 ///
 /// MMIO first because that is what the runner's RISC-V image attaches; PCI
 /// second because that is what a `-device virtio-blk-pci` machine answers.
-/// The order is a fact of the boot's policy, not a machine test, which is why
-/// it lives here and is tested on a host.  Only the test reads the names, so
-/// the constant is not compiled into a boot that already says the same thing
-/// in the scan below.
-#[cfg(test)]
-const DISCOVERY_ORDER: [&str; 2] = ["virtio-mmio", "pci"];
-
-#[cfg(test)]
-fn discovery_order() -> [&'static str; 2] {
-    DISCOVERY_ORDER
+/// The second question is not asked when the first is answered: bringing a
+/// PCI function up resets it, so a probe is not a free look.
+fn first_disk<T>(mmio: impl FnOnce() -> Option<T>, pci: impl FnOnce() -> Option<T>) -> Option<T> {
+    mmio().or_else(pci)
 }
 
 /// Mount the runner's volume and walk its test scripts and programs.
@@ -195,7 +189,7 @@ pub fn mount_and_scan(namespace: &mut fs::MountTable) {
     // choice is driven by the machine's answers rather than by its name: the
     // runner's RISC-V image uses MMIO, LoongArch's `-device virtio-blk-pci`
     // uses PCI, and a machine with neither reports the volume absent.
-    let transport = crate::virtio_mmio::find_block().or_else(|| {
+    let transport = first_disk(crate::virtio_mmio::find_block, || {
         #[cfg(target_os = "none")]
         {
             crate::devices::find_block_transport()
@@ -378,19 +372,24 @@ fn report_group_end() {
 
 #[cfg(test)]
 mod discovery_tests {
-    use super::discovery_order;
+    use super::first_disk;
 
     /// MMIO stays first: the runner's RISC-V image attaches its disk that
-    /// way, and a PCI-first probe would change which disk it mounts.
+    /// way, and a PCI probe beside it would reset a function nobody asked for.
     #[test]
-    fn mmio_is_probed_first() {
-        assert_eq!(discovery_order()[0], "virtio-mmio");
+    fn a_disk_on_mmio_leaves_pci_alone() {
+        let found = first_disk(
+            || Some("mmio"),
+            || panic!("PCI was probed although MMIO had the disk"),
+        );
+        assert_eq!(found, Some("mmio"));
     }
 
     /// PCI is the fallback: this is the branch a `-device virtio-blk-pci`
     /// machine, including the LoongArch bring-up, takes.
     #[test]
-    fn pci_is_the_fallback() {
-        assert_eq!(discovery_order()[1], "pci");
+    fn a_machine_with_no_mmio_disk_is_asked_about_pci() {
+        assert_eq!(first_disk(|| None, || Some("pci")), Some("pci"));
+        assert_eq!(first_disk::<&str>(|| None, || None), None);
     }
 }

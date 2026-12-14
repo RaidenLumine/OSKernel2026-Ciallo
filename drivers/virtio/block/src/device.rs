@@ -643,6 +643,13 @@ mod tests {
     use abi::Error;
     use block::BlockDevice;
 
+    /// How far the device's view of memory is from the driver's.
+    ///
+    /// The device takes this off every descriptor, so one that carried the
+    /// driver's own pointer fails every request here, and not only the boot of
+    /// the one machine whose kernel runs in a translated window.
+    const BUS_OFFSET: u64 = 1 << 60;
+
     /// A transport over a byte array: the device a host test can drive.
     ///
     /// It answers the register reads the driver makes, records the writes, and
@@ -751,7 +758,15 @@ mod tests {
                     let slot = (taken as usize) & (queue_size - 1);
                     let head = { *available_ring.add(slot) } as usize;
 
-                    let header = { *descriptors.add(head) };
+                    let read_descriptor = |index: usize| {
+                        let mut descriptor = { *descriptors.add(index) };
+                        descriptor.address = descriptor
+                            .address
+                            .checked_sub(BUS_OFFSET)
+                            .expect("a descriptor names a bus address");
+                        descriptor
+                    };
+                    let header = read_descriptor(head);
                     let request_type = core::ptr::read_unaligned(header.address as *const u32);
                     let sector_value = core::ptr::read_unaligned(
                         (header.address as *const u8).add(8) as *const u64,
@@ -781,7 +796,7 @@ mod tests {
                         if descriptor.flags & DESC_F_NEXT == 0 {
                             break;
                         }
-                        let next = { *descriptors.add(descriptor.next as usize) };
+                        let next = read_descriptor(descriptor.next as usize);
                         links.push(next);
                         descriptor = next;
                     }
@@ -900,6 +915,10 @@ mod tests {
 
         fn notify_offset(&self, _queue: u16) -> u16 {
             0
+        }
+
+        fn dma_address(&self, virtual_address: u64) -> u64 {
+            virtual_address + BUS_OFFSET
         }
 
         fn notify(&self, _queue: u16) {
