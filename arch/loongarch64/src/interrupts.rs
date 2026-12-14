@@ -66,7 +66,7 @@ fn set_ie(value: bool) {
         };
         core::arch::asm!(
             "csrwr {value}, 0x0",
-            value = in(reg) next,
+            value = inout(reg) next => _,
             options(nomem, nostack, preserves_flags)
         );
     }

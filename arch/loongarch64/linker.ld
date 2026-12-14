@@ -64,6 +64,10 @@ SECTIONS
 
     __kernel_end = .;
 
+    /* The low bank of RAM ends at 256 MiB whatever `-m` says, and devices
+     * start there.  A heap or pool grown past it would hand out registers. */
+    ASSERT(__kernel_end <= 0x9000000010000000, "the kernel outgrew low RAM")
+
     /DISCARD/ : {
         *(.comment)
         *(.eh_frame*)

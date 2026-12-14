@@ -42,6 +42,9 @@ pub const CCA_UNCACHED: u64 = 0 << 4;
 pub const GLOBAL: u64 = 1 << 6;
 pub const WRITABLE: u64 = 1 << 8;
 pub const PAGE_NUMBER_SHIFT: u64 = 12;
+/// The physical page number inside an entry: bits 12 up to the machine's
+/// 48-bit physical address.  The permission bits above it are not address.
+const PAGE_NUMBER_MASK: u64 = ((1 << 48) - 1) & !((1 << PAGE_NUMBER_SHIFT) - 1);
 pub const NO_READ: u64 = 1 << 61;
 pub const NO_EXECUTE: u64 = 1 << 62;
 
@@ -64,18 +67,15 @@ pub(crate) fn entry_physical(address: usize) -> u64 {
 
 /// The address a page-table *reader* must use.
 ///
-/// A table entry names a physical page.  The kernel dereferences table entries
-/// through its direct window, so a non-leaf entry has to come back as a
-/// pointer.  A leaf is different: its address is the physical frame a validator
-/// or a `read` handler asks for, and converting that to a virtual pointer
-/// would report a frame no allocator owns.
-pub(crate) fn entry_address(word: u64, level: Level) -> usize {
-    let physical = word & !((1u64 << PAGE_NUMBER_SHIFT) - 1);
-    if level == Level::Leaf {
-        physical as usize
-    } else {
-        crate::virtual_address(physical) as usize
-    }
+/// A table entry names a physical page, and the kernel names the same page by
+/// its pointer into the direct window.  That holds at every level: a directory
+/// is dereferenced through the pointer, and a leaf's frame is compared,
+/// counted, copied and freed by the pointer the frame allocator handed out.
+/// Encoding and decoding are therefore inverses, and the physical number stays
+/// inside the entry.
+pub(crate) fn entry_address(word: u64) -> usize {
+    let physical = word & PAGE_NUMBER_MASK;
+    crate::virtual_address(physical) as usize
 }
 
 pub fn encode_at(entry: Entry, level: Level) -> u64 {
@@ -131,7 +131,7 @@ pub fn decode(word: u64, level: Level) -> Entry {
     let is_leaf = level == Level::Leaf || (word & VALID != 0 && word & LEAF_BITS != 0);
     if !is_leaf {
         return Entry {
-            address: entry_address(word, level),
+            address: entry_address(word),
             permissions: Permissions::KERNEL_READ_WRITE,
             is_leaf: false,
             present: true,
@@ -140,7 +140,7 @@ pub fn decode(word: u64, level: Level) -> Entry {
     if word & VALID == 0 {
         return Entry::default();
     }
-    let address = entry_address(word, level);
+    let address = entry_address(word);
     Entry {
         address,
         permissions: Permissions {
@@ -203,13 +203,12 @@ impl Default for Windows {
     }
 }
 
-/// Device registers live below RAM on the virt machine.  Mark the whole
-/// bottom of the physical map uncached, exactly as the tree's memory node
-/// leaves it out.  The kernel's tables use these windows to choose a PTE's
-/// cache attribute.
+/// Device registers live in the hole between the virt machine's two RAM banks.
+/// The kernel's tables use this window to choose a PTE's cache attribute, so
+/// it has to cover every register and no RAM.
 pub fn device_windows() -> Windows {
     let mut windows = Windows::new();
-    windows.push(0, crate::boot::RAM_END);
+    windows.push(crate::boot::LOW_RAM_END, crate::boot::HIGH_RAM_START);
     windows
 }
 
@@ -269,7 +268,9 @@ unsafe extern "C" {
 #[cfg(target_os = "none")]
 unsafe fn configure_walker() {
     let refill = core::ptr::addr_of!(tlb_refill_entry) as usize;
-    // SAFETY: all five writes are to read/write CSRs with immediate operands;
+    // `csrwr` **exchanges**: the register it writes from comes back holding the
+    // CSR's old value, so every operand is declared as overwritten.
+    // SAFETY: all five writes are to this CPU's own translation CSRs, and
     // `refill` names this image's assembly refill handler.
     unsafe {
         core::arch::asm!(
@@ -278,11 +279,11 @@ unsafe fn configure_walker() {
             "csrwr {size}, 0x10",
             "csrwr {stlb}, 0x1e",
             "csrwr {refill}, 0x88",
-            pwcl = in(reg) PWCL_4K_4LEVELS,
-            pwch = in(reg) PWCH_4K_4LEVELS,
-            size = in(reg) TLBIDX_PS_4K,
-            stlb = in(reg) STLBPS_4K,
-            refill = in(reg) refill,
+            pwcl = inout(reg) PWCL_4K_4LEVELS => _,
+            pwch = inout(reg) PWCH_4K_4LEVELS => _,
+            size = inout(reg) TLBIDX_PS_4K => _,
+            stlb = inout(reg) STLBPS_4K => _,
+            refill = inout(reg) refill => _,
             options(nostack)
         );
     }
@@ -306,13 +307,17 @@ pub unsafe fn install(table: usize) -> bool {
         return false;
     }
     // SAFETY: the caller promises the table is complete and aligned.  PGDL and
-    // PGDH take physical PFNs, not the DMW1 pointer the kernel holds.
+    // PGDH take physical PFNs, not the DMW1 pointer the kernel holds.  Each
+    // gets its own register: `csrwr` leaves the old PGDL in the first, and a
+    // second write from that register would give the high half the **previous**
+    // root.
     unsafe {
         core::arch::asm!(
-            "csrwr {root}, 0x19",
-            "csrwr {root}, 0x1a",
+            "csrwr {low}, 0x19",
+            "csrwr {high}, 0x1a",
             "invtlb 0, $r0, $r0",
-            root = in(reg) crate::physical_address(table as u64),
+            low = inout(reg) crate::physical_address(table as u64) => _,
+            high = inout(reg) crate::physical_address(table as u64) => _,
             options(nostack)
         );
     }
@@ -356,7 +361,6 @@ mod tests {
         assert_ne!(word & WRITABLE, 0);
         assert_ne!(word & PLV_USER, 0);
         assert_eq!(word & NO_EXECUTE, 0);
-        assert_eq!(decode(word, Level::Leaf).address, 0x1234_5000);
         assert!(decode(word, Level::Leaf).permissions.user);
     }
 
@@ -364,6 +368,36 @@ mod tests {
     fn a_device_page_is_uncached() {
         let entry = Entry::page(0x1fe0_0000, Permissions::DEVICE);
         assert_eq!(encode(entry, Level::Leaf) & CCA_CACHED, 0);
+    }
+
+    /// The device window is the hole between the machine's two RAM banks.
+    ///
+    /// The addresses are QEMU's own device tree's: RAM at 0 for 256 MiB and
+    /// again from 2 GiB, and the UART, the ECAM and the BAR window between.
+    #[test]
+    fn the_device_window_covers_the_devices_and_no_ram() {
+        let windows = device_windows();
+        let is_device = |address: usize| {
+            windows
+                .as_slice()
+                .iter()
+                .any(|&(start, end)| (start..end).contains(&address))
+        };
+        for ram in [0, 0x0020_0000, 0x0fff_f000, 0x8000_0000] {
+            assert!(!is_device(ram), "{ram:#x} is RAM");
+        }
+        let (ecam, ecam_length) = crate::boot::pcie_ecam_window().expect("has an ECAM");
+        let (bars, bars_length) = crate::boot::pcie_memory_window().expect("has a BAR window");
+        assert_eq!((ecam, ecam_length), (0x2000_0000, 0x0800_0000));
+        for device in [
+            0x1fe0_01e0,
+            ecam,
+            ecam + ecam_length - 1,
+            bars as usize,
+            (bars + bars_length - 1) as usize,
+        ] {
+            assert!(is_device(device), "{device:#x} is a device");
+        }
     }
 
     #[test]
@@ -378,10 +412,16 @@ mod tests {
         assert_eq!(decode(word, Level::Third).address, 0x9000_0000_4000_0000);
     }
 
+    /// The frame allocator, the copy-on-write marks and the copy itself all
+    /// name a frame by the pointer the allocator handed out.  A leaf that came
+    /// back as a bare physical number was a frame none of them had heard of:
+    /// `fork` was refused as out of memory, and a page that was unmapped never
+    /// went back to the pool.
     #[test]
-    fn a_leaf_decodes_back_to_its_physical_frame() {
+    fn a_leaf_decodes_back_to_the_pointer_it_was_made_from() {
+        let pointer = crate::virtual_address(0x0c9b_5000) as usize;
         let entry = Entry::page(
-            0x1234_5000,
+            pointer,
             Permissions {
                 writable: false,
                 executable: true,
@@ -390,8 +430,9 @@ mod tests {
             },
         );
         let word = encode(entry, Level::Leaf);
-        assert_eq!(decode(word, Level::Leaf).address, 0x1234_5000);
-        // A leaf's PFN is physical, not the DMW1 pointer the kernel uses.
-        assert_ne!(word & crate::DMW1_BASE, crate::DMW1_BASE);
+        // The walker reads a physical page number, never the direct window.
+        assert_eq!(word & 0x0000_ffff_ffff_f000, 0x0c9b_5000);
+        assert_eq!(word & crate::DMW1_BASE, 0);
+        assert_eq!(decode(word, Level::Leaf).address, pointer);
     }
 }

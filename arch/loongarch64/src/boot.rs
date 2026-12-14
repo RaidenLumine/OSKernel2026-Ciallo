@@ -20,18 +20,22 @@
 /// Where QEMU places the flattened device tree, in the cached direct window.
 const DEVICE_TREE_ADDRESS: usize = 0x9000_0000_0010_0000;
 
-/// The PCIe ECAM window, as the machine's device tree reports it.
+/// The PCIe ECAM window, as the machine's device tree reports it: the `reg` of
+/// `pcie@20000000`, 128 MiB, which is 128 buses.
 const ECAM_BASE: usize = 0x2000_0000;
-const ECAM_LENGTH: usize = 0x1000_0000;
+const ECAM_LENGTH: usize = 0x0800_0000;
 /// Where the host bridge hands BARs out, in physical addresses.
 const PCI_MEMORY_BASE: u64 = 0x4000_0000;
 const PCI_MEMORY_LENGTH: u64 = 0x4000_0000;
-/// Where this machine's RAM starts, for the device/cache split.
-/// The end of the RAM the tree describes, as the boundary below which
-/// addresses are device registers and above which they are ordinary memory.
-/// The machine's RAM begins at zero, so the first window is empty and the
-/// second begins here; 512 MiB is the runner's `-m` value.
-pub(crate) const RAM_END: usize = 0x2000_0000;
+/// Where the low bank of RAM ends.
+///
+/// QEMU's virt machine splits RAM in two: `memory@0` is 256 MiB whatever `-m`
+/// says, and the rest is `memory@80000000`.  The kernel image, its heap and its
+/// frame pool are all linked into the low bank.
+pub(crate) const LOW_RAM_END: usize = 0x1000_0000;
+/// Where the high bank of RAM starts.  Everything between the two banks is a
+/// device: the UART, the ECAM and the BAR window.
+pub(crate) const HIGH_RAM_START: usize = 0x8000_0000;
 
 /// Whether the tree at the fixed address is usable.  A pointer the loader did
 /// not leave is not a different machine's register convention here: the tree
