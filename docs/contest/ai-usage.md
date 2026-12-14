@@ -14,8 +14,9 @@ that decision.
 
 The history does carry `Assisted-by:` trailers.  They come from the Protofire
 tree this one was copied from, and from the commits made while the earlier rule
-was in force.  They are kept as published, and they are where the versions below
-come from.
+was in force.  They are kept as published.  The list below is maintained here by
+the author; the inherited trailers are one source for it, not a generator,
+because a new commit carries one only when the author chooses to add it.
 
 - DeepSeek V4.1 Flash, in several version tags (Deepseek-V4.1-Flash,
   Deepseek-V4.1-Flash-1017, deepseek-flash, deepseek-v4-flash-0731).

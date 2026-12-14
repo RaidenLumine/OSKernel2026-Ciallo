@@ -254,8 +254,8 @@ single line.
 The trailer policy, which trailer names what, and the order they appear in, is
 specified in
 [`CONTRIBUTING.md`](../../CONTRIBUTING.md) and is not
-duplicated here. The trailer block of a commit with a human co-author and a
-tool note:
+duplicated here. The trailer block of a commit with a human co-author and,
+written by choice, a tool note:
 
 ```
 Fix ATA timeouts on cold boot
@@ -340,8 +340,8 @@ a fixup commit carries no `Signed-off-by:` unless you ask for one.
       the diff.
 - [ ] No body line starts with `#`.
 - [ ] `Signed-off-by:` present, naming a person, not a tool.
-- [ ] No trailer crosses roles: a tool never signs, and `Assisted-by:` is
-      optional and, when written, comes after the signer.
+- [ ] `Co-authored-by:` names each human co-author.  `Assisted-by:` is optional,
+      names a tool, never signs, and comes after the signer when written.
 - [ ] The subject and the body prose are English.
 - [ ] `git log --oneline -1` reads as a sentence you would want to find later.
 

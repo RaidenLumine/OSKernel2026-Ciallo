@@ -153,12 +153,13 @@ approval.
 
 ## Attribution
 
-People own the work.  One trailer is required, and it is a person's.
+People own the work.  `Signed-off-by:` is on every commit, `Co-authored-by:` is
+added for each human co-author, and `Assisted-by:` is the author's choice.
 
 | Trailer | Names | Required | Form |
 | --- | --- | --- | --- |
 | `Signed-off-by:` | a person | on every commit | `Name <email>` |
-| `Co-authored-by:` | a person | one per human co-author | `Name <email>` |
+| `Co-authored-by:` | a person | when there is a human co-author | `Name <email>` |
 | `Assisted-by:` | a tool | optional | `AGENT:MODEL [TOOLS]` |
 
 `Signed-off-by:` is the Developer's Certificate of Origin, version 1.1
@@ -167,12 +168,12 @@ right to submit it, and that you submit it under this tree's licence.  `git
 commit -s` adds it.  A tool never signs, because a tool cannot make that
 statement.
 
-Only `Signed-off-by:` is required.  This tree does not ask for a tool trailer on
-each commit: the AI tool statement is
+`Signed-off-by:` is the requirement.  This tree does not ask for a tool trailer
+on each commit: the AI tool statement is
 [`docs/contest/ai-usage.md`](docs/contest/ai-usage.md), it names the tools, their
 versions and the method, and one statement in one place is what the contest
-rules ask for.  RFC 0029 records why the per-commit trailer is not required; it
-came with the Protofire tree this one was copied from.
+rules ask for.  RFC 0029 records why the tool trailer is not required; the
+convention came with the Protofire tree this one was copied from.
 
 A contributor who wants the per-commit note may add `Assisted-by:`.  It has no
 address, because a tool has none, and it names the tool rather than the person
