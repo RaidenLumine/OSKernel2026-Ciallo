@@ -78,6 +78,7 @@ pub(crate) fn serve_linux(
         abi::linux::WAIT4 => return serve_wait4(call, frame, native),
         abi::linux::DUP2 => return serve_dup2(call, frame, native),
         abi::linux::CLOSE => return serve_close(call, frame, native),
+        abi::linux::BRK => return serve_brk(call, frame, native),
         _ => {}
     }
 
@@ -201,12 +202,12 @@ fn reshape(number: usize, native_number: SyscallNumber, call: CallFrame) -> Call
             // Linux `lseek(fd, offset, whence)` is already the native shape.
             [a[0], a[1], a[2], 0, 0, 0]
         }
-        SyscallNumber::Brk | SyscallNumber::Close | SyscallNumber::Dup => {
+        SyscallNumber::Close | SyscallNumber::Dup => {
             // The contest libc's `__syscall1` writes only `a0`; `a1..a5` keep
-            // whatever the previous call left there.  Native `Brk`, `Close`
-            // and `Dup` insist their trailing words are zero, so a program
-            // that merely queried `brk(0)` or duplicated a descriptor was
-            // refused with EINVAL.  Clear the tail the libc never set.
+            // whatever the previous call left there.  Native `Close` and
+            // `Dup` insist their trailing words are zero, so a program that
+            // merely duplicated a descriptor was refused with EINVAL.  Clear
+            // the tail the libc never set.
             [a[0], 0, 0, 0, 0, 0]
         }
         SyscallNumber::Munmap | SyscallNumber::Dup2 => {
@@ -451,6 +452,56 @@ fn serve_close(call: CallFrame, frame: &mut arch::Context, native: NativeServe) 
         super::stdout_alias::remove(pid, number);
     }
     outcome
+}
+
+/// Answer Linux `brk(addr)`.
+fn serve_brk(call: CallFrame, frame: &mut arch::Context, native: NativeServe) -> CallOutcome {
+    move_break(call.arguments[0], |requested| {
+        // Native `Brk` insists its trailing words are zero, and the libc's
+        // `__syscall1` writes only `a0`.
+        let call = CallFrame {
+            number: SyscallNumber::Brk as usize,
+            arguments: [requested, 0, 0, 0, 0, 0],
+            resume: call.resume,
+        };
+        native(call, frame)
+    })
+}
+
+/// Move the break through `native`, and answer the break Linux would.
+///
+/// Linux `brk` never answers an errno: a break that cannot be had is answered
+/// with the one the program still holds, and the libc compares the two.
+fn move_break(requested: usize, mut native: impl FnMut(usize) -> CallOutcome) -> CallOutcome {
+    let current = match native(0) {
+        CallOutcome::Return(value) if !abi::syscall::is_error_status(value) => value,
+        other => return translate_outcome(other),
+    };
+    let requested = complete_break(requested, current);
+    if requested == 0 {
+        return CallOutcome::Return(current);
+    }
+    match native(requested) {
+        CallOutcome::Return(value) if abi::syscall::is_error_status(value) => {
+            CallOutcome::Return(current)
+        }
+        other => other,
+    }
+}
+
+/// Put back the upper half of a break the contest libc cut to an `int`.
+///
+/// That libc declares `int brk(void *)`, so a program asks for `brk(0) + 64`
+/// with the sign-extended low half of the answer.  Programs live above
+/// `USER_BASE`, where no address reads as a sign-extended `int`, so such a word
+/// can only be a cut one; and a window never crosses a 4 GiB boundary, so its
+/// upper half is the current break's.
+fn complete_break(requested: usize, current: usize) -> usize {
+    const LOW: usize = u32::MAX as usize;
+    if requested == 0 || requested as i32 as isize as usize != requested {
+        return requested;
+    }
+    (current & !LOW) | (requested & LOW)
 }
 
 /// Answer Linux `pipe2(pipefd, flags)`.
@@ -1045,6 +1096,53 @@ mod tests {
         assert_eq!(file[48..56], 3u64.to_le_bytes());
         let directory = statx_record(abi::fs::FILE_KIND_DIRECTORY, 0);
         assert_eq!(directory[28..30], 0o040_755u16.to_le_bytes());
+    }
+
+    /// A break the contest libc cut to an `int` is completed from the break the
+    /// kernel holds; a whole address, and the query, are left alone.
+    #[test]
+    fn a_truncated_break_is_completed() {
+        let current = crate::address_space::USER_BASE + 0x4000_4000;
+        assert_eq!(complete_break(0x4000_4040, current), current + 64);
+        // Bit 31 set: the libc's sign extension fills the upper half with ones.
+        let high = crate::address_space::USER_BASE + 0x8000_4000;
+        assert_eq!(complete_break(0xFFFF_FFFF_8000_4040, high), high + 64);
+        assert_eq!(complete_break(current + 64, current), current + 64);
+        assert_eq!(complete_break(0, current), 0);
+    }
+
+    /// The three calls the official `brk` program makes, through a libc that
+    /// answers an `int`, and Linux's answer to a break that cannot be had.
+    #[test]
+    fn brk_grows_for_a_libc_that_answers_an_int() {
+        const START: usize = crate::address_space::USER_BASE + 0x4000_4000;
+        let held = core::cell::Cell::new(START);
+        // `AddressSpace::set_break`'s answers, with the window's end close by.
+        let native = |requested: usize| {
+            if requested == 0 {
+                return CallOutcome::Return(held.get());
+            }
+            if requested < held.get() || requested > START + 0x1000 {
+                return CallOutcome::Return(abi::syscall::encode_error(abi::Error::OutOfMemory));
+            }
+            held.set(requested);
+            CallOutcome::Return(requested)
+        };
+        let brk = |address: usize| match move_break(address, native) {
+            CallOutcome::Return(value) => value,
+            _ => panic!("brk did not return"),
+        };
+        let libc_brk = |address: usize| brk(address) as i32 as isize as usize;
+
+        let before = libc_brk(0);
+        libc_brk(before + 64);
+        let after = libc_brk(0);
+        assert_eq!(after, before + 64);
+        libc_brk(after + 64);
+        assert_eq!(libc_brk(0), after + 64);
+
+        assert_eq!(brk(START + 0x2000), START + 128);
+        assert_eq!(brk(START), START + 128);
     }
 
     /// A successful native answer is not touched: a byte count a program

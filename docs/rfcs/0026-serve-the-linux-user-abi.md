@@ -111,7 +111,7 @@ argument reshape written beside it):
 | 64 | `write(fd, buf, len)` | `Write(6)` | arguments already in native order; stdout `fd 1` is served by a serial branch |
 | 56 | `openat(dirfd, path, flags, mode)` | `OpenAt(32)` | translate Linux `O_*` to native flags, clear the mode argument the native handler requires to be zero |
 | 57 | `close(fd)` | `Close(7)` | none |
-| 214 | `brk(addr)` | `Brk(92)` | none |
+| 214 | `brk(addr)` | `Brk(92)` | an address the libc cut to an `int` gets its upper half back from the current break; a refused break answers the current one, never an errno |
 | 215 | `munmap(addr, len)` | `Munmap(68)` | none |
 | 222 | `mmap(addr, len, prot, flags, fd, off)` | `Mmap(67)` | drop `fd` and `off`, which native mmap requires to be zero |
 | 93 | `exit(code)` | `Exit(3)` | none |
