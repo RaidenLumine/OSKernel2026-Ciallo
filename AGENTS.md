@@ -157,7 +157,6 @@ machine.
 ## Boundaries
 
 ✅ **Always**: run `cargo fmt --all` before committing; end the message with
-✅ **Always**: run `cargo fmt --all` before committing; end the message with
 `Signed-off-by:`; declare AI tools in `docs/contest/ai-usage.md`; write the
 safety argument at the `unsafe` block it belongs to; keep a change's code, its
 gates and its documents in one commit.
