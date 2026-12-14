@@ -15,8 +15,9 @@
  * 11 needs entry 75.  A 64-entry table made that interrupt land in the code
  * after the table with the user's stack pointer, which faulted before the
  * program ran a single instruction.  Every exception lands in `trap_entry`, which
- * saves all 32 registers plus ERA/PRMD/ESTAT/BADV into a 288-byte frame,
- * passes the exception code to Rust, and restores the frame before `ertn`.
+ * builds a 288-byte frame with all 32 registers plus ERA/PRMD/ESTAT/BADV on a
+ * kernel stack, passes that frame and the exception code to Rust, and restores
+ * from the same frame before `ertn`.
  */
 
 .section .text.boot, "ax"
@@ -66,145 +67,135 @@ exception_vectors:
     .endr
 
 /* One entry for every vector.  ESTAT's ECODE names the exception; the
-   dispatcher receives it as the second argument. */
+   dispatcher receives it as the second argument.
+
+   LoongArch switches no stack and saves no register on an exception, so the
+   entry decides where the frame goes, and PRMD.PPLV, which the hardware set
+   before the first instruction here, is what it decides from:
+
+   - From a program, `$sp` is a ring-3 pointer the kernel must not write
+     through.  The frame goes at the top of `trap_stack`, which is empty: a
+     program runs only after every earlier handler has returned or has handed
+     its frame to the task that resumes.
+   - From the kernel, `$sp` is already a kernel stack and somebody's frames are
+     live on it.  The new frame goes directly below them.
+
+   The second case is not rare.  A sleeping program's `nanosleep` waits for its
+   wake **inside** the handler, on `trap_stack`, with interrupts on.  This entry
+   used to restart at `trap_stack_top` and fill one global frame whatever was
+   interrupted, so the timer that ended the sleep wrote over the waiting
+   handler's return address and over the frame it was about to resume from, and
+   the kernel returned to address zero.
+
+   KS0 and KS1 (CSR 0x30 and 0x31) hold `$sp` and `$t0` while the entry has no
+   register of its own.  They need no nesting: the hardware clears CRMD.IE when
+   it takes an exception, the entry touches only the direct-mapped kernel
+   stack, and both are consumed before Rust can turn interrupts back on. */
 .global trap_entry
 trap_entry:
-    /* `$t0` is `$r12`.  The frame pointer has to go somewhere before the
-       first save can use it, so stash the incoming `$r12` in KS0, which
-       Linux reserves for exception entry (CSR 0x30).  Without this the
-       `la.local` below would overwrite the user's `$r12` *before* its slot
-       is stored, and the slot would hold the frame address instead.
-       `$t1` is `$r13` and is still intact when the loop of stores below
-       writes its slot; only then may it carry ERA/ESTAT. */
-    csrwr $t0, 0x30
-    csrwr $t1, 0x31
-    /* Now `$t0`/`$t1` are free: clear CRMD.IE before any other register is
-       touched, so no second trap can arrive while the single global frame
-       is being filled.  `andi` takes an unsigned 12-bit immediate here, so
-       the mask needs a full register.  `ertn` restores the previous IE from
-       the saved PRMD.PIE.  Both scratch registers are reloaded from KS0/KS1
-       before their own slots are stored below. */
-    csrrd $t0, 0x0
-    li.w $t1, -5
-    and $t0, $t0, $t1
-    csrwr $t0, 0x0
+    csrwr $sp, 0x30
+    csrwr $t0, 0x31
+    csrrd $t0, 0x1
+    andi $t0, $t0, 3
+    bnez $t0, 1f
+    csrrd $sp, 0x30
+    b 2f
+1:  la.local $sp, trap_stack_top
+2:  addi.d $sp, $sp, -288
+
+    /* `$r3` is `$sp` and `$r12` is `$t0`; their real values are in KS0/KS1. */
+    st.d $zero, $sp, 0
+    st.d $r1, $sp, 8
+    st.d $r2, $sp, 16
+    st.d $r4, $sp, 32
+    st.d $r5, $sp, 40
+    st.d $r6, $sp, 48
+    st.d $r7, $sp, 56
+    st.d $r8, $sp, 64
+    st.d $r9, $sp, 72
+    st.d $r10, $sp, 80
+    st.d $r11, $sp, 88
+    st.d $r13, $sp, 104
+    st.d $r14, $sp, 112
+    st.d $r15, $sp, 120
+    st.d $r16, $sp, 128
+    st.d $r17, $sp, 136
+    st.d $r18, $sp, 144
+    st.d $r19, $sp, 152
+    st.d $r20, $sp, 160
+    st.d $r21, $sp, 168
+    st.d $r22, $sp, 176
+    st.d $r23, $sp, 184
+    st.d $r24, $sp, 192
+    st.d $r25, $sp, 200
+    st.d $r26, $sp, 208
+    st.d $r27, $sp, 216
+    st.d $r28, $sp, 224
+    st.d $r29, $sp, 232
+    st.d $r30, $sp, 240
+    st.d $r31, $sp, 248
     csrrd $t0, 0x30
-    csrrd $t1, 0x31
-    la.local $t0, exception_frame
+    st.d $t0, $sp, 24
+    csrrd $t0, 0x31
+    st.d $t0, $sp, 96
 
-    st.d $r1, $t0, 8
-    st.d $r2, $t0, 16
-    st.d $r3, $t0, 24
-    st.d $r4, $t0, 32
-    st.d $r5, $t0, 40
-    st.d $r6, $t0, 48
-    st.d $r7, $t0, 56
-    st.d $r8, $t0, 64
-    st.d $r9, $t0, 72
-    st.d $r10, $t0, 80
-    st.d $r11, $t0, 88
-    st.d $r12, $t0, 96
-    st.d $r13, $t0, 104
-    st.d $r14, $t0, 112
-    st.d $r15, $t0, 120
-    st.d $r16, $t0, 128
-    st.d $r17, $t0, 136
-    st.d $r18, $t0, 144
-    st.d $r19, $t0, 152
-    st.d $r20, $t0, 160
-    st.d $r21, $t0, 168
-    st.d $r22, $t0, 176
-    st.d $r23, $t0, 184
-    st.d $r24, $t0, 192
-    st.d $r25, $t0, 200
-    st.d $r26, $t0, 208
-    st.d $r27, $t0, 216
-    st.d $r28, $t0, 224
-    st.d $r29, $t0, 232
-    st.d $r30, $t0, 240
-    st.d $r31, $t0, 248
-
-    /* ERA, PRMD, ESTAT and BADV.  The machine's own code from ESTAT tells
-       the dispatcher which vector arrived. */
-    csrrd $t1, 0x6
-    st.d $t1, $t0, 256
-    csrrd $t1, 0x1
-    st.d $t1, $t0, 264
-    csrrd $t1, 0x5
-    st.d $t1, $t0, 272
-    /* ECODE lives in ESTAT bits 16-21, not in BADV.  Extract it from ESTAT
-       into the argument register before reading BADV, or a syscall arrives at
-       the dispatcher with BADV's unrelated high bits as its code. */
-    srli.d $a1, $t1, 16
+    /* ERA, PRMD, ESTAT and BADV.  ECODE lives in ESTAT bits 16-21. */
+    csrrd $t0, 0x6
+    st.d $t0, $sp, 256
+    csrrd $t0, 0x1
+    st.d $t0, $sp, 264
+    csrrd $t0, 0x5
+    st.d $t0, $sp, 272
+    srli.d $a1, $t0, 16
     andi $a1, $a1, 0x3f
-    csrrd $t1, 0x7
-    st.d $t1, $t0, 280
+    csrrd $t0, 0x7
+    st.d $t0, $sp, 280
 
-    /* Restore the real incoming `$r12` from KS0 into its slot; the store at
-       offset 96 above wrote the frame pointer.  `$t1` is `$r13`, whose own
-       slot is already saved, so it is free as the load destination. */
-    csrrd $t1, 0x30
-    st.d $t1, $t0, 96
-
-    /* LoongArch does not switch stacks on an exception.  A trap from a
-       program arrives with the program's `$sp`, and the dispatcher's frame
-       would be written through a ring-3 pointer (the observed BADV 0xc244).
-       Use a dedicated kernel stack for the handler; the saved `$r3` slot is
-       restored below, so a trap from ring 0 keeps its own stack too. */
-    la.local $sp, trap_stack_top
-
-    move $a0, $t0
+    move $a0, $sp
     bl loongarch64_trap_dispatch
 
-    /* One restore path, whatever the handler wrote into the frame.  ERA and
-       PRMD are consumed before any GPR reload: `$t2` is `$r10`, so doing this
-       after `ld.d $r10` would overwrite the restored user register with the
-       ERA and then with PRMD. */
-    la.local $t0, exception_frame
-    ld.d $t2, $t0, 256
-    csrwr $t2, 0x6
-    ld.d $t2, $t0, 264
-    csrwr $t2, 0x1
+    /* One restore path, whatever the handler wrote into the frame.  From the
+       write of ERA to `ertn`, an interrupt would replace ERA and PRMD with its
+       own, so CRMD.IE is cleared first; `ertn` sets it again from PRMD.PIE. */
+    li.w $t0, 4
+    csrxchg $zero, $t0, 0x0
+    ld.d $t0, $sp, 256
+    csrwr $t0, 0x6
+    ld.d $t0, $sp, 264
+    csrwr $t0, 0x1
 
-    ld.d $r1, $t0, 8
-    ld.d $r2, $t0, 16
-    ld.d $r3, $t0, 24
-    ld.d $r4, $t0, 32
-    ld.d $r5, $t0, 40
-    ld.d $r6, $t0, 48
-    ld.d $r7, $t0, 56
-    ld.d $r8, $t0, 64
-    ld.d $r9, $t0, 72
-    ld.d $r10, $t0, 80
-    ld.d $r11, $t0, 88
-
-    /* `$t0` is `$r12`.  Every load above uses it as the frame base, so loading
-       `$r12` here would replace the base with the saved value and make every
-       load after it read from a garbage address.  Restore `$r12` last, once
-       no further load needs the base.  The two re-loads this path used to end
-       with read through that already-clobbered base and restored nothing. */
-    ld.d $r13, $t0, 104
-    ld.d $r14, $t0, 112
-
-    ld.d $r15, $t0, 120
-    ld.d $r16, $t0, 128
-    ld.d $r17, $t0, 136
-    ld.d $r18, $t0, 144
-    ld.d $r19, $t0, 152
-    ld.d $r20, $t0, 160
-    ld.d $r21, $t0, 168
-    ld.d $r22, $t0, 176
-    ld.d $r23, $t0, 184
-    ld.d $r24, $t0, 192
-    ld.d $r25, $t0, 200
-    ld.d $r26, $t0, 208
-    ld.d $r27, $t0, 216
-    ld.d $r28, $t0, 224
-    ld.d $r29, $t0, 232
-    ld.d $r30, $t0, 240
-    ld.d $r31, $t0, 248
-    /* Now the base is no longer needed. */
-    ld.d $r12, $t0, 96
+    ld.d $r1, $sp, 8
+    ld.d $r2, $sp, 16
+    ld.d $r4, $sp, 32
+    ld.d $r5, $sp, 40
+    ld.d $r6, $sp, 48
+    ld.d $r7, $sp, 56
+    ld.d $r8, $sp, 64
+    ld.d $r9, $sp, 72
+    ld.d $r10, $sp, 80
+    ld.d $r11, $sp, 88
+    ld.d $r12, $sp, 96
+    ld.d $r13, $sp, 104
+    ld.d $r14, $sp, 112
+    ld.d $r15, $sp, 120
+    ld.d $r16, $sp, 128
+    ld.d $r17, $sp, 136
+    ld.d $r18, $sp, 144
+    ld.d $r19, $sp, 152
+    ld.d $r20, $sp, 160
+    ld.d $r21, $sp, 168
+    ld.d $r22, $sp, 176
+    ld.d $r23, $sp, 184
+    ld.d $r24, $sp, 192
+    ld.d $r25, $sp, 200
+    ld.d $r26, $sp, 208
+    ld.d $r27, $sp, 216
+    ld.d $r28, $sp, 224
+    ld.d $r29, $sp, 232
+    ld.d $r30, $sp, 240
+    ld.d $r31, $sp, 248
+    /* Last, because every load above used it as the base. */
+    ld.d $r3, $sp, 24
     ertn
 
 /* A TLB miss takes this vector, not one of EENTRY's 64 exception entries.
@@ -248,8 +239,3 @@ trap_stack:
     .space 65536
 .global trap_stack_top
 trap_stack_top:
-
-.balign 16
-.global exception_frame
-exception_frame:
-    .space 288

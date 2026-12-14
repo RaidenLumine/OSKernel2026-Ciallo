@@ -5654,6 +5654,12 @@ LoongArch 已经走 `arch/loongarch64` 的共享内核路线，不再依赖单�
 `kernel-la` syscall handler。当前仍在 `la-impl` 分支验证，不能据此宣称 32 点
 满分或合并完成；用户态已经能执行原生 ELF，但测试点语义仍在逐项收敛。
 
+**Trap 与嵌套。** LoongArch 异常不换栈。`trap_entry` 按 `PRMD.PPLV` 决定 frame 的
+位置：来自用户态时从 trap 栈顶开始，来自内核态时接在被打断的栈帧下面，每次 trap
+各有一份 frame。此前入口总是回到 `trap_stack_top` 并写同一个全局 frame，而
+`nanosleep` 是在 syscall handler **里面**开中断等待的，结束睡眠的那次 timer 中断
+因此覆盖了 handler 的返回地址，内核随后跳到地址 0。
+
 **Timer 与 clock。** `timer_frequency()` 返回 QEMU 固定 100 MHz，timer 只作为
 clockevent：`arm_timer()` 写 one-shot 倒计时，periodic 模式会因为 `TINTCLR`
 之后立刻 reload 而形成 timer storm，嵌套 trap 还会覆盖全局 exception frame。

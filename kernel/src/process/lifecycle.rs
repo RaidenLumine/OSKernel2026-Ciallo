@@ -125,27 +125,8 @@ pub(crate) fn serve_lifecycle(
                     arch::CallOutcome::Exit => {}
                 }
                 arch::serial::write_str("protofire: nothing runnable for this cpu, waiting\n");
-                #[cfg(target_arch = "loongarch64")]
-                {
-                    arch::serial::write_str("protofire: DBG sleep frame era ");
-                    arch::serial::write_hex(arch::resume_address(frame) as u64);
-                    arch::serial::write_str("\n");
-                }
                 crate::scheduler::idle_until_woken();
-                #[cfg(target_arch = "loongarch64")]
-                {
-                    arch::serial::write_str("protofire: DBG woke frame era ");
-                    arch::serial::write_hex(arch::resume_address(frame) as u64);
-                    arch::serial::write_str("\n");
-                }
-                let outcome = crate::scheduler::switch_without_saving(frame);
-                #[cfg(target_arch = "loongarch64")]
-                {
-                    arch::serial::write_str("protofire: DBG switched frame era ");
-                    arch::serial::write_hex(arch::resume_address(frame) as u64);
-                    arch::serial::write_str("\n");
-                }
-                return Some(outcome);
+                return Some(crate::scheduler::switch_without_saving(frame));
             }
             None => {
                 return Some(CallOutcome::Return(abi::syscall::encode_error(

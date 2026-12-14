@@ -51,8 +51,15 @@ const USER_PRMD: u64 = 3 | (1 << 2);
 /// The exception code for `syscall`, from `EXCCODE_SYS` in the kernel's
 /// `arch/loongarch/include/asm/loongarch.h`.
 pub const EXCCODE_SYS: usize = 11;
+/// The exception code an interrupt arrives under; the line is in `ESTAT.IS`.
+pub const EXCCODE_INT: usize = 0;
 /// The timer's interrupt line, from `ECFGB_TIMER`.
 pub const EXCCODE_TIMER: usize = 11;
+/// A store to a page the table does not map (`PIS`).
+pub const EXCCODE_STORE_INVALID: usize = 2;
+/// A store to a mapped page whose dirty bit is clear (`PME`), which is how this
+/// machine reports a write to a read-only page.
+pub const EXCCODE_PAGE_MODIFIED: usize = 4;
 /// `ECFG.VS = 7`: each vector is 512 bytes apart.  `entry.S` writes
 /// `0x70000` to ECFG and lays out the table with the same stride.
 pub const VECTOR_STRIDE: usize = 0x200;
@@ -77,6 +84,16 @@ pub fn resume_after(code: usize, era: u64) -> u64 {
     } else {
         era
     }
+}
+
+/// Whether an exception code names a write.
+///
+/// The machine says the direction in the code and nowhere else, so this is the
+/// one place it can be read.  A privilege fault (`PPI`) does not say which way
+/// the access went and is reported as a read: calling it a write would offer a
+/// copy of a page the program may not touch at all.
+pub fn is_write_fault(code: usize) -> bool {
+    matches!(code, EXCCODE_STORE_INVALID | EXCCODE_PAGE_MODIFIED)
 }
 
 const REGISTER_A0: usize = 4;
@@ -211,20 +228,46 @@ fn serve_user_call(frame: &mut ExceptionFrame) {
         crate::halt()
     };
     let outcome = sink(call, frame);
-    crate::serial::write_str("protofire: DBG sink returned ");
-    match outcome {
-        CallOutcome::Return(value) => {
-            crate::serial::write_str("return ");
-            crate::serial::write_hex(value as u64);
-        }
-        CallOutcome::Exit => crate::serial::write_str("exit"),
-    }
-    crate::serial::write_str(" era ");
-    crate::serial::write_hex(frame.era);
-    crate::serial::write_str("\n");
     match outcome {
         CallOutcome::Return(value) => frame.set_return(value),
         CallOutcome::Exit => {}
+    }
+}
+
+/// Acknowledge an interrupt, hand it to the kernel, and offer the CPU to
+/// another task.
+#[cfg(target_os = "none")]
+fn serve_interrupt(frame: &mut ExceptionFrame) {
+    let pending = frame.pending();
+    if pending == 0 {
+        // The line was withdrawn between the trap and the read of ESTAT.
+        return;
+    }
+    let line = if pending & (1 << EXCCODE_TIMER) != 0 {
+        // SAFETY: both are this CPU's own timer registers.  Writing one to
+        // TINTCLR drops the latched line, which a zero would leave asserted,
+        // and a zero TCFG keeps the countdown stopped until the kernel arms
+        // the next one.
+        unsafe {
+            core::arch::asm!(
+                "csrwr {one}, 0x44",
+                "csrwr $zero, 0x41",
+                one = inout(reg) 1u64 => _,
+                options(nostack)
+            );
+        }
+        EXCCODE_TIMER
+    } else {
+        pending.trailing_zeros() as usize
+    };
+    let handled = get::<Sink>(&INTERRUPT_SINK).is_some_and(|sink| sink(irq::Frame::device(line)));
+    if handled && let Some(preempt) = get::<PreemptSink>(&PREEMPT_SINK) {
+        preempt(frame);
+    }
+    if !handled {
+        crate::serial::write_str("protofire: unhandled interrupt ");
+        crate::serial::write_u32(line as u32);
+        crate::serial::write_str("\n");
     }
 }
 
@@ -235,59 +278,32 @@ fn serve_user_call(frame: &mut ExceptionFrame) {
 /// Called from privileged kernel context, where this machine hook's contract is
 /// already satisfied.
 pub unsafe extern "C" fn loongarch64_trap_dispatch(frame: *mut ExceptionFrame, code: usize) {
-    // The trap entry clears CRMD.IE before filling the single global frame;
-    // `ertn` restores the previous interrupt state from the saved PRMD.PIE.
-    // SAFETY: the vector passes the address of the global exception frame,
-    // which is live and uniquely borrowed for this dispatcher's duration.
+    // SAFETY: `trap_entry` passes the frame it just built on the stack this
+    // handler runs on.  A trap taken while this one waits builds its own frame
+    // below, so this one stays live and uniquely borrowed until the return.
     let frame = unsafe { &mut *frame };
     if code == EXCCODE_SYS {
         serve_user_call(frame);
         return;
     }
 
-    // An interrupt arrived with ESTAT.IS set and ECODE zero.  The pending bit
-    // is the identity a driver registered under, and the timer's line is the
-    // one this bring-up machine can raise.
-    let pending = frame.pending();
-    if pending != 0 {
-        // Acknowledge the timer's edge by writing 1 to TINTCLR.TI, as Linux's
-        // `constant_timer_interrupt` does.  A zero write leaves the line
-        // asserted and the exception re-enters forever.
-        // SAFETY: both are privileged CSRs, and this dispatcher runs only in
-        // the machine's trap context with the timer line already pending.
-        unsafe {
-            core::arch::asm!(
-                "csrwr {one}, 0x44",
-                "csrwr $r0, 0x41",
-                one = in(reg) 1u64,
-                options(nostack)
-            );
-        }
-        let line = if pending & (1 << EXCCODE_TIMER) != 0 {
-            EXCCODE_TIMER
-        } else {
-            pending.trailing_zeros() as usize
-        };
-        let shared = irq::Frame::device(line);
-        let handled = get::<Sink>(&INTERRUPT_SINK).is_some_and(|sink| sink(shared));
-        if handled && let Some(preempt) = get::<PreemptSink>(&PREEMPT_SINK) {
-            preempt(frame);
-        }
-        if !handled {
-            crate::serial::write_str("protofire: unhandled interrupt ");
-            crate::serial::write_u32(line as u32);
-            crate::serial::write_str("\n");
-        }
+    // An interrupt arrives with ECODE zero and its line in ESTAT.IS.  ECODE is
+    // what separates it from a fault: IS shows every asserted line whatever
+    // was taken, so a fault that arrives beside a pending line must still be
+    // served as the fault.
+    if code == EXCCODE_INT {
+        serve_interrupt(frame);
         return;
     }
 
-    let shared = irq::Frame::fault(code, frame.badv as usize, false);
+    let write = is_write_fault(code);
+    let shared = irq::Frame::fault(code, frame.badv as usize, write);
     let handled = get::<Sink>(&INTERRUPT_SINK).is_some_and(|sink| sink(shared));
     if !handled {
         if is_user_context(frame)
             && let Some(sink) = get::<FaultSink>(&FAULT_SINK)
         {
-            sink(frame, code, frame.badv as usize, Some(false));
+            sink(frame, code, frame.badv as usize, Some(write));
             return;
         }
         crate::serial::write_str("protofire: unhandled exception ");
@@ -445,6 +461,20 @@ mod tests {
         assert_eq!(resume_after(0, 0x1000), 0x1000);
         assert_eq!(resume_after(13, 0x1000), 0x1000);
         assert_eq!(resume_after(EXCCODE_SYS, u64::MAX), 3);
+    }
+
+    /// A store reaches the kernel as one of two codes: the page is absent, or
+    /// it is present and clean.  The second is the one a fork's shared page
+    /// raises, and a kernel told it was a read kills the program instead of
+    /// giving it a copy.
+    #[test]
+    fn a_store_fault_is_reported_as_a_write() {
+        assert!(is_write_fault(EXCCODE_STORE_INVALID));
+        assert!(is_write_fault(EXCCODE_PAGE_MODIFIED));
+        // Load, fetch, no-read, no-execute and privilege faults are not.
+        for code in [1, 3, 5, 6, 7] {
+            assert!(!is_write_fault(code));
+        }
     }
 
     #[test]

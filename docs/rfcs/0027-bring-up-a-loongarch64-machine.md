@@ -204,7 +204,7 @@ The LoongArch timer is a **clockevent only**.  `timer_frequency()` reports
 QEMU's fixed 100 MHz constant timer, and `arm_timer()` writes a one-shot
 countdown.  Periodic reload was tried first: QEMU reloaded `TVAL` immediately
 after the handler's `TINTCLR`, so the boot took a continuous storm of timer
-traps and nested traps overwrote the single exception frame.  The line's
+traps.  The line's
 `raise_interrupt()` therefore answers `false`: this bring-up has no
 software-injected external interrupt to raise, and `tick::bring_up()` proves
 the timer by reading the countdown rather than by injecting a trap into
@@ -239,6 +239,21 @@ The formalised wait is verified in `.workbuddy/tmp/la-la04-net.log`: DHCP
 leases `10.0.2.15`, ARP, ICMP, UDP, IPv6, DNS, SLAAC, TCP, TLS and DCCP all
 continue, the guest ends the boot with its own shutdown, and the timer-storm
 marker `DBG irq pending` occurs zero times.
+
+## Trap frames and nesting
+
+LoongArch switches no stack on an exception.  The entry used to restart at
+`trap_stack_top` and fill one global frame whatever had been interrupted.  A
+program's `nanosleep` waits for its wake **inside** the syscall handler with
+interrupts on, so the timer that ended the sleep wrote over the waiting
+handler's stack and over the frame it would resume from.  The log showed the
+frame's `ERA` change from the program's `0x80400021f8` to the kernel's
+`0x90000000003f9e48` across the wait, and then a fetch from address zero.
+
+`trap_entry` now decides by `PRMD.PPLV`.  A trap from a program starts at the
+top of the trap stack, which is empty then; a trap from the kernel goes
+directly below the interrupted frames.  Each trap owns its frame, and KS0/KS1
+hold two registers only until that frame is written.
 
 ## Boot gate and QEMU versions
 
