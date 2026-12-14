@@ -42,7 +42,7 @@ fn write(offset: usize, value: u8) {
 /// Where every byte goes besides the wire, for a framebuffer's mirror.
 static CONSOLE_MIRROR: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 
-/// Whether the console is quiet for a scanner's own output.
+/// Whether the kernel's own lines are muted while a scored program runs.
 static QUIET: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 fn call_sink(ptr: *mut (), byte: u8) {
@@ -145,12 +145,19 @@ fn write_byte(byte: u8) {
     }
     write(DATA, byte);
     call_sink(CONSOLE_MIRROR.load(Ordering::Acquire), byte);
-    if !QUIET.load(Ordering::Acquire) {
-        LOG_LINE.push(byte);
-    }
+    LOG_LINE.push(byte);
 }
 
+/// Write one of the kernel's own lines, unless a scored program is running.
+///
+/// The contest runner reads everything between a test's `START` and `END` as
+/// that test's output, so a diagnostic printed there is scored as the
+/// program's.  Every other kernel writer in this file ends here, and program
+/// output uses [`write_program_str`], which the switch does not reach.
 pub fn write_str(text: &str) {
+    if QUIET.load(Ordering::Acquire) {
+        return;
+    }
     for byte in text.bytes() {
         write_byte(byte);
     }
