@@ -44,7 +44,6 @@ impl PendingLine {
     }
 }
 
-#[cfg(target_os = "none")]
 static PENDING_LINES: spin::Mutex<[PendingLine; STDOUT_LINE_SLOTS]> =
     spin::Mutex::new([const { PendingLine::new() }; STDOUT_LINE_SLOTS]);
 
@@ -115,7 +114,6 @@ fn flush_pending_line(
 }
 
 /// Hand `bytes` to `pid`'s pending line, emitting completed lines whole.
-#[cfg(target_os = "none")]
 pub(crate) fn push<F>(pid: u32, bytes: &[u8], emit: F)
 where
     F: FnMut(&[u8]),

@@ -81,23 +81,19 @@ impl StdoutAliases {
     }
 }
 
-#[cfg(target_os = "none")]
 static STDOUT_ALIASES: spin::Mutex<StdoutAliases> = spin::Mutex::new(StdoutAliases::new());
 
 /// Whether the running task's `fd` names stdout.
-#[cfg(target_os = "none")]
 pub(crate) fn is_stdout(pid: u32, fd: usize) -> bool {
     STDOUT_ALIASES.lock().contains(pid, fd)
 }
 
 /// Record that the running task's `fd` now names stdout.
-#[cfg(target_os = "none")]
 pub(crate) fn add(pid: u32, fd: usize) {
     STDOUT_ALIASES.lock().add(pid, fd);
 }
 
 /// Forget an alias, for a close of that number.
-#[cfg(target_os = "none")]
 pub(crate) fn remove(pid: u32, fd: usize) {
     STDOUT_ALIASES.lock().remove(pid, fd);
 }
@@ -109,7 +105,6 @@ pub(crate) fn clear(pid: u32) {
 }
 
 /// Pass a parent's aliases to its forked child.
-#[cfg(target_os = "none")]
 pub(crate) fn inherit(parent: u32, child: u32) {
     STDOUT_ALIASES.lock().inherit(parent, child);
 }

@@ -106,6 +106,14 @@ pub const UMOUNT2: usize = 39;
 pub const MOUNT: usize = 40;
 /// The Linux riscv64 syscall number for `newfstatat(dirfd, path, buf, flags)`.
 pub const NEWFSTATAT: usize = 79;
+/// The Linux syscall number for `statx(dirfd, path, flags, mask, buf)`.
+///
+/// The same slot on riscv64 and loongarch64.  On loongarch64 it is the **only**
+/// stat call: that port dropped `fstat` and `newfstatat`, so a libc's `fstat`
+/// arrives here with an empty path.
+pub const STATX: usize = 291;
+/// `AT_EMPTY_PATH`: an empty path names the descriptor itself.
+pub const AT_EMPTY_PATH: usize = 0x1000;
 /// The Linux riscv64 syscall number for `times(buf)`.
 pub const TIMES: usize = 153;
 /// The Linux riscv64 syscall number for `uname(buf)`.
@@ -266,12 +274,14 @@ mod tests {
         // `execve` maps to native ExecProcess; the translation layer resolves
         // its relative path against the task's directory first.
         assert_eq!(native_number(EXECVE), Some(SyscallNumber::ExecProcess));
-        // `mount`, `umount2`, `uname` and `times` have no native shape; the
-        // translation layer answers them before the table is consulted.
+        // `mount`, `umount2`, `uname`, `times` and `statx` have no native
+        // shape; the translation layer answers them before the table is
+        // consulted.
         assert_eq!(native_number(MOUNT), None);
         assert_eq!(native_number(UMOUNT2), None);
         assert_eq!(native_number(UNAME), None);
         assert_eq!(native_number(TIMES), None);
+        assert_eq!(native_number(STATX), None);
     }
 
     /// A Linux number must never resolve by raw equality to a native slot:

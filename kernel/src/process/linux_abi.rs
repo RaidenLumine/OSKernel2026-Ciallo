@@ -57,7 +57,7 @@ pub(crate) fn serve_linux(
         return clone(call, frame, native);
     }
 
-    // Four calls have no native twin: their Linux argument or answer shape is
+    // These calls have no native twin: their Linux argument or answer shape is
     // different enough that a reshape would lie.  They are answered here, in
     // the translation layer, and every other call still goes to the one native
     // dispatcher.
@@ -72,6 +72,7 @@ pub(crate) fn serve_linux(
         abi::linux::GETDENTS64 => return serve_getdents(call, frame, native),
         abi::linux::FSTAT => return serve_stat(call, frame, native, false),
         abi::linux::NEWFSTATAT => return serve_stat(call, frame, native, true),
+        abi::linux::STATX => return serve_statx(call, frame, native),
         abi::linux::MMAP => return serve_mmap(call, frame, native),
         abi::linux::MUNMAP => return serve_munmap(call, frame, native),
         abi::linux::WAIT4 => return serve_wait4(call, frame, native),
@@ -863,6 +864,84 @@ fn serve_stat(
     }
 }
 
+/// The length of Linux `struct statx`.
+const STATX_BYTES: usize = 256;
+
+/// The Linux `struct statx` for a native kind and size.
+///
+/// `stx_mask` names only the fields filled here, so a caller can tell a zero
+/// time from a time this kernel does not record.
+fn statx_record(kind: usize, size: usize) -> [u8; STATX_BYTES] {
+    // STATX_TYPE | STATX_MODE | STATX_NLINK | STATX_SIZE | STATX_BLOCKS.
+    const FILLED: u32 = 0x1 | 0x2 | 0x4 | 0x200 | 0x400;
+    let mode: u16 = if kind == abi::fs::FILE_KIND_DIRECTORY {
+        0o040_755
+    } else {
+        0o100_644
+    };
+    let mut record = [0u8; STATX_BYTES];
+    record[0..4].copy_from_slice(&FILLED.to_le_bytes());
+    record[4..8].copy_from_slice(&4096u32.to_le_bytes()); // stx_blksize
+    record[16..20].copy_from_slice(&1u32.to_le_bytes()); // stx_nlink
+    record[28..30].copy_from_slice(&mode.to_le_bytes());
+    record[40..48].copy_from_slice(&(size as u64).to_le_bytes());
+    record[48..56].copy_from_slice(&(size.div_ceil(512) as u64).to_le_bytes());
+    record
+}
+
+/// Answer Linux `statx(dirfd, path, flags, mask, buf)`.
+///
+/// An empty path with `AT_EMPTY_PATH` names the descriptor, which is how a
+/// loongarch64 libc spells `fstat`; anything else is a path under `dirfd`.
+/// `mask` is advice about what the caller wants, and the answer's own mask says
+/// what it got, so it is not consulted.
+fn serve_statx(call: CallFrame, frame: &mut arch::Context, native: NativeServe) -> CallOutcome {
+    const NATIVE_STAT_BYTES: usize = abi::fs::FILE_STAT_SIZE;
+
+    let [descriptor, path, flags, _mask, buffer, _] = call.arguments;
+    if !crate::address_space::user_range(buffer, STATX_BYTES, true)
+        || !crate::address_space::user_range(path, 1, false)
+    {
+        return linux_error(abi::linux::EFAULT);
+    }
+    // SAFETY: the byte was admitted readable in this task's window above.
+    let empty = unsafe { core::ptr::read_volatile(path as *const u8) } == 0;
+    let (number, arguments) = if empty {
+        if flags & abi::linux::AT_EMPTY_PATH == 0 {
+            return linux_error(abi::linux::ENOENT);
+        }
+        (
+            SyscallNumber::StatFd,
+            [descriptor, buffer, NATIVE_STAT_BYTES, 0, 0, 0],
+        )
+    } else {
+        (
+            SyscallNumber::StatAt,
+            [descriptor, path, buffer, NATIVE_STAT_BYTES, 0, 0],
+        )
+    };
+    let native_call = CallFrame {
+        number: number as usize,
+        arguments,
+        resume: call.resume,
+    };
+    match native(native_call, frame) {
+        CallOutcome::Return(status) if !abi::syscall::is_error_status(status) => {
+            // SAFETY: all 256 bytes were admitted writable above, and the
+            // native call has just written the two words read here.  The
+            // buffer is the caller's and carries no alignment promise.
+            unsafe {
+                let kind = core::ptr::read_unaligned(buffer as *const usize);
+                let size = core::ptr::read_unaligned((buffer + 8) as *const usize);
+                let record = statx_record(kind, size);
+                core::ptr::copy_nonoverlapping(record.as_ptr(), buffer as *mut u8, STATX_BYTES);
+            }
+            CallOutcome::Return(0)
+        }
+        other => translate_outcome(other),
+    }
+}
+
 /// Answer Linux `mmap`.
 ///
 /// Anonymous mappings are the native handler's shape already.  A file-backed
@@ -953,6 +1032,19 @@ mod tests {
             CallOutcome::Return(value) => assert_eq!(value, usize::MAX - abi::linux::ENOENT),
             _ => panic!("an error came back as an exit"),
         }
+    }
+
+    /// The offsets a loongarch64 libc reads its `fstat` answer from.
+    #[test]
+    fn a_statx_record_has_the_linux_layout() {
+        let file = statx_record(abi::fs::FILE_KIND_DIRECTORY + 1, 1025);
+        assert_eq!(file[0..4], 0x607u32.to_le_bytes());
+        assert_eq!(file[16..20], 1u32.to_le_bytes());
+        assert_eq!(file[28..30], 0o100_644u16.to_le_bytes());
+        assert_eq!(file[40..48], 1025u64.to_le_bytes());
+        assert_eq!(file[48..56], 3u64.to_le_bytes());
+        let directory = statx_record(abi::fs::FILE_KIND_DIRECTORY, 0);
+        assert_eq!(directory[28..30], 0o040_755u16.to_le_bytes());
     }
 
     /// A successful native answer is not touched: a byte count a program

@@ -272,7 +272,11 @@ mod introspect;
 mod io;
 #[cfg(target_os = "none")]
 mod lifecycle;
-#[cfg(target_os = "none")]
+// Built for host tests too, so its own tests run.  Its caller `serve_inner` is
+// the machine's alone, which leaves most of it unreached there; the allowance
+// goes when that gate does.
+#[cfg(any(target_os = "none", test))]
+#[cfg_attr(not(target_os = "none"), allow(dead_code))]
 mod linux_abi;
 #[cfg(target_os = "none")]
 mod memory;
