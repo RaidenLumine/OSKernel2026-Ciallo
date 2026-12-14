@@ -198,6 +198,28 @@ trap_entry:
     ld.d $r3, $sp, 24
     ertn
 
+/* Turn interrupts on and stop until one arrives, then turn them off again.
+
+   `idle` and the write that enables interrupts are two instructions, and an
+   interrupt already pending is taken between them.  Its handler would return
+   to `idle`, which then waits for the interrupt after it: a wake served late.
+   So the trap path looks at where it came from: an interrupt whose ERA is in
+   [idle_region_start, idle_region_end) returns to the end of the region
+   instead.  Linux's `__arch_cpu_idle` does the
+   same.  `resume_after_idle` in trap.rs is the other half. */
+.global loongarch64_idle
+loongarch64_idle:
+    li.w $t0, 4
+    move $t1, $t0
+.global idle_region_start
+idle_region_start:
+    csrxchg $t1, $t0, 0x0
+    idle 0
+.global idle_region_end
+idle_region_end:
+    csrxchg $zero, $t0, 0x0
+    ret
+
 /* A TLB miss takes this vector, not one of EENTRY's 64 exception entries.
    LoongArch's `lddir`/`ldpte` instructions do the four-level walk from the
    active PGD and load the even/odd EntryLo pair; `tlbfill` then writes the

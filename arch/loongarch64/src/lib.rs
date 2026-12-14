@@ -112,62 +112,31 @@ pub fn shutdown() -> ! {
     halt()
 }
 
-/// How long one LoongArch wake-up window keeps the core executing with IRQs
-/// enabled.
+/// Stop this CPU until an interrupt arrives, with interrupts on for the wait
+/// and off again on the way out.
 ///
-/// This is **not** an idle policy.  On QEMU's LoongArch TCG, `IDLE 0` did not
-/// reliably return when the timer or a virtio queue made an interrupt pending:
-/// the boot's ARP and UDP waits stopped at `waits=1` until the harness killed
-/// them.  A short bounded spin gives TCG translation blocks in which that
-/// interrupt can be taken.  It is deliberately finite so a caller that never
-/// receives a wake still returns to the deadline or turn ceiling it owns.
+/// The caller runs masked and must loop and recheck its own condition:
+/// returning says an interrupt was served, not that it was the one waited for.
 ///
-/// Every caller already loops and rechecks the reason it waited.  The
-/// scheduler therefore polls in short slices on this machine instead of
-/// parking the core, which is acceptable in the one-hart contest image but is
-/// not a power-saving wait; a proven `IDLE` wake should replace this without
-/// changing those callers.  The stable clocksource does not remove the spin:
-/// QEMU TCG still needs a translation block in which to deliver the interrupt.
-#[cfg(target_os = "none")]
-const WAKEUP_SPIN_ITERATIONS: u32 = 20_000;
-
-/// Give this CPU one bounded opportunity to take an interrupt.
+/// The work is in `entry.S` because the two instructions in the middle have to
+/// be at addresses the trap path knows.  An interrupt taken between the enable
+/// and `idle` is served before the CPU stops, and a plain return would then
+/// wait for the next one; [`trap::resume_after_idle`] moves such a return past
+/// the region.  The scheduler's tick bounds that loss to one tick, so it was
+/// never seen to hang a boot: this removes the delay, not a deadlock.
 ///
-/// Unlike the other machines, this does not park the core.  The wait opens
-/// `CRMD.IE` for exactly the spin window and closes it on the way out, the way
-/// riscv64 brackets `wfi` with `sstatus.SIE`.  A trap taken in the window
-/// returns here with the bit restored through `PRMD`; closing it afterwards
-/// leaves the kernel at ring 0 masked, as the caller found it.  The caller
-/// must loop and recheck its own condition, because returning says only that
-/// the window ended, not that a wake arrived.
+/// A bounded spin of 20,000 turns stood here while the machine was brought up,
+/// because `idle` had been seen not to return.  On the tree that still had the
+/// spin, putting `idle` back already boots on QEMU 10.0.2.
 #[cfg(target_os = "none")]
 pub fn wait_for_a_wakeup() {
-    // SAFETY: `CRMD` is this CPU's privileged control register; the enable is
-    // paired with the disable below and a trap in between returns through
-    // `ERTN`, which restores this ring and its interrupt bit from `PRMD`.
-    unsafe {
-        let crmd: u64;
-        core::arch::asm!("csrrd {v}, 0x0", v = out(reg) crmd, options(nomem, nostack));
-        core::arch::asm!(
-            "csrwr {v}, 0x0",
-            v = in(reg) (crmd | (1 << 2)),
-            options(nomem, nostack)
-        );
+    unsafe extern "C" {
+        fn loongarch64_idle();
     }
-    for _ in 0..WAKEUP_SPIN_ITERATIONS {
-        core::hint::spin_loop();
-    }
-    // SAFETY: this is the same privileged CRMD write as the enable above,
-    // restoring the interrupt bit before the bounded window returns.
-    unsafe {
-        let crmd: u64;
-        core::arch::asm!("csrrd {v}, 0x0", v = out(reg) crmd, options(nomem, nostack));
-        core::arch::asm!(
-            "csrwr {v}, 0x0",
-            v = in(reg) (crmd & !(1 << 2)),
-            options(nomem, nostack)
-        );
-    }
+    // SAFETY: the routine changes only this CPU's `CRMD.IE`, which it clears
+    // again, and the two scratch registers its ABI lets it.  A trap inside
+    // builds its frame below the current stack pointer.
+    unsafe { loongarch64_idle() };
 }
 
 #[cfg(not(target_os = "none"))]

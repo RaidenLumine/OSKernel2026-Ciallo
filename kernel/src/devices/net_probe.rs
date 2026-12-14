@@ -934,20 +934,17 @@ fn send_udp_probe(card: &virtio_net::VirtioNet, mac: [u8; 6]) -> bool {
 /// Spend one bounded turn waiting for a frame: arm the machine's timer for a
 /// slice, take one wake-up window, and say whether the probe still has budget.
 ///
-/// The boolean is the point.  `wait_for_a_wakeup` used to be a park that
-/// returned only on an interrupt, so a count of turns was not a timeout: a
-/// card that never answered left the count at 1 until the harness killed the
-/// boot.  It is now one bounded opportunity on every machine, and on
-/// LoongArch that opportunity is a short spin in which QEMU can deliver the
-/// pending timer or virtio interrupt.  A turn therefore always returns.  The
-/// ceiling below still stops a silent card before the caller asks for another
-/// turn, and the line names the probe that gave up.
+/// The boolean is the point.  `wait_for_a_wakeup` returns only on an
+/// interrupt, so a count of turns alone is not a timeout: a card that never
+/// answers would leave the count at 1 until the harness killed the boot.  The
+/// timer armed here is what ends such a turn, and the ceiling below is what
+/// ends the probe; the line it prints names the probe that gave up.
 ///
 /// A turn is not an elapsed-time bound.  Every interrupt on this CPU can end
 /// one: the card's, the timer's, another CPU's wake IPI, and the scheduler's
 /// own tick.  A machine with [`arch::clock_frequency`] uses the deadline the
-/// caller computed from it; a machine without one, such as LoongArch today,
-/// uses [`MAX_PROBE_TURNS`] as its finite fallback.
+/// caller computed from it; a machine without one uses [`MAX_PROBE_TURNS`] as
+/// its finite fallback.
 #[cfg(target_os = "none")]
 fn wait_one_turn(frequency: Option<u64>, probe: &str, waits: u32) -> bool {
     if waits >= MAX_PROBE_TURNS {

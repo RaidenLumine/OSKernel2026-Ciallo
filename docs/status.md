@@ -5662,7 +5662,9 @@ LoongArch 已经走 `arch/loongarch64` 的共享内核路线，不再依赖单�
 
 **Timer 与 clock。** `timer_frequency()` 返回 QEMU 固定 100 MHz，timer 只作为
 clockevent：`arm_timer()` 写 one-shot 倒计时，periodic 模式会因为 `TINTCLR`
-之后立刻 reload 而形成 timer storm，嵌套 trap 还会覆盖全局 exception frame。
+之后立刻 reload 而形成 timer storm。TCFG 的计数按原位写入，低两位恒为零；此前
+多左移了两位，请求 10,000,000 tick 实际装入 40,000,000，所有 slice 与调度 tick
+都长了四倍。
 `raise_interrupt()` 返回 false，因为当前 virt 机器没有可供内核软件注入的
 external interrupt；启动阶段的 timer 自检由 `tick::bring_up()` 读倒计时完成。
 
@@ -5675,19 +5677,15 @@ external interrupt；启动阶段的 timer 自检由 `tick::bring_up()` 读倒�
 “timer 只作 clockevent、stable counter 作 clocksource”；有界 turn fallback
 保留为条件永不成立时的上限，而不是缺少 clocksource 的替代。
 
-**等待语义。** `wait_for_a_wakeup()` 是有界的中断交付窗口，不是停核 idle。QEMU
-TCG 下 `IDLE 0` 不能可靠被 timer / virtio 中断唤醒，ARP 与 UDP 曾停在
-`waits=1`；短自旋让 TCG 有机会交付 pending 中断。窗口只在 `CRMD.IE` 打开期间
-自旋，退出时恢复内核 mask，且轮数有限，调用方仍须循环复查自己的条件。调度器
-在本机因此是短片轮询而不是睡眠 idle，这对单 hart 评测镜像可接受，但不能当成
-节能实现。`wait_one_turn()` 另有 123 轮上限，条件一直不成立时耗尽会打印 probe
-名字；它不是因为本机没有 clocksource。
+**等待语义。** `wait_for_a_wakeup()` 打开中断、执行 `idle 0`、再关中断。已经
+pending 的中断会在开中断与 `idle` 之间被处理，直接返回就要多等一次，所以 trap
+路径把落在这段区域内的中断返回地址移到区域末尾，与 Linux 的做法相同。这里原来是
+20,000 次的有界自旋，理由是 `IDLE 0` 曾停在 `waits=1`；在仍带自旋的 `1fe18e2e`
+上换回 `idle 0` 没有复现该现象，早期停住的原因未查明。`wait_one_turn()` 另有
+123 轮上限，条件一直不成立时耗尽会打印 probe 名字。
 
-`.workbuddy/tmp/la-la04-net.log` 记录了正式化后的证据：DHCP 得到 `10.0.2.15`，
-ARP / ICMP / UDP / IPv6 / DNS / SLAAC / TCP / TLS / DCCP 全部继续，guest 自己
-关机（`QEMU_EXIT=0`），日志中 `DBG irq pending` 为 0 次。此前
-`.workbuddy/tmp/la-full2.log` 的完整 32 点基线是 64/102、21/32 个 END，剩余失分
-发生在用户态执行之后，仍由 LA-06 继续归类。
+无盘启动中 DHCP、ARP、ICMP、UDP、IPv6、DNS、SLAAC 与 TCP 探针全部完成，guest
+自己关机。
 
 **门禁与 QEMU 版本。** `tools/xtask` 现在有 `Machine::LoongArch64`，
 `triple()` 是 `loongarch64-unknown-none`，`qemu()` 是

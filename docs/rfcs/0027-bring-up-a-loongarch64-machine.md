@@ -210,6 +210,11 @@ software-injected external interrupt to raise, and `tick::bring_up()` proves
 the timer by reading the countdown rather than by injecting a trap into
 kernel mode.
 
+`TCFG` holds the count in place, with its low two bits read as zero because
+the enable and periodic bits sit there.  The first version shifted the count
+left by two.  Read back from `TVAL`, a request for 10,000,000 ticks had armed
+40,000,000, so every slice and every scheduler tick was four times too long.
+
 The two clock roles are separate.  `TVAL` (CSR 0x42) counts **down** and
 reloads, so it is only the clockevent's countdown.  The shared deadline code
 asks whether `now >= deadline` and needs a counter that counts up; QEMU's
@@ -220,25 +225,19 @@ monotonic-time calls have real units and deadlines remain reachable.  The
 bounded turn fallback stays as a ceiling for a probe whose condition never
 becomes true, not because the machine has no clocksource.
 
-`wait_for_a_wakeup()` is a **bounded interrupt-delivery window**, not a park.
-With `IDLE 0`, the boot's ARP and UDP waits stopped at `waits=1` until QEMU had
-to be killed; a short IRQ-enabled spin gives TCG translation blocks in which
-the pending virtio or timer interrupt can be taken, and the probe proceeds.
-The wait opens `CRMD.IE` only for that window and restores the kernel's mask
-on return.  It is finite so a caller that receives no wake returns to its own
-deadline or turn ceiling; `wait_one_turn()` adds a 123-turn ceiling for a
-machine whose condition never becomes true and prints the probe name when it
-is exhausted.  Callers loop and recheck their condition, so the scheduler
-polls in short slices on LoongArch instead of parking the core.  That is
-acceptable for the one-hart contest image but is explicitly **not** a
-power-saving idle; a proven `IDLE` wake can replace the window without
-changing those callers.  The stable counter does not change this wait: QEMU
-TCG still needs a translation block in which to deliver the interrupt.
+`wait_for_a_wakeup()` enables interrupts, executes `idle 0` and masks them
+again.  An interrupt already pending is taken between the enable and the
+`idle`, and a plain return would then wait for the next one, so the trap path
+moves an interrupt that landed in that region to the region's end, as Linux's
+`__arch_cpu_idle` does.
 
-The formalised wait is verified in `.workbuddy/tmp/la-la04-net.log`: DHCP
-leases `10.0.2.15`, ARP, ICMP, UDP, IPv6, DNS, SLAAC, TCP, TLS and DCCP all
-continue, the guest ends the boot with its own shutdown, and the timer-storm
-marker `DBG irq pending` occurs zero times.
+A bounded spin of 20,000 turns stood here first, because boots had been seen to
+stop at `waits=1` with `IDLE 0`.  That stop was not reproduced: on commit
+`1fe18e2e`, which still had the spin, putting `idle 0` back boots to the end on
+QEMU 10.0.2.  Nor does leaving the region unguarded hang, even with the wait
+delayed until the timer is pending, because the scheduler's tick ends it one
+slice later.  The guard removes that delay; it is not the repair of a deadlock,
+and what stopped the early boots is not known.
 
 ## Trap frames and nesting
 

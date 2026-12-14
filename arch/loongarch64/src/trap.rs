@@ -86,6 +86,20 @@ pub fn resume_after(code: usize, era: u64) -> u64 {
     }
 }
 
+/// Where an interrupt taken at `era` returns to, given the idle region.
+///
+/// An interrupt that lands between enabling interrupts and `idle` has already
+/// been served when its handler returns; going back to `idle` would wait for it
+/// a second time.  Every address inside the region therefore resumes at its
+/// end, and every other address is left alone.
+pub fn resume_after_idle(era: u64, region: core::ops::Range<u64>) -> u64 {
+    if region.contains(&era) {
+        region.end
+    } else {
+        era
+    }
+}
+
 /// Whether an exception code names a write.
 ///
 /// The machine says the direction in the code and nowhere else, so this is the
@@ -238,6 +252,15 @@ fn serve_user_call(frame: &mut ExceptionFrame) {
 /// another task.
 #[cfg(target_os = "none")]
 fn serve_interrupt(frame: &mut ExceptionFrame) {
+    unsafe extern "C" {
+        static idle_region_start: u8;
+        static idle_region_end: u8;
+    }
+    if !is_user_context(frame) {
+        let region = core::ptr::addr_of!(idle_region_start) as u64
+            ..core::ptr::addr_of!(idle_region_end) as u64;
+        frame.era = resume_after_idle(frame.era, region);
+    }
     let pending = frame.pending();
     if pending == 0 {
         // The line was withdrawn between the trap and the read of ESTAT.
@@ -451,6 +474,17 @@ pub unsafe fn enter_with_context(context: &Context) -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The whole region resumes at its end, the end itself and anything
+    /// outside resume where they were.
+    #[test]
+    fn an_interrupt_before_idle_does_not_return_to_it() {
+        let region = 0x1000..0x1008;
+        assert_eq!(resume_after_idle(0x1000, region.clone()), 0x1008);
+        assert_eq!(resume_after_idle(0x1004, region.clone()), 0x1008);
+        assert_eq!(resume_after_idle(0x1008, region.clone()), 0x1008);
+        assert_eq!(resume_after_idle(0x0ffc, region), 0x0ffc);
+    }
 
     #[test]
     fn only_a_syscall_advances_the_resume_address() {
