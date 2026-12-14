@@ -551,7 +551,9 @@ impl QueuedBlockDevice for VirtioBlock {
     }
 
     fn queue_depth(&self) -> u16 {
-        self.queue.lock().size() as u16
+        // In requests, which is what a caller counts: one that carries data
+        // takes three descriptors.
+        (self.queue.lock().size() / 3).max(1) as u16
     }
 
     unsafe fn submit_read(&self, lba: u64, buffer: &mut [u8]) -> Result<Ticket> {
@@ -642,6 +644,7 @@ mod tests {
     use crate::device::VirtioBlock;
     use abi::Error;
     use block::BlockDevice;
+    use block::QueuedBlockDevice;
 
     /// How far the device's view of memory is from the driver's.
     ///
@@ -957,6 +960,24 @@ mod tests {
         let mut read_back = vec![0u8; SECTOR_SIZE];
         block.read_blocks(3, &mut read_back).expect("read");
         assert_eq!(read_back, pattern);
+    }
+
+    /// A caller fills the queue to the depth the driver names, so that many
+    /// requests have to fit.  The depth was once the descriptor count, and a
+    /// write takes three: a flush of more than a third of it stopped at `Busy`
+    /// with the rest of the dirty blocks never sent.
+    #[test]
+    fn as_many_writes_as_the_depth_fit_in_the_queue() {
+        let device = VirtioBlock::new(FakeDevice::new(64)).expect("bring up");
+        let data = [7_u8; 512];
+
+        for request in 0..device.queue_depth() {
+            assert!(
+                device.submit_write(request as u64 % 64, &data).is_ok(),
+                "request {request} of {} was refused",
+                device.queue_depth()
+            );
+        }
     }
 
     /// The device was told the modern interface, and the driver negotiated it.
