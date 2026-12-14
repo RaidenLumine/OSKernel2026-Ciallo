@@ -4931,9 +4931,9 @@ format that carries no allocation structure.  RFC 0009 is the decision.
 **What each suite proves.**  Every format's tests build a volume of its own
 and mount it, so no test depends on an image nobody rebuilt:
 
-- `cargo test -p fs ext4`, 15 tests, a formatter that writes the superblock
+- `cargo test -p fs ext4`, 24 tests, a formatter that writes the superblock
   and the group descriptors so a test needs no host tool, and the JBD2 journal
-  replayed and then written; one more is `#[ignore]`d and driven by
+  replayed and then written; two more are `#[ignore]`d and driven by
   `scripts/check-ext4-image.sh`.
 - `cargo test -p fs f2fs`, 13 tests, the segment, node and data paths plus
   the two checkpoint copies and the copy the mount hands the next
@@ -5015,6 +5015,20 @@ construction:
   kept it.
 - **The first fixture-shaped check also had to create before writing**:
   `lookup` answers what is there, and `create_file` is what puts a name there.
+
+Its second section makes a volume with the features the published contest card
+carries: `metadata_csum`, `64bit`, 4 KiB blocks, directories mapped by extents
+and indexed by hash.  The first section's volume has none of these, and on one
+that does a create destroyed the directory it wrote into: the checksum at a
+block's end was taken for its last entry, and the block allocated to replace it
+was written over the directory's extent tree.  The driver now keeps every
+checksum, splits a file's extent tree to the depth it needs, reads 64-byte
+descriptors, and builds the bitmaps `mke2fs` left uninitialised.  The test
+writes files, directories, renames and removals across several groups, and
+`e2fsck -fn` has to find nothing.  What is still missing: a checksum is written
+and never verified on a read, and a journal another tool made is left empty
+rather than logged to, so a power cut in the middle of a flush can leave such
+a volume for `e2fsck` to repair.
 
 Run here:
 
