@@ -58,10 +58,7 @@ working tree on `la-impl` has since implemented it:
   for that machine.
 - `scripts/verify.sh` builds four kernel targets and boots the machines
   whose boot contracts exist in `tools/xtask`.  LoongArch64 has an xtask
-  machine contract and a required-line list, but it is deliberately not in
-  `BOOTABLE_MACHINES`: the runner's QEMU 10.0.2 and the host's QEMU 10.2.1
-  load the same `-kernel` ELF at different addresses, so the local gate
-  cannot reproduce the official boot without weakening its rows.
+  machine contract and a required-line list, and is in `BOOTABLE_MACHINES`.
 
 ## Historical bring-up evidence
 
@@ -266,24 +263,19 @@ network exchange, three native demo programs -- and not the devices this
 `virt` machine does not have: a second hart, an external interrupt
 controller, audio, or the contest EXT4 volume the xtask image does not carry.
 
-Measured, the local gate and the official image do not load this ELF the same
-way.  QEMU 10.0.2 in `zhouzhouyi/os-contest:20260510` loads the image through
-DMW1 and the kernel reports `heap at 0x9000000000c9b0e0..`; the host's QEMU
-10.2.1 loads the same file at the low physical address and the kernel reports
-`heap at 0x0000000000c9b0e0..`.  The pointer/DMA arithmetic is written for the
-first contract: on the second, the boot reaches `block devices listed 1` and
-then trips the allocator's own TLSF check
-(`.workbuddy/tmp/la06-local-qemu-mismatch.log`).  The same image in the
-official container reaches all three user programs and the final `exit
-statuses 1 -> 0, 2 -> 0, 3 -> 0` line
-(`.workbuddy/tmp/la06-official-gate.log`).  With the runner's QEMU binaries put
-on `PATH`, `cargo xtask check --machine loongarch64 --timeout 180` itself passes
-on the first contract: `printed 31 required line(s) and reached its heap`
-(`.workbuddy/tmp/la06-xtask-la-check.log`).  So LoongArch is built by `p0/p3`
-but deliberately absent from the host's `BOOTABLE_MACHINES`; the official
-image's log and the official-QEMU xtask check are the boot evidence, and the
-gate neither reports an emulator difference as a kernel defect nor deletes a
-row to make it pass.
+Measured, the two QEMU versions enter this ELF at different addresses.  10.0.2
+in `zhouzhouyi/os-contest:20260510` enters at the DMW1 link address; 10.2.x
+enters at the low physical one.  `_start` computed its jump into DMW1 with a
+PC-relative `la.local`, so on the second it stayed at the low address, the
+kernel's pointers were not window pointers, and the boot tripped the
+allocator's check after the first mount.  The entry now puts the window's base
+into the target, and `cargo xtask check --machine loongarch64` prints its 31
+required lines on 10.0.2 and on 10.2.2.
+
+The device tree is the same on both: RAM at `0` for 256 MiB and the rest from
+`0x80000000`, the ECAM at `0x20000000` for 128 MiB, and the BAR window at
+`0x40000000` for 1 GiB.  The device window the page tables use is the hole
+between the two banks.
 
 ## Design
 
@@ -388,11 +380,8 @@ The branch is complete only when each of the following has been observed:
 5. The official image is used for a full 32-point run, with a saved log and
    score file named in the branch's closing document.
 6. `VERIFY_NO_BOOT=1 sh scripts/verify.sh p3` passes with the new build target.
-   The xtask machine contract and its required lines pass with the official
-   QEMU's binary on the host, but the boot row joins the host's
-   `BOOTABLE_MACHINES` only if the host QEMU loads the ELF the way the official
-   image does; until then the official image's own log is the boot evidence and
-   the gate never calls an unbooted machine green.  The boot-on p3 tier must
+   The xtask machine contract and its required lines pass on the host's QEMU
+   and on the official one.  The boot-on p3 tier must
    also be green before merge; its current x86_64 greeting failure is a known
    baseline defect, not a LoongArch result.
 

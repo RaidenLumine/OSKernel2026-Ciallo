@@ -31,8 +31,14 @@ _start:
     csrwr $t0, 0x181
 
     /* The cached window reaches the kernel's link address.  Jump through it
-       so PC matches the addresses the linker gave every symbol. */
+       so PC matches the addresses the linker gave every symbol.
+
+       `la.local` is PC-relative, so on its own it names wherever this already
+       runs.  QEMU 10.0 enters at the link address and 10.2 at the physical
+       one; or-ing the window's base in reaches the window from both. */
     la.local $t0, 1f
+    li.d $t1, 0x9000000000000000
+    or $t0, $t0, $t1
     jirl $zero, $t0, 0
 1:
     /* A stack from the reserved boot area, in the cached window. */

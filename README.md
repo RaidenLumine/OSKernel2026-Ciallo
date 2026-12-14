@@ -41,12 +41,11 @@ dnf install qemu-system-x86 qemu-system-arm qemu-system-misc
 pacman -S qemu-system-x86 qemu-system-arm qemu-system-misc
 ```
 
-LoongArch builds do not need another QEMU, but its boot evidence does.  The
-contest image pins QEMU 10.0.2; a host QEMU 10.2.1 loads the same `-kernel`
-ELF at a different address, so the local `p1` gate does not boot that machine.
-With the contest image's QEMU 10.0.2 binaries on `PATH`, the dedicated
-`cargo xtask check --machine loongarch64` does boot it and passes its 31
-required lines.  See [RFC 0027](docs/rfcs/0027-bring-up-a-loongarch64-machine.md).
+LoongArch needs `qemu-system-loongarch64`, and the local `p1` gate boots it.
+The contest image pins QEMU 10.0.2, which enters the `-kernel` ELF at a
+different address than 10.2.x does; `cargo xtask check --machine loongarch64`
+prints its 31 required lines on both.
+See [RFC 0027](docs/rfcs/0027-bring-up-a-loongarch64-machine.md).
 
 ```sh
 just build-x86_64     # the image, into target/x86_64-unknown-none/debug/bootloader

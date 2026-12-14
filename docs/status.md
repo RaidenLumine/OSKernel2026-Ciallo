@@ -5692,23 +5692,14 @@ pending 的中断会在开中断与 `idle` 之间被处理，直接返回就要�
 `qemu-system-loongarch64`，`required_lines()` 在
 `tools/xtask/src/gate/expected/required/loongarch64.rs`。`user_abi` 也补上了
 LoongArch 的 `syscall 0` 门和不可返回的 `sys_exit`，所以本机程序的三处汇编不再
-只在另外三个架构上存在。`scripts/verify.sh` 已把 LA target 加入 `MACHINES`，
-但**没有**加入 `BOOTABLE_MACHINES`：实测显示评测镜像的 QEMU 10.0.2 把 ELF 装入
-DMW1 链接地址，内核指针是 `0x9000...`；本机 QEMU 10.2.1 把同一 ELF 装入低物理
-地址，指针是 `0x00c9...`，virtio DMA 与分配器在同一处相继失配
-（`.workbuddy/tmp/la06-local-qemu-mismatch.log` 记录了低地址路径上的 TLSF
-panic）。同一镜像在官方容器中仍能从握手走到三个用户程序结束
-（`.workbuddy/tmp/la06-official-gate.log`）。因此本地 p1 门禁不把一个模拟器差异
-报成内核缺陷，也不靠删断言假装通过；LA 的启动验证以官方镜像的日志为准。
+只在另外三个架构上存在。LA 在 `scripts/verify.sh` 的 `MACHINES` 和
+`BOOTABLE_MACHINES` 里。QEMU 10.0.2 从 DMW1 链接地址进入 ELF，10.2.x 从低物理
+地址进入；`_start` 的跳转此前是 PC 相对的，在后者上一直留在低地址，最后触发
+TLSF panic。入口现在把窗口基址并入跳转目标，两个版本都能启动。
 
-**LA 启动契约已实测通过。** 用评测容器的 QEMU 10.0.2 执行
-`cargo xtask check --machine loongarch64 --timeout 180`，结果打印了
+**LA 启动契约已实测通过。** `cargo xtask check --machine loongarch64` 在本机 QEMU
+10.2.2 与评测镜像的 10.0.2 下都打印
 `check passed: loongarch64 (loongarch64-unknown-none) printed 31 required line(s) and reached its heap`。
-这证明 `Machine::LoongArch64` 的 triple、QEMU 参数、PCI virtio-blk、页表、
-trap、网络与三个 native 程序里程碑在同一台官方机器上均被真正的门禁读到，
-而不是只由人工日志观察。证据在 `.workbuddy/tmp/la06-xtask-la-check.log`。
-本地 `BOOTABLE_MACHINES` 仍不包含 LA，原因不是契约缺失，而是本机 QEMU 版本
-会走另一条加载路径；上面的检查是把官方二进制放进 `PATH` 后单独执行的。
 
 **门禁状态。** `VERIFY_NO_BOOT=1 sh scripts/verify.sh p3` 已通过：格式化、源码头、
 文档/RFC、workspace 构建与测试、四架构 kernel 构建、workspace 与四架构 clippy、

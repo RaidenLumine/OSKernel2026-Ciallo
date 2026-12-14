@@ -65,15 +65,11 @@ MACHINES="x86_64-unknown-none aarch64-unknown-none loongarch64-unknown-none risc
 # exercised there, and a gate that booted only the PLIC machine called the
 # whole AIA path implemented rather than verified.
 #
-# `loongarch64` is built here but not booted by this local gate.  Measured:
-# the contest image's QEMU 10.0.2 loads the ELF at the DMW1 link address and
-# the kernel sees `0x9000...` pointers; the host's QEMU 10.2.1 loads the same
-# ELF at the low physical address, and the pointer/DMA arithmetic that is
-# correct for the first machine is not for the second.  The official image's
-# boot is gated separately; adding a machine that cannot reproduce it here
-# would make the local gate report a defect in the emulator as one in the
-# kernel, or make it pass by weakening the rows it checks.
-BOOTABLE_MACHINES="x86_64 aarch64 riscv64 riscv64-aia"
+# `loongarch64` joined when its entry stopped depending on where the loader
+# put it.  QEMU 10.0.2, the runner's, enters the ELF at its DMW1 link address
+# and 10.2.x enters the same ELF at the low physical one; `_start` now jumps
+# into the window from either, and both print every required line.
+BOOTABLE_MACHINES="x86_64 aarch64 riscv64 riscv64-aia loongarch64"
 
 # A caller can decline the boot, and the line p2 prints when it does is the
 # difference between "the boot passed" and "the boot did not run".  A gate that
