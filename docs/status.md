@@ -5758,3 +5758,8 @@ btrfs 判定器当时也不能在新工具上运行：btrfs-progs 6.19 起默认
 消费该位并把 `latched_removal` 交给 `handle_port_status_change`，为真时先
 `release_subtree` 并打 `device removed` 行，再由当前 CSC/CCS 决定是否重新枚举。
 修复后连跑 20 次全部通过。诊断与 trace 保留：下次红灯先读 stderr 里的阶段名。
+
+**第二颗 CPU。** 尚未实现：`arch/loongarch64/src/smp.rs` 设
+`MAX_SECONDARY_HARTS = 0`，xtask 的 LoongArch 机器也只起一个 CPU，所以本树所有
+LoongArch 启动与 basic 结果都是单 CPU 下的。它覆盖不了决赛的 8 核 RISC-V / 12 核
+LoongArch 多核 BuildStorm 负载；支持多核需要另开 RFC。

@@ -129,7 +129,10 @@ middle-west and south China regional track.
   on a disk with the published contest image's EXT4 features, `metadata_csum`
   among them, and `e2fsck` finds nothing wrong with the disk afterwards.
   [RFC 0027](docs/rfcs/0027-bring-up-a-loongarch64-machine.md) records the
-  decisions, evidence and remaining work.
+  decisions, evidence and remaining work.  Every LoongArch result here is
+  single-CPU: `MAX_SECONDARY_HARTS = 0`, SMP is not implemented, and these runs
+  do not cover the final's 8-core RISC-V / 12-core LoongArch BuildStorm
+  workload.
 - Demo video: not yet published.  The Baidu Netdisk share link and extraction
   code will be added here before the final submission.
 - Official platform result record: not yet available.  The automated runner
