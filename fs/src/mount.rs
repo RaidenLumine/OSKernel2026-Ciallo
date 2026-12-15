@@ -26,6 +26,7 @@
 //! is two filesystems standing where one was, and a zone is a partition of the
 //! boot disk.  They arrive with the code that needs them.
 
+use alloc::collections::BTreeSet;
 use alloc::format;
 use alloc::string::String;
 use alloc::string::ToString;
@@ -374,15 +375,23 @@ impl MountTable {
         let mounts = self.mounts.lock();
 
         // The directory's own entries, with a mount's name shadowing one.
-        let mut names: Vec<String> = Vec::new();
+        // The set answers the duplicate test in one comparison per entry;
+        // a walk of N entries used to compare each name against all the
+        // names already collected.
+        let mut names: BTreeSet<String> = BTreeSet::new();
         let mut entries: Vec<DirectoryEntry> = Vec::new();
         let (filesystem, relative) = self.resolve_locked(&mounts, &path)?;
         let mut at = 0;
+        // Every index in the ABI starts the walk again, so there is no cursor
+        // to keep, and the whole listing is read before it is answered: a
+        // directory that named its entries in storage order made `ls` print
+        // them in that order, which is not the order a person reads.  The
+        // answer is the name order, which is also what the previous tree's
+        // `ls` printed.
         loop {
             match filesystem.read_dir(&relative, at) {
                 Ok(entry) => {
-                    if !names.iter().any(|seen| seen == &entry.name) {
-                        names.push(entry.name.clone());
+                    if names.insert(entry.name.clone()) {
                         entries.push(entry);
                     }
                     at += 1;
@@ -398,15 +407,16 @@ impl MountTable {
             }
         }
 
-        // One entry per mount whose parent is exactly here.
+        // One entry per mount whose parent is exactly here, after the real
+        // entries and before the sort, so a mount's name and a directory's
+        // own name stand in one order.
         for mount in mounts.iter() {
             let Some(name) = child_name(&path, &mount.path) else {
                 continue;
             };
-            if names.iter().any(|seen| seen == name) {
+            if !names.insert(name.to_string()) {
                 continue;
             }
-            names.push(name.to_string());
             entries.push(DirectoryEntry::new(
                 NodeKind::Directory,
                 0,
@@ -414,6 +424,7 @@ impl MountTable {
             ));
         }
 
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
         entries.into_iter().nth(index).ok_or(Error::NotFound)
     }
 
@@ -660,6 +671,34 @@ mod tests {
         assert!(names.contains(&"data".to_string()), "{names:?}");
         assert!(names.contains(&"proc".to_string()), "{names:?}");
         assert_eq!(names.len(), 3, "nothing else is invented: {names:?}");
+    }
+
+    /// A listing answers in name order, with mounts sorted among the entries.
+    ///
+    /// A directory that answered in storage order made `ls` print its files
+    /// in whatever order the volume held them, and the mounts after them.
+    /// The answer is sorted, so a mount whose name sorts first comes first.
+    #[test]
+    fn a_listing_is_sorted_by_name_with_its_mounts() {
+        let table = MountTable::new();
+        table
+            .mount("/", "root-fs", "root-dev", volume("root-fs", "/z.txt"))
+            .unwrap();
+        table
+            .mount("/a-mount", "a-fs", "a-dev", volume("a-fs", "/inside.txt"))
+            .unwrap();
+
+        let mut names = Vec::new();
+        let mut index = 0;
+        while let Ok(entry) = table.read_dir("/", index) {
+            names.push(entry.name.clone());
+            index += 1;
+        }
+        assert_eq!(
+            names,
+            vec!["a-mount".to_string(), "z.txt".to_string()],
+            "{names:?}"
+        );
     }
 
     /// A mount shows up as a directory, whatever it holds.
