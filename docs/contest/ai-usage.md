@@ -48,17 +48,18 @@ code that implements them landed.
 
 The contest asks for AI use in the commit record as well as in this statement.
 The trailer is optional under RFC 0029, so the trailer count alone is not a
-complete map.  This table maps the LoongArch work (`master..la-impl`: 32
-commits when PR #20 was reviewed, plus the review-fix commits on top) by
-batch.  Of those 32, the 6 that carry an `Assisted-by:` trailer are exactly
-the 2026-12-13 bring-up batch.
+complete map.  The table maps the LoongArch work (`master..la-impl`) by batch:
+the range had 32 commits when PR #20 was first reviewed, and the review fixes
+plus the evidence and statement updates bring it to 38 at this commit.  Of the
+original 32, the 6 that carry an `Assisted-by:` trailer are exactly the
+2026-12-13 bring-up batch.
 
 | Batch | Commits | Work | Tool record |
 | --- | --- | --- | --- |
 | Bring-up, 2026-12-13 | `a8681657`..`23df7def` (6) | RFC 0027, serial handshake, PCI walk, EXT4 superblock, native ELF, first native test point | Each carries `Assisted-by: Hy:Hy4 flash` |
 | Contest hardening, 2026-12-14 | `a154a676`..`6df12ef3` (17) | issue #1 wording, per-trap frame, direct window, timer, DMA bus addresses, Linux ABI `statx` and `brk`, virtio-blk queue depth, ext4 `metadata_csum`, volume sync, evidence | No trailer; drafted and reviewed in the same assisted workflow |
 | Gate and status, 2026-12-14/15 | `0b247f95`, `f9a768c2`..`6c0cb1f3` (9) | gate tiers, trailer wording, stale references, status, hotplug diagnosis and xHCI latch, `CARGO_TARGET_DIR`, post-merge statements | No trailer; diagnostic and review changes |
-| Review fixes, 2026-12-15 | `ad160c8b` onward | remove retired bring-up image, refuse unsupported relocation tables, single-CPU and commit-record documentation | Each carries `Assisted-by: Deepseek:Deepseek-V4.1-Flash-1214` |
+| Review fixes and evidence, 2026-12-15 | `ad160c8b` onward (6) | remove retired bring-up image, refuse unsupported relocation tables, single-CPU and commit-record documentation, rerun the basic judge on the new head and refresh evidence, and this statement update | Each carries `Assisted-by: Deepseek:Deepseek-V4.1-Flash-1214` |
 
 Representative interactions behind these batches, from the author's notes:
 
