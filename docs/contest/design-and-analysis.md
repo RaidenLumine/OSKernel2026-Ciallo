@@ -6,10 +6,10 @@ document and the code disagree, the code is the authority.
 
 ## Scope and current status
 
-The submitted tree implements a `no_std` kernel for RISC-V 64 and, on the
-`la-impl` branch, LoongArch 64.  It has a memory manager, a process model, a
-filesystem layer with ten filesystem drivers, a network stack, a virtio PCI
-driver set, a syscall ABI, and two user programs built into the boot image.
+The submitted tree implements a `no_std` kernel for RISC-V 64 and LoongArch
+64.  It has a memory manager, a process model, a filesystem layer with ten
+filesystem drivers, a network stack, a virtio PCI driver set, a syscall ABI,
+and two user programs built into the boot image.
 The build produces `kernel-rv` and `kernel-la` from `Makefile`.
 
 The LoongArch image, `kernel-la`, is now the shared kernel built for

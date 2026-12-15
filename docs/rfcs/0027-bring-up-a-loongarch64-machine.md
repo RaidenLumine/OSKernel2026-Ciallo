@@ -1,6 +1,6 @@
 # RFC 0027: Bring up a LoongArch64 machine
 
-- **Status:** Accepted
+- **Status:** Implemented
 - **Author(s):** Raiden Lumine <2557597107@qq.com>
 - **Date:** 2026-12-13
 - **Supersedes:** none
@@ -34,7 +34,7 @@ has already proved.
 ## Current state
 
 This decision was written when LoongArch was only a serial handshake.  The
-working tree on `la-impl` has since implemented it:
+tree has since implemented it (merged into `master` on 2026-12-15):
 
 - `Makefile` builds both `kernel-rv` and `kernel-la` with
   `cargo build -p bootloader --target <triple>`.  The old single-file image
@@ -312,9 +312,10 @@ when MMIO reports none.  This is an answer-driven branch, not a
 volume as absent.  Loader policy, marker assembly, stdout line buffering and
 process scheduling stay shared with the RISC-V path.
 
-Work lands only on `la-impl`.  `master` is not merged into until the new
-machine has its own build, boot, real-image and gate evidence.  A failure on
-the branch is reverted there; it is never used to widen an existing gate.
+Work landed only on `la-impl`; `master` was not merged into until the new
+machine had its own build, boot, real-image and gate evidence.  A failure on
+the branch was reverted there; it was never used to widen an existing gate.
+The branch was merged into `master` on 2026-12-15.
 
 ## Alternatives
 

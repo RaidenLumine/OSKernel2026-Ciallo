@@ -5662,11 +5662,11 @@ This machine broadcasts no shared-table change, and that is a fact rather than
 a gap: its ECAM window is inside the identity map, so nothing is remapped after
 the second hart is up.
 
-## LoongArch 64（共享内核移植，实测 102/102，待合并）
+## LoongArch 64（共享内核移植，实测 102/102）
 
 LoongArch 已经走 `arch/loongarch64` 的共享内核路线，不再依赖单独的
-`kernel-la` syscall handler。修复已线性化并推送（`la-impl`，2026-12-14；原
-`la-fix`），尚未合并回 `master`。
+`kernel-la` syscall handler。修复已线性化并并入 `master`（2026-12-15；原
+`la-impl` 分支，更早为 `la-fix`）。
 
 **basic 组实测（2026-12-14）。** 官方 basic 程序放在本地 EXT4 盘上，LA 与 RV 都
 打印 32 个 START 和 32 个 END，guest 自己关机（`QEMU_EXIT=0`），LA 在 QEMU
