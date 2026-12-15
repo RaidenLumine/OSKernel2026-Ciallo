@@ -521,8 +521,9 @@ mod tests {
             grid.put(b'a' + byte);
         }
         assert_eq!(grid.cursor().1, 1, "the cursor stays on the last row");
-        // The last write advanced the cursor off the last cell, which scrolls the
-        // filled row up: the newest text is the first row and the last is blank.
+        // The last write advanced the cursor off the last cell, which scrolls
+        // the filled row up: the newest text is the first row and the last is
+        // blank.
         assert_eq!(grid.row_text(0).as_deref(), Some("ijkl"));
     }
 
