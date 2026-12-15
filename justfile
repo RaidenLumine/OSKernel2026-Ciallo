@@ -49,12 +49,15 @@ build:
     cargo build --offline --workspace
 
 # Build one machine's image.  `just build-x86_64`, `just build-aarch64`,
-# `just build-riscv64`.
+# `just build-loongarch64`, `just build-riscv64`.
 build-x86_64:
     cargo run --offline --quiet -p xtask -- build --machine x86_64
 
 build-aarch64:
     cargo run --offline --quiet -p xtask -- build --machine aarch64
+
+build-loongarch64:
+    cargo run --offline --quiet -p xtask -- build --machine loongarch64
 
 build-riscv64:
     cargo run --offline --quiet -p xtask -- build --machine riscv64
@@ -88,6 +91,14 @@ run-aarch64:
 # Boot the aarch64 image and require its console lines.
 check-aarch64:
     cargo run --offline --quiet -p xtask -- check --machine aarch64
+
+# Boot the loongarch64 image and keep its serial output.
+run-loongarch64:
+    cargo run --offline --quiet -p xtask -- run --machine loongarch64
+
+# Boot the loongarch64 image and require its console lines.
+check-loongarch64:
+    cargo run --offline --quiet -p xtask -- check --machine loongarch64
 
 # Boot the riscv64 image (through OpenSBI) and keep its serial output.
 run-riscv64:
