@@ -205,6 +205,14 @@ run_p0() {
     step "scripts/check-docs.sh"
     sh scripts/check-docs.sh || fail "a document cites a file the tree does not have"
 
+    # The licence split is a file-type rule, and RFC 0025's proof that the
+    # six published declarations agree was a search nobody ran.  The search
+    # is now a gate, with the one historical mention tied to the commit it
+    # records.
+    step "scripts/check-licences.sh"
+    sh scripts/check-licences.sh \
+        || fail "a licence declaration does not state the tree's current choice"
+
     # The human map says how many crates each shelf holds.  A prose count went
     # stale once already; the table in `docs/tree.md` is what this reads.
     step "scripts/check-docs-inventory.sh"

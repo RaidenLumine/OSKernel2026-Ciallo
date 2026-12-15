@@ -51,9 +51,10 @@ RFC 0028 moved the expensive steps up.  The tiers accumulate: each one runs
 everything below it and adds its own.  Moving a check never weakens it.
 
 - **`p0`**, the daily floor: formatting, source headers, comment punctuation
-  and markers, document citations, RFC invariants, commit messages, every
-  crate's tests, the six ratchets, and one bare-metal build.  It omits rustdoc
-  and clippy because each rebuilds the workspace in a different mode.
+  and markers, document citations, licence declarations, RFC invariants,
+  commit messages, every crate's tests, the six ratchets, and one bare-metal
+  build.  It omits rustdoc and clippy because each rebuilds the workspace in
+  a different mode.
 - **`p1`**, the static release tier: rustdoc and clippy in every configuration
   the tree builds, plus the two kernel targets `p0` does not build.  CI runs
   this tier.
@@ -201,3 +202,5 @@ than unsupported.
 Source code is Apache-2.0; prose, every Markdown document, this one included, is
 CC BY-SA 4.0.  [`LICENSES/README.md`](LICENSES/README.md) says which files fall on
 which side and why the split exists.
+[`scripts/check-licences.sh`](scripts/check-licences.sh) keeps the six published
+declarations on that choice.
