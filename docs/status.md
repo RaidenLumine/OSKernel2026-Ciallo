@@ -5741,12 +5741,20 @@ btrfs 判定器当时也不能在新工具上运行：btrfs-progs 6.19 起默认
 `block-group-tree`，驱动能读这种卷但拒绝在上面分配。脚本现在明确要求驱动支持的
 布局；对新布局的写入仍未支持。
 
-x86_64 热插拔这一步会偶发失败：拔出事件没有出现在日志里。2026-12-14 复测：本分支
-连续 8 次中失败 3 次；`master`（`7241f629`）10 次中失败 1 次，报错相同，所以不是
-LA 移植引入的。
+**x86_64 热插拔偶发失败（已修复）。** 现象是拔出事件没有出现在日志里。2026-12-14
+复测：本分支连续 8 次中失败 3 次，带追踪再跑 20 次中失败 1 次（run 15）；`master`
+（`7241f629`）10 次中失败 1 次，报错相同，所以不是 LA 移植引入的。
 
-同日把拔出线程的静默返回改成可归因：QMP socket 没出现、哪条命令被拒、等待的那行
-有没有出现，各自会打印到 stderr；`PROTOFIRE_HOTPLUG_TRACE=1` 另打印一次运行的时间线
-（实测两处 `device_del` 都被接受，整段 4 秒）。改完之后 16 次全部通过。这条改动只
-增加报告，不改变时序，因此不能解释复现率的差别；**原因仍未查明**，再出现时先读
-stderr 里的阶段名。
+先让失败可归因：QMP socket 没出现、哪条命令被拒、等待的那行有没有出现，各自会打印
+到 stderr；`PROTOFIRE_HOTPLUG_TRACE=1` 另打印一次运行的时间线。带追踪的失败里，
+两条 `device_del` 都被 QMP 接受、整段拔插 4 秒完成，而串口日志里
+`block devices listed 4` 与第一个用户程序之间有 132 行纯内核启动：
+`deferred::run` 只在系统调用返回前和空闲等待里调用，`xhci::poll` 只在其中，所以这段
+时间事件环没人读；2 秒后棒子已插回，`PORTSC` 只剩 `CSC=1` 与 `CCS=1`，
+`service_root_port_changes` 重读寄存器时把它读成「设备到达」，移除就消失了。
+
+**修复。** `xhci::latch_root_port_removals()` 在 timer 中断里无锁读各根端口 `PORTSC`，
+把 `CSC=1 且 CCS=0` 的端口记入 `XHCI_ROOT_PORT_REMOVED`；`service_root_port_changes`
+消费该位并把 `latched_removal` 交给 `handle_port_status_change`，为真时先
+`release_subtree` 并打 `device removed` 行，再由当前 CSC/CCS 决定是否重新枚举。
+修复后连跑 20 次全部通过。诊断与 trace 保留：下次红灯先读 stderr 里的阶段名。
