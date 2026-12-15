@@ -9,6 +9,7 @@
 //! | [`mod@machine`] | the triple, the emulator, the arguments that describe a machine |
 //! | [`mod@build`] | building an image and booting it |
 //! | [`mod@gate`] | what a boot must print, and the matchers that decide it |
+//! | [`mod@justfile`] | the justfile rule: every recipe is one command alias |
 //! | this file | the CLI and the dispatch |
 //!
 //! The split is by subject, and the subject that made it necessary is the
@@ -26,6 +27,7 @@
 mod build;
 mod gate;
 mod hotplug;
+mod justfile;
 mod machine;
 
 use std::path::PathBuf;
@@ -37,6 +39,7 @@ use crate::build::build;
 use crate::build::run;
 use crate::gate::check;
 use crate::hotplug::hotplug;
+use crate::justfile::check_justfile;
 use crate::machine::Machine;
 
 #[derive(Parser)]
@@ -85,6 +88,8 @@ enum Commands {
         #[arg(long, default_value_t = 60)]
         timeout: u64,
     },
+    /// Check that every justfile recipe is a one-line command alias.
+    CheckJustfile,
     /// Boot one machine, unplug its USB stick and plug it back.
     ///
     /// Its own command rather than a step of `check`, and the reason is
@@ -124,6 +129,7 @@ fn main() -> Result<()> {
             profile,
             timeout,
         } => check(machine, &profile, timeout),
+        Commands::CheckJustfile => check_justfile(),
         Commands::Hotplug {
             machine,
             profile,

@@ -22,8 +22,11 @@
 # than one command that has to be ordered, it belongs in xtask instead.  The
 # previous tree's `Makefile` grew to over a thousand lines of shell, and the
 # cost was a gate (`check-make-targets`) whose whole job was checking that the
-# recipes, `.PHONY` and `help` still agreed.  A justfile this size does not need
-# that gate.
+# recipes, `.PHONY` and `help` still agreed.  Here the gate is
+# `cargo xtask check-justfile`: it refuses a recipe that takes a parameter,
+# spans lines or carries shell syntax, and it refuses an alias whose xtask
+# subcommand or machine is missing or unknown, or whose name does not match
+# the command and machine it runs.
 
 # List the recipes.
 default:
@@ -104,9 +107,21 @@ run-riscv64-aia:
 check-riscv64-aia:
     cargo run --offline --quiet -p xtask -- check --machine riscv64-aia
 
-# The gate.  `just verify` is p0, the daily floor; `just verify p3` is the full release tier.
-verify tier="p0":
-    sh scripts/verify.sh {{tier}}
+# The daily floor at p0: formatting, invariants, tests, ratchets, one kernel build.
+verify:
+    sh scripts/verify.sh p0
+
+# The static release tier: p0 plus rustdoc, clippy and the other kernel targets.
+verify-p1:
+    sh scripts/verify.sh p1
+
+# The boot release tier: p1 plus every machine boot and hotplug.
+verify-p2:
+    sh scripts/verify.sh p2
+
+# The full release floor: p2 plus the foreign judges.
+verify-p3:
+    sh scripts/verify.sh p3
 
 # Clean.
 clean:

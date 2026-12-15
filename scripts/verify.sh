@@ -245,6 +245,15 @@ run_p0() {
     sh scripts/check-commits.sh \
         || fail "a commit message breaks the rules in docs/fmts/commits.md"
 
+    # The justfile is an alias table.  Its rule was prose in its own header
+    # and in CONTRIBUTING.md, and the `verify` recipe carried a parameter and
+    # `{{tier}}` interpolation the rule refuses.  The check lives beside the
+    # CLI it reads, so its refusal paths are host tests and a new xtask
+    # subcommand or machine needs no edit to the check.
+    step "cargo xtask check-justfile"
+    cargo run --offline --quiet -p xtask -- check-justfile \
+        || fail "the justfile breaks its one-line alias rule or names an unknown xtask command or machine"
+
     step "cargo test --workspace"
     # `--workspace` runs each crate's own tests, which is the point of the
     # crate split: a failure names the crate that caused it.  It also compiles

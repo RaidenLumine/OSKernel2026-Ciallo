@@ -22,8 +22,8 @@ The tiers accumulate, so `p1` runs `p0` and adds more, and so on.
   `scripts/check-docs.sh`, `scripts/check-licences.sh`,
   `scripts/check-docs-inventory.sh`, `scripts/check-maintainers.sh`,
   `scripts/check-rfcs.sh`, `scripts/check-commits.sh`,
-  `cargo test --workspace`, one `x86_64-unknown-none` kernel build, and the
-  six ratchets.  The ratchets are architecture fan-out, dependency layering,
+  `cargo xtask check-justfile`, `cargo test --workspace`, one
+  `x86_64-unknown-none` kernel build, and the six ratchets.  The ratchets are architecture fan-out, dependency layering,
   per-crate test counts, tracked ignored files, ignored untracked files, and
   the absent list.  A workspace build is not repeated here because
   `cargo test --workspace` compiles every workspace member.
@@ -41,7 +41,8 @@ Moving a check to a later tier does not make it optional or weaker.  A change
 that claims a release tier has to say which one it ran.
 
 `just --list` is the short form of the commands; the recipes are one line each
-and name the command they run.
+and name the command they run.  `cargo xtask check-justfile`, in p0, refuses a
+recipe that adds an argument, a condition or a second command.
 
 ## Continuous integration
 
