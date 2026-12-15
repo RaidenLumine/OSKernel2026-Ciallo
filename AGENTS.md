@@ -98,6 +98,8 @@ that argues for it in the baseline's own prose, which is why
   build product is.
 - **`scripts/check-docs.sh`**, every path a document cites exists, and every
   heading anchor a link names exists in the file it points at.
+- **`scripts/check-docs-inventory.sh`**, the shelf counts in `docs/tree.md`
+  match the `Cargo.toml` files those shelves hold.
 - **`scripts/check-comment-punctuation.sh`**, no em dash and no rule line:
   `docs/fmts/comments.md` §4 and §6 in the form a commit cannot pass by
   accident.  The rule was prose and the tree held 1,600 lines that broke it,

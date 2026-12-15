@@ -14,11 +14,21 @@ what it may depend on.  The layering gate walks crates; it cannot see
 directories.
 
 **A shelf** is a directory that groups crates of one kind.  It has no
-manifest, compiles nothing, and means nothing to the gates.  `drivers/` is
-five crates; `libs/` is twelve; `apps/` is three; `arch/` is four.  Moving a
-crate between shelves changes addresses and nothing else, which is how
-`devices/` appeared and `ipc` joined `libs/` without a gate noticing anything
-but the file headers.
+manifest, compiles nothing, and means nothing to the gates.  `drivers/` and
+`libs/` hold thirteen crates each; `apps/` holds three; `arch/` holds five
+(the router and its four machines).  Moving a crate between shelves changes
+addresses and nothing else, which is how `devices/` appeared and `ipc` joined
+`libs/` without a gate noticing anything but the file headers.
+
+| Shelf | Crates |
+|---|---:|
+| `arch/` | 5 |
+| `drivers/` | 13 |
+| `libs/` | 13 |
+| `apps/` | 3 |
+
+`scripts/check-docs-inventory.sh` compares the table with the manifests a
+shelf actually holds, so the map above has to move when a crate does.
 
 The shelves answer *where would I look*; the crates answer *what may name
 what*.  A small crate standing on no shelf reads like a subsystem, and that
@@ -41,7 +51,8 @@ protofire/
 │                    the syscalls, the service table
 ├── bootloader/      the image's entry: what a boot does once the machine
 │                    runs Rust
-├── arch/            shelf: the machines, x86_64/, aarch64/, riscv64/
+├── arch/            shelf: the machines, x86_64/, aarch64/, riscv64/,
+│                    loongarch64/
 ├── memory/          the frame pool and the numbered regions
 ├── async_io/        the request/completion model
 │
@@ -59,12 +70,14 @@ protofire/
 ├── devices/         shelf: what a device is, the traits a driver
 │   ├── block/       implements: a disk,
 │   └── netdev/      and a network card
-├── drivers/         shelf: who drives one, bus/pci/, virtio/ (core,
-│                    block, net), net/e1000/ (reserved)
+├── drivers/         shelf: who drives one, bus/pci/, storage/ (ahci,
+│                    nvme), usb/xhci/, audio/hda/, display/ (text, vga,
+│                    virtio_gpu), net/e1000/ (reserved), virtio/ (core,
+│                    block, net, input)
 │
 │   infrastructure: the shelf of pure tools
-├── libs/            allocator, audit, cell, crypto, fdt, ipc, irq,
-│                    paging, profiler, rights, sync, unicode
+├── libs/            allocator, audit, cell, crypto, fdt, inflate, ipc,
+│                    irq, paging, profiler, rights, sync, unicode
 │
 │   ring 3
 ├── apps/            shelf: init/, shell/, service_manager/
@@ -113,7 +126,7 @@ holds is what a host test can check without one.
 `kernel` is what the rest of the tree is for: the scheduler, the
 processes, the address spaces, the syscall handlers, the service table.
 `bootloader` is the entry the image boots through, a protocol rather than
-a driver.  `arch/` is a shelf of three machines behind one router, so a
+a driver.  `arch/` is a shelf of four machines behind one router, so a
 caller names "the machine" and the target decides which implementation
 answers.  `memory` is the frame pool and the region pools, physical
 memory before anyone has a heap.  `async_io` is the request/completion

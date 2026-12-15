@@ -196,6 +196,12 @@ run_p0() {
     step "scripts/check-docs.sh"
     sh scripts/check-docs.sh || fail "a document cites a file the tree does not have"
 
+    # The human map says how many crates each shelf holds.  A prose count went
+    # stale once already; the table in `docs/tree.md` is what this reads.
+    step "scripts/check-docs-inventory.sh"
+    sh scripts/check-docs-inventory.sh \
+        || fail "a shelf count in docs/tree.md does not match its manifests"
+
     # The design record's own invariants: one decimal number per RFC, a status
     # from the fixed set, supersede links that agree at both ends, and an index
     # generated from the documents rather than maintained beside them.  It runs

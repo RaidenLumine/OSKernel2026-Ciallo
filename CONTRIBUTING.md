@@ -19,7 +19,8 @@ The tiers accumulate, so `p1` runs `p0` and adds more, and so on.
 
 - **`p0`** runs `cargo fmt --check`, `check_source_headers`,
   `scripts/check-comment-punctuation.sh`, `scripts/check-docs.sh`,
-  `scripts/check-rfcs.sh`, `scripts/check-commits.sh`, `cargo test --workspace`,
+  `scripts/check-docs-inventory.sh`, `scripts/check-rfcs.sh`,
+  `scripts/check-commits.sh`, `cargo test --workspace`,
   one `x86_64-unknown-none` kernel build, and the six ratchets.  The ratchets
   are architecture fan-out, dependency layering, per-crate test counts, tracked
   ignored files, ignored untracked files, and the absent list.  A workspace
