@@ -152,7 +152,7 @@ fn build_program(machine: Machine, package: &str) -> Result<Vec<u8>> {
     {
         bail!("cargo build failed for {} on {}", package, machine.triple());
     }
-    let elf = PathBuf::from("target")
+    let elf = target_dir()
         .join(machine.triple())
         .join(INIT_PROFILE)
         .join(package);
@@ -160,9 +160,30 @@ fn build_program(machine: Machine, package: &str) -> Result<Vec<u8>> {
         .with_context(|| format!("reading the built {} at {}", package, elf.display()))
 }
 
+/// Where cargo put the target tree, which is not always `target/`.
+///
+/// A caller that sets `CARGO_TARGET_DIR` puts every build there, and a gate
+/// that runs from a tree whose own `target/` is stale keeps the two apart by
+/// pointing it elsewhere.  Reading it here is what keeps the image and programs
+/// this tool boots the ones cargo just built: with the path spelled `target/`,
+/// the gate booted the previous build or failed on a file that existed where
+/// cargo did not put it.  Protofire's xtask carries the same helper for the
+/// same reason.
+fn target_dir() -> PathBuf {
+    target_dir_from(std::env::var_os("CARGO_TARGET_DIR"))
+}
+
+/// [`target_dir`]'s rule, with the variable already read, so a host test can
+/// check both halves without changing the process environment.
+fn target_dir_from(value: Option<std::ffi::OsString>) -> PathBuf {
+    value
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("target"))
+}
+
 /// Where cargo puts the image for a target and profile.
 fn image_path(machine: Machine, profile: &str) -> PathBuf {
-    PathBuf::from("target")
+    target_dir()
         .join(machine.triple())
         .join(profile)
         .join("bootloader")
@@ -1275,4 +1296,22 @@ fn format_usb_disk(path: &Path) -> Result<()> {
         bail!("mcopy could not put a file on the USB disk");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::target_dir_from;
+    use std::path::PathBuf;
+
+    /// A `CARGO_TARGET_DIR` the caller set wins over the default, and its
+    /// unset state keeps `target/`, which is where a plain `cargo build`
+    /// puts the tree.  The two answers are the whole of the rule.
+    #[test]
+    fn a_set_target_dir_wins_over_the_default() {
+        assert_eq!(
+            target_dir_from(Some("/tmp/elsewhere".into())),
+            PathBuf::from("/tmp/elsewhere")
+        );
+        assert_eq!(target_dir_from(None), PathBuf::from("target"));
+    }
 }
