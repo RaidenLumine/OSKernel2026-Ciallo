@@ -4,11 +4,11 @@
 #
 # ## The rule this enforces
 #
-# `docs/tree.md` is the human map of the tree. Issue 4 found it saying five
-# drivers and twelve libs when both shelves held thirteen, and fixing the
-# sentence did not make the next drift impossible. RFC 0027 adds a table the
-# gate can read, and this script compares each row with the `Cargo.toml`
-# files under that shelf.
+# `docs/tree.md` is the human map of the tree.  Its shelf counts went stale
+# before: the prose named five drivers and twelve libs while the shelves held
+# thirteen each, and fixing the sentence did not make the next drift
+# impossible.  The table there is the one this gate can read: each row is
+# compared with the `Cargo.toml` files under that shelf.
 #
 # A shelf is a directory that groups crates but is not itself a crate. Only
 # the shelves whose counts the document states have rows; a single-crate
