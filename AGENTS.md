@@ -50,10 +50,10 @@ sh scripts/verify.sh p3     # the full release tier
 RFC 0028 moved the expensive steps up.  The tiers accumulate: each one runs
 everything below it and adds its own.  Moving a check never weakens it.
 
-- **`p0`**, the daily floor: formatting, source headers, comment punctuation,
-  document citations, RFC invariants, commit messages, every crate's tests, the
-  six ratchets, and one bare-metal build.  It omits rustdoc and clippy because
-  each rebuilds the workspace in a different mode.
+- **`p0`**, the daily floor: formatting, source headers, comment punctuation
+  and markers, document citations, RFC invariants, commit messages, every
+  crate's tests, the six ratchets, and one bare-metal build.  It omits rustdoc
+  and clippy because each rebuilds the workspace in a different mode.
 - **`p1`**, the static release tier: rustdoc and clippy in every configuration
   the tree builds, plus the two kernel targets `p0` does not build.  CI runs
   this tier.
@@ -173,9 +173,11 @@ before a 1.0 ships, and `docs/fmts/syscall-abi.md` §3.2 says why.
 
 🚫 **Never**: push, or run any other command that publishes to a remote, on
 your own initiative; `git reset --hard`, or `git checkout -- <path>`, over work
-that is not yours; leave probe, `TEMPORARY` or debug code in a commit; commit
-with a gate red; add a file-level `#![allow(dead_code)]` without the condition
-that removes it; write `unsafe` without its argument.
+that is not yours; leave a debug marker in a commit, where the named forms are
+what `scripts/check-markers.sh` refuses and `probe` stays a normal word for
+hardware and log discovery; commit with a gate red; add a file-level
+`#![allow(dead_code)]` without the condition that removes it; write `unsafe`
+without its argument.
 
 A push is the maintainer's decision and nobody else's, including an agent that
 has been writing the code all session.  It is the one action here that editing

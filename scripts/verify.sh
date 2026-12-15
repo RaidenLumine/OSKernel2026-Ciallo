@@ -193,6 +193,15 @@ run_p0() {
     sh scripts/check-comment-punctuation.sh \
         || fail "a comment or a document uses punctuation the style refuses"
 
+    # The markers `docs/fmts/comments.md` refuses, the debug probe and
+    # `TEMPORARY` marker `AGENTS.md` forbids, and the file-level
+    # `#![allow(dead_code)]` that `docs/fmts/code-style.md` requires to
+    # carry a removal condition.  The rules were prose; this gate reads
+    # them from the tree.
+    step "scripts/check-markers.sh"
+    sh scripts/check-markers.sh \
+        || fail "a named debug marker or an unconditional file-level dead_code suppression is present"
+
     step "scripts/check-docs.sh"
     sh scripts/check-docs.sh || fail "a document cites a file the tree does not have"
 
