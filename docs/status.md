@@ -5668,10 +5668,11 @@ LoongArch 已经走 `arch/loongarch64` 的共享内核路线，不再依赖单�
 `kernel-la` syscall handler。修复已线性化并并入 `master`（2026-12-15；原
 `la-impl` 分支，更早为 `la-fix`）。
 
-**basic 组实测（2026-12-14）。** 官方 basic 程序放在本地 EXT4 盘上，LA 与 RV 都
+**basic 组实测（2026-12-14；2026-12-15 在 `effaa4b9` 上复测）。** 官方 basic 程序放在本地 EXT4 盘上，LA 与 RV 都
 打印 32 个 START 和 32 个 END，guest 自己关机（`QEMU_EXIT=0`），LA 在 QEMU
 10.0.2 与 10.2.2 下结果相同。用官方 `judge_basic-musl.py` 判分，LA 与
-RV 都是 102/102；这是本地自测，不是平台记录。日志与分数在
+RV 都是 102/102；复测在 loader 开始拒绝未支持动态重定位表之后进行，两架构仍
+均为 102/102。这是本地自测，不是平台记录。日志与分数在
 [`docs/contest/evidence/`](contest/evidence/README.md)。盘的 EXT4 特性与官方发布的
 镜像一致，包括 `metadata_csum` 与 `64bit`；不带
 `metadata_csum` 的盘标记计数相同，最终版本没有在那种盘上判分。

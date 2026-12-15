@@ -1,7 +1,10 @@
 # Basic group logs and score
 
-Two serial logs and the judge's answer for them, taken on 2026-12-14 from
-commit `8ffac66e` of `la-impl`.
+Two serial logs and the judge's answer for them, taken on 2026-12-15 from
+commit `effaa4b9` of `la-impl`.  This rerun followed the loader change that
+refuses unsupported dynamic relocation tables; both machines still score
+102/102.  The previous run on commit `8ffac66e` (2026-12-14) gave the same
+score.
 
 | File | Machine | Markers | QEMU exit | Score |
 |------|---------|---------|-----------|-------|
