@@ -19,7 +19,8 @@ the author; the inherited trailers are one source for it, not a generator,
 because a new commit carries one only when the author chooses to add it.
 
 - DeepSeek V4.1 Flash, in several version tags (Deepseek-V4.1-Flash,
-  Deepseek-V4.1-Flash-1017, deepseek-flash, deepseek-v4-flash-0731).
+  Deepseek-V4.1-Flash-1017, Deepseek-V4.1-Flash-1214, deepseek-flash,
+  deepseek-v4-flash-0731).
 - GLM 5.3 Flash (GLM-5.3-Flash).
 - Tencent Hy4 Flash (Hy4, Hy).
 - Claude Opus 5.5 (claude-opus-5-5).
@@ -42,6 +43,38 @@ or a fix, the author read it against the surrounding interfaces, and the
 author edited it until it matched the tree's own format rules and passed the
 gate.  Design decisions were argued in the RFCs under `docs/rfcs/` before the
 code that implements them landed.
+
+## Commit record
+
+The contest asks for AI use in the commit record as well as in this statement.
+The trailer is optional under RFC 0029, so the trailer count alone is not a
+complete map.  This table maps the LoongArch work (`master..la-impl`: 32
+commits when PR #20 was reviewed, plus the review-fix commits on top) by
+batch.  Of those 32, the 6 that carry an `Assisted-by:` trailer are exactly
+the 2026-12-13 bring-up batch.
+
+| Batch | Commits | Work | Tool record |
+| --- | --- | --- | --- |
+| Bring-up, 2026-12-13 | `a8681657`..`23df7def` (6) | RFC 0027, serial handshake, PCI walk, EXT4 superblock, native ELF, first native test point | Each carries `Assisted-by: Hy:Hy4 flash` |
+| Contest hardening, 2026-12-14 | `a154a676`..`6df12ef3` (17) | issue #1 wording, per-trap frame, direct window, timer, DMA bus addresses, Linux ABI `statx` and `brk`, virtio-blk queue depth, ext4 `metadata_csum`, volume sync, evidence | No trailer; drafted and reviewed in the same assisted workflow |
+| Gate and status, 2026-12-14/15 | `0b247f95`, `f9a768c2`..`6c0cb1f3` (9) | gate tiers, trailer wording, stale references, status, hotplug diagnosis and xHCI latch, `CARGO_TARGET_DIR`, post-merge statements | No trailer; diagnostic and review changes |
+| Review fixes, 2026-12-15 | `ad160c8b` onward | remove retired bring-up image, refuse unsupported relocation tables, single-CPU and commit-record documentation | Each carries `Assisted-by: Deepseek:Deepseek-V4.1-Flash-1214` |
+
+Representative interactions behind these batches, from the author's notes:
+
+- **LoongArch bring-up:** the assistant proposed the machine contract from
+  QEMU's device tree and the existing xtask contract; the author booted each
+  step and kept only the logs that reached the next marker (serial handshake,
+  PCI bus 0, EXT4 superblock, native ELF).
+- **Trap fix:** a `PC=0` after `nanosleep` in the boot log was traced, with the
+  assistant, to the shared trap frame being overwritten by the timer interrupt
+  inside the syscall handler; the author verified the per-trap frame change.
+- **Test-score work:** the judge score moved 76, 80, 92, 96, 100, 102; each
+  step came from reading the runner log with the assistant and changing one
+  subsystem, then re-judging with the official script.
+- **xHCI hotplug:** 20 traced runs reproduced the failure once (run 15); the
+  assistant read the `device_del` trace against the serial log and proposed
+  the tick-sampled latch; the author ran the 20-run loop after the fix.
 
 ## Proportion and review
 
