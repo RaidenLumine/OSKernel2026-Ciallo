@@ -313,15 +313,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "la-kernel"
-version = "0.9.1"
-dependencies = [
- "abi",
- "block",
- "fs",
-]
-
-[[package]]
 name = "lock_api"
 version = "0.4.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"

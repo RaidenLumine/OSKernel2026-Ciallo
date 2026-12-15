@@ -58,7 +58,6 @@ inflate               795    8
 ipc                   343    9
 irq                   462   12
 kernel              62658  351
-la-kernel             997    0 # exempt: a bare-metal bring-up image whose machine code is gated off on the host; its proof is the boot and the START/END markers, the same reason `bootloader` and `init` carry no host tests
 memory               2288   36
 net                 23735  337 # the protocols a machine configures and names itself with, beside the ones it carries: DHCP's four messages, DNS's query and answer, and the prefix a router lets a host configure itself from, each with the host tests a boot cannot isolate
 netdev                137    3

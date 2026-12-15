@@ -12,7 +12,6 @@ members = [
     "devices/block",
     "fs",
     "kernel",
-    "la-kernel",
     "devices/netdev",
     "memory",
     "net",
