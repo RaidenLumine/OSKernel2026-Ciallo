@@ -197,6 +197,19 @@ const DT_NULL: u64 = 0;
 const DT_RELA: u64 = 7;
 const DT_RELASZ: u64 = 8;
 const DT_RELAENT: u64 = 9;
+// Tags that name a relocation table this loader does not apply: `REL`
+// entries without an addend, PLT fixups beside the relative table, and
+// `RELR` bitmaps.  Their presence is refused rather than skipped, because
+// the pointers they name would otherwise reach user mode unfixed.
+const DT_PLTRELSZ: u64 = 2;
+const DT_REL: u64 = 17;
+const DT_RELSZ: u64 = 18;
+const DT_RELENT: u64 = 19;
+const DT_PLTREL: u64 = 20;
+const DT_JMPREL: u64 = 23;
+const DT_RELRSZ: u64 = 35;
+const DT_RELR: u64 = 36;
+const DT_RELRENT: u64 = 37;
 /// One `Elf64_Rela`: `r_offset`, `r_info`, `r_addend`.
 const RELA_ENTRY_SIZE: usize = 24;
 const FLAG_EXECUTE: u32 = 1;
@@ -577,6 +590,8 @@ fn apply_relative_relocations(
             DT_RELA => rela = Some(value),
             DT_RELASZ => rela_size = Some(value),
             DT_RELAENT => rela_entry = Some(value),
+            DT_PLTRELSZ | DT_REL | DT_RELSZ | DT_RELENT | DT_PLTREL | DT_JMPREL | DT_RELRSZ
+            | DT_RELR | DT_RELRENT => return Err(LoadError::Relocation),
             _ => {}
         }
         at += 16;
@@ -1207,6 +1222,70 @@ mod tests {
         let patched = u64::from_le_bytes(image[0x2200..0x2208].try_into().unwrap());
         assert_eq!(patched as usize, base + 0x2300);
         assert_eq!(loaded.entry, base + 0x1000);
+    }
+
+    /// A PIE with one `PT_DYNAMIC` holding exactly the tags given.
+    ///
+    /// One RWE LOAD covers file offsets 0x1000..0x4000 at virtual address
+    /// zero; the dynamic array is at file offset 0x2000 (virtual 0x1000).
+    fn pie_with_dynamic(tags: &[(u64, u64)]) -> Vec<u8> {
+        let mut image = elf(
+            258,
+            0x1000,
+            &[SegmentSpec {
+                vaddr: 0,
+                offset: FIRST_OFFSET,
+                filesz: 0x3000,
+                memsz: 0x3000,
+                flags: FLAG_R | FLAG_W | FLAG_X,
+            }],
+        );
+        image[16..18].copy_from_slice(&3u16.to_le_bytes()); // e_type: ET_DYN
+        let dynamic_header = 64 + 56;
+        let size = (tags.len() * 16) as u64;
+        image[dynamic_header..dynamic_header + 4].copy_from_slice(&2u32.to_le_bytes());
+        image[dynamic_header + 8..dynamic_header + 16].copy_from_slice(&0x2000u64.to_le_bytes());
+        image[dynamic_header + 16..dynamic_header + 24].copy_from_slice(&0x1000u64.to_le_bytes());
+        image[dynamic_header + 32..dynamic_header + 40].copy_from_slice(&size.to_le_bytes());
+        image[dynamic_header + 40..dynamic_header + 48].copy_from_slice(&size.to_le_bytes());
+        image[dynamic_header + 4..dynamic_header + 8].copy_from_slice(&6u32.to_le_bytes());
+        image[56..58].copy_from_slice(&2u16.to_le_bytes()); // e_phnum: 2
+        for (index, (tag, value)) in tags.iter().enumerate() {
+            let at = 0x2000 + index * 16;
+            image[at..at + 8].copy_from_slice(&tag.to_le_bytes());
+            image[at + 8..at + 16].copy_from_slice(&value.to_le_bytes());
+        }
+        image
+    }
+
+    /// A dynamic segment that names a relocation table this loader does not
+    /// apply is refused, not mistaken for a static file.
+    ///
+    /// Each tag below names `REL`, PLT or `RELR` fixups beside the `RELA`
+    /// table this loader understands.  Skipping them would leave the pointers
+    /// they name unfixed and map the program as if it carried no fixups at
+    /// all.
+    #[test]
+    fn a_dynamic_relocation_table_other_than_rela_is_refused() {
+        let base = crate::address_space::USER_BASE + 0x1000;
+        for (tag, value) in [
+            (2u64, 0x10u64), // DT_PLTRELSZ
+            (17, 0x2100),    // DT_REL
+            (18, 0x10),      // DT_RELSZ
+            (19, 0x10),      // DT_RELENT
+            (20, 0x11),      // DT_PLTREL
+            (23, 0x2100),    // DT_JMPREL
+            (35, 0x10),      // DT_RELRSZ
+            (36, 0x2100),    // DT_RELR
+            (37, 0x10),      // DT_RELRENT
+        ] {
+            let mut image = pie_with_dynamic(&[(tag, value), (7, 0x2100), (8, 0), (9, 24), (0, 0)]);
+            assert_eq!(
+                super::load_relocated(&mut image, 258, base),
+                Err(LoadError::Relocation),
+                "tag {tag} names a relocation table this loader cannot apply"
+            );
+        }
     }
 
     #[test]
