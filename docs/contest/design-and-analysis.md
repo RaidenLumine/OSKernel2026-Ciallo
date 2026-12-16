@@ -81,16 +81,26 @@ examples show the method.
 
 ## Contest interface and what remains
 
-The contest runner mounts an EXT4 image containing precompiled ELF test
-programs and a _testcode.sh script on a virtio block device.  The kernel
-must scan that image, run the test points in series, print the group markers
-and results, then shut down.  The RISC-V machine discovers the runner's
-virtio-MMIO functions from the device tree, drives a legacy MMIO block device,
-mounts the external EXT4 volume at `/contest`, and recursively finds the test
-ELFs under `/contest/basic`.  The scan follows the order in run-all.sh and
-hands the points to a serial queue, so one program's marker cannot interleave
-with another's output.  Kernel log writes are muted while a point runs; only
-program output and the group markers reach the runner's serial reader.
+The contest runner mounts an EXT4 image on a virtio block device.  The
+image holds one directory per C library, `musl/` and `glibc/`, and each holds
+a `<group>_testcode.sh` per test group beside the group's programs.  The
+kernel must scan that image, run the test points in series, print the group
+markers and results, then shut down.  The RISC-V machine discovers the
+runner's virtio-MMIO functions from the device tree, drives a legacy MMIO
+block device, and mounts the external EXT4 volume at `/contest`.  The scan
+looks for basic_testcode.sh at the volume's root and in each directory
+directly below it.  It reads the group's name from that script's own `GROUP
+START` line (`basic-musl`, `basic-glibc`), because the runner scores each
+group under that name.  It then queues the group's START marker, the ELFs in
+the group's `basic/` directory in the order its run-all.sh lists them, and
+the END marker.  Every other group's script needs a shell, so those groups are
+not run and get no markers.  Before the first program starts, the volume is
+also mounted at `/`, because the runner's programs expect its paths:
+`test_chdir` reads `/glibc/basic/test_chdir` into a 30-byte buffer, and the
+same path under `/contest` did not fit.  The queue is serial, so one program's
+marker cannot interleave with another's output.  Kernel log writes are muted
+while a point runs; only program output and the group markers reach the
+runner's serial reader.
 When the queue empties, the boot powers off through SBI SRST and QEMU exits
 with status 0.
 

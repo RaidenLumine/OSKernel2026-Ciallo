@@ -1,5 +1,28 @@
 # Basic group logs and score
 
+## On the official full disks
+
+Two serial logs taken on 2026-12-16 from branch `basic-4col` (on master
+`2e08527e`), booted on the official test disks `sdcard-rv.img` and
+`sdcard-la.img`.  Each disk holds `musl/` and `glibc/`, and the kernel runs
+the `basic` group of both, so each log holds two groups.  Each group's lines,
+from its START to its END marker, were given to the judge on their own.
+
+| File | Machine | Group | Markers | Score |
+|------|---------|-------|---------|-------|
+| [`basic-full-rv.txt`](basic-full-rv.txt) | riscv64 | basic-glibc | 32 START, 32 END | 102/102 |
+| [`basic-full-rv.txt`](basic-full-rv.txt) | riscv64 | basic-musl | 32 START, 32 END | 102/102 |
+| [`basic-full-la.txt`](basic-full-la.txt) | loongarch64 | basic-glibc | 32 START, 32 END | 102/102 |
+| [`basic-full-la.txt`](basic-full-la.txt) | loongarch64 | basic-musl | 32 START, 32 END | 102/102 |
+
+The compressed disks have SHA-256
+`2b59aee4d26681b2d78a8faa615ac216f723a8ea157544e7867bbc8c77aac087` (rv) and
+`3cbeae1095d788cd8255e4929bcc6dace96dbe4999b6eaec003ae6fe2cdba42b` (la).
+The judge, QEMU and arguments are the ones below.  This is a self-test too,
+not the platform's own record.
+
+## On the local basic disk
+
 Two serial logs and the judge's answer for them, taken on 2026-12-15 from
 commit `effaa4b9` of `la-impl`.  This rerun followed the loader change that
 refuses unsupported dynamic relocation tables; both machines still score
