@@ -82,9 +82,8 @@ pub(super) fn serve_paths(
     if number == SyscallNumber::ReadDir as usize {
         // `ReadDir(path, index, buffer, length)`: one entry of the directory
         // at the path, written into the caller's buffer as the ABI's record
-        // with the name packed after it.  The answer is the bytes written,
-        // and the evidence line names the path and the index, the entry's
-        // name is in the record the caller now holds.
+        // with the name packed after it.  The answer is the bytes written;
+        // the entry's name is in the record the caller now holds.
         let mut path_bytes = [0u8; OPEN_PATH_MAX];
         let Ok(path) = copy_user_path(call.arguments[0], &mut path_bytes) else {
             return Some(CallOutcome::Return(abi::syscall::encode_error(
@@ -107,17 +106,6 @@ pub(super) fn serve_paths(
         // record and the name, and nothing past either.
         let destination = unsafe { core::slice::from_raw_parts_mut(buffer as *mut u8, length) };
         let outcome = through_registry(&mut context, Some(path), None, Some(destination));
-        if let CallOutcome::Return(answer) = outcome
-            && !abi::syscall::is_error_status(answer)
-        {
-            arch::serial::write_str("protofire: process ");
-            arch::serial::write_u32(crate::scheduler::current_pid().unwrap_or(0));
-            arch::serial::write_str(" read ");
-            arch::serial::write_str(path);
-            arch::serial::write_str(" entry ");
-            arch::serial::write_u32(call.arguments[1] as u32);
-            arch::serial::write_str("\n");
-        }
         return Some(outcome);
     }
     if number == SyscallNumber::StatFd as usize || number == SyscallNumber::ReadDirFd as usize {
