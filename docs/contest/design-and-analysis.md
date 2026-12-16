@@ -9,7 +9,8 @@ document and the code disagree, the code is the authority.
 The submitted tree implements a `no_std` kernel for RISC-V 64 and LoongArch
 64.  It has a memory manager, a process model, a filesystem layer with ten
 filesystem drivers, a network stack, a virtio PCI driver set, a syscall ABI,
-and two user programs built into the boot image.
+and three user programs built into the boot image (`init`, `shell` and
+`service_manager`).
 The build produces `kernel-rv` and `kernel-la` from `Makefile`.
 
 The LoongArch image, `kernel-la`, is now the shared kernel built for
