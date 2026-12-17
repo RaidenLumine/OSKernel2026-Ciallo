@@ -13,6 +13,9 @@
 #[cfg(not(target_os = "none"))]
 extern crate alloc;
 
+/// The machine field Linux `uname` reports, naming the port that built it.
+pub const MACHINE_NAME: &[u8] = b"x86_64";
+
 pub mod apic;
 pub mod boot;
 pub mod context;

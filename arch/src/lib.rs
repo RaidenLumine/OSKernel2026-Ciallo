@@ -307,6 +307,17 @@ pub use arch_x86_64::program_bytes;
 // Which numbered program is the pipe's reader, which its writer, and which
 // the image `exec` hands a process to.  The numbering is the image's, so it
 // lives with the image.
+// The machine field Linux `uname` reports, so the kernel asks the machine
+// instead of naming a target in its own source.
+#[cfg(target_arch = "aarch64")]
+pub use arch_aarch64::MACHINE_NAME;
+#[cfg(target_arch = "loongarch64")]
+pub use arch_loongarch64::MACHINE_NAME;
+#[cfg(target_arch = "riscv64")]
+pub use arch_riscv64::MACHINE_NAME;
+#[cfg(target_arch = "x86_64")]
+pub use arch_x86_64::MACHINE_NAME;
+
 #[cfg(target_arch = "aarch64")]
 pub use arch_aarch64::ELF_MACHINE;
 #[cfg(target_arch = "aarch64")]

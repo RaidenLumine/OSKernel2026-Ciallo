@@ -540,9 +540,18 @@ fn serve_pipe(call: CallFrame, frame: &mut arch::Context, native: NativeServe) -
 ///
 /// A Linux `struct utsname` is six 65-byte NUL-padded fields.  The strings
 /// name the ABI this kernel serves rather than claiming a host release it
-/// does not run; the contest test only reads them as a line of text.
+/// does not run; the machine field comes from the arch layer, so a
+/// LoongArch boot does not report `riscv64` as a constant copied from
+/// another port.
 fn serve_uname(call: CallFrame) -> CallOutcome {
-    const FIELDS: [&[u8]; 6] = [b"Linux", b"protofire", b"1.0", b"#1", b"riscv64", b""];
+    const FIELDS: [&[u8]; 6] = [
+        b"Linux",
+        b"protofire",
+        b"1.0",
+        b"#1",
+        arch::MACHINE_NAME,
+        b"",
+    ];
     const FIELD_BYTES: usize = 65;
     let buffer = call.arguments[0];
     if !crate::address_space::user_range(buffer, FIELDS.len() * FIELD_BYTES, true) {
@@ -1083,6 +1092,14 @@ mod tests {
             CallOutcome::Return(value) => assert_eq!(value, usize::MAX - abi::linux::ENOENT),
             _ => panic!("an error came back as an exit"),
         }
+    }
+
+    /// `uname`'s machine field names the architecture the kernel was built
+    /// for; the LoongArch port used to print `riscv64` because it was fixed.
+    #[test]
+    fn uname_names_the_architecture_it_was_built_for() {
+        extern crate std;
+        assert_eq!(arch::MACHINE_NAME, std::env::consts::ARCH.as_bytes());
     }
 
     /// The offsets a loongarch64 libc reads its `fstat` answer from.

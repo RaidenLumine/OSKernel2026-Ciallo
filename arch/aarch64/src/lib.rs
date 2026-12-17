@@ -39,6 +39,9 @@ core::arch::global_asm!(
     KERNEL_STACK_RESERVATION = const smp::kernel_stack_reservation(),
 );
 
+/// The machine field Linux `uname` reports, naming the port that built it.
+pub const MACHINE_NAME: &[u8] = b"aarch64";
+
 pub mod boot;
 pub mod gic;
 pub mod gicv2m;

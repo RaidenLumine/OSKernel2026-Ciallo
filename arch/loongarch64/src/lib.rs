@@ -17,6 +17,9 @@
 #[cfg(target_os = "none")]
 core::arch::global_asm!(include_str!("entry.S"));
 
+/// The machine field Linux `uname` reports, naming the port that built it.
+pub const MACHINE_NAME: &[u8] = b"loongarch64";
+
 pub mod boot;
 pub mod interrupts;
 pub mod paging;
