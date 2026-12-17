@@ -4,9 +4,13 @@
 //! a device driver.
 //!
 //! The machine names every MMIO function in its device tree; this file asks
-//! for their bases, checks which one is a block device, and builds the
-//! modern transport over it.  It knows no PCI and no filesystem, which is why
-//! the same function can serve a disk and, later, a network card.
+//! for their bases, sorts them by ascending address, checks which one is a
+//! block device, and builds the modern transport over it.  Sorting matters:
+//! QEMU's RISC-V `virt` tree lists `virtio,mmio` nodes from the highest
+//! address down, so the first block device in tree order is the optional
+//! second disk (`bus.1`) rather than the test disk on `bus.0`, which is the
+//! lowest address.  It knows no PCI and no filesystem, which is why the same
+//! function can serve a disk and, later, a network card.
 
 use alloc::sync::Arc;
 
@@ -23,14 +27,17 @@ const MAX_REGIONS: usize = 16;
 /// Find the first virtio block device on the MMIO bus.
 ///
 /// `None` is an ordinary answer: most machines this tree boots have no MMIO
-/// virtio function at all.  Each candidate is mapped uncached before its
-/// registers are read, because a cached device register is a stale answer.
+/// virtio function at all.  Candidates are probed from the lowest address
+/// up, because the device tree does not promise an order; each candidate is
+/// mapped uncached before its registers are read, because a cached device
+/// register is a stale answer.
 pub fn find_block() -> Option<Arc<dyn virtio_core::Transport>> {
     let mut regions = [0u64; MAX_REGIONS];
     let count = arch::virtio_mmio_regions(&mut regions);
     if count == 0 {
         return None;
     }
+    sort_regions(&mut regions, count);
     arch::serial::write_str("protofire: device tree names ");
     arch::serial::write_u32(count as u32);
     arch::serial::write_str(" virtio-mmio function(s)\n");
@@ -68,4 +75,48 @@ pub fn find_block() -> Option<Arc<dyn virtio_core::Transport>> {
         return Some(Arc::new(transport));
     }
     None
+}
+
+/// Put the device tree's regions in ascending address order.
+///
+/// Only the first `count` entries came from the tree; anything past them is
+/// left alone.  A sixteen-entry insertion sort is smaller than pulling in a
+/// sort routine for a list this short.
+fn sort_regions(regions: &mut [u64], count: usize) {
+    let count = count.min(regions.len());
+    for index in 1..count {
+        let value = regions[index];
+        let mut at = index;
+        while at > 0 && regions[at - 1] > value {
+            regions[at] = regions[at - 1];
+            at -= 1;
+        }
+        regions[at] = value;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sort_regions;
+
+    /// QEMU's `virt` tree lists the eight slots from the highest address down;
+    /// the test disk is on the lowest one (`bus.0`), so it must be probed
+    /// first even when a second disk sits on `bus.1`.
+    #[test]
+    fn regions_are_probed_from_the_lowest_address_up() {
+        let mut regions = [0x1000_8000, 0x1000_7000, 0x1000_2000, 0x1000_1000];
+        sort_regions(&mut regions, 4);
+        assert_eq!(
+            regions,
+            [0x1000_1000, 0x1000_2000, 0x1000_7000, 0x1000_8000]
+        );
+    }
+
+    /// Entries past the count the tree returned are not part of the list.
+    #[test]
+    fn entries_past_the_count_are_untouched() {
+        let mut regions = [0x1000_2000, 0x1000_1000, 0x99];
+        sort_regions(&mut regions, 2);
+        assert_eq!(regions, [0x1000_1000, 0x1000_2000, 0x99]);
+    }
 }
