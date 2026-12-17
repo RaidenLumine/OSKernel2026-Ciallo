@@ -55,7 +55,10 @@ not by quietly editing a checker.
 `master` becomes a DAG rather than a line.  A landing may fast-forward when
 the branch is already a descendant, and otherwise creates a two-parent merge.
 The integration command changes from `git merge --ff-only <branch>` to
-`git merge <branch>`: fast-forward when git can, merge commit when it cannot.
+`git merge --signoff <branch>`: fast-forward when git can, merge commit when it
+cannot.  `--signoff` supplies the `Signed-off-by:` trailer a merge commit must
+carry; git adds none on its own, so a plain `git merge` is refused by the
+installed hook, and a web-interface merge adds none either.
 Do not add `--no-ff` to every landing; a merge whose second parent carries no
 new line is an empty event, not a record of integration.
 

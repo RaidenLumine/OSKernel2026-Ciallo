@@ -111,10 +111,14 @@ git push -u origin futex-wake-key
 A maintainer lands the branch with an ordinary merge:
 
 ```sh
-git switch master && git merge futex-wake-key && git push
+git switch master && git merge --signoff futex-wake-key && git push
 ```
 
 That fast-forwards when git can and records a two-parent merge when it cannot.
+`--signoff` supplies the `Signed-off-by:` trailer the merge commit must carry;
+git adds no sign-off on its own, so a plain `git merge` is refused by the
+installed hook, and a web-interface merge adds none either.  Land the merge
+locally with `--signoff`, or add the trailer before the gate checks the range.
 Do not add `--no-ff` to every landing: a merge whose second parent carries no
 new line is an empty event, not a record of integration.
 

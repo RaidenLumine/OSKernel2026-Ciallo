@@ -310,6 +310,9 @@ A comment and a document follow the same language choice now.  See
 
 A pull request lands by fast-forward when git can and by a merge commit when it
 cannot, as [RFC 0030](../rfcs/0030-allow-merges-in-the-history.md) decided.
+Land a merge with `git merge --signoff <branch>`: git adds no `Signed-off-by:`
+to the generated merge message on its own, and a web-interface merge adds none
+either, while the hook and the gate both require it.
 **Nothing is squashed at merge**: a `fixup!` commit that reaches a pull request
 reaches `master`.  `git commit --fixup=<sha> -s` is still how a review round is
 answered, and `git rebase --autosquash` before asking for the next round folds
