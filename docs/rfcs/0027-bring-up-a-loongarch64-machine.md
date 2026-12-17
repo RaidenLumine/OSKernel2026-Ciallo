@@ -270,7 +270,10 @@ PC-relative `la.local`, so on the second it stayed at the low address, the
 kernel's pointers were not window pointers, and the boot tripped the
 allocator's check after the first mount.  The entry now puts the window's base
 into the target, and `cargo xtask check --machine loongarch64` prints its 31
-required lines on 10.0.2 and on 10.2.2.
+required lines on 9.2.1 (the version named in the 2025 contest instructions),
+10.0.2 and 10.2.2.  A `-smp` count above one is safe: the other CPUs stay in
+their wait loop because this port starts no secondary CPU
+(`MAX_SECONDARY_HARTS = 0`).
 
 The device tree is the same on both: RAM at `0` for 256 MiB and the rest from
 `0x80000000`, the ECAM at `0x20000000` for 128 MiB, and the BAR window at

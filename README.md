@@ -42,9 +42,10 @@ pacman -S qemu-system-x86 qemu-system-arm qemu-system-misc
 ```
 
 LoongArch needs `qemu-system-loongarch64`, and the local `p1` gate boots it.
-The contest image pins QEMU 10.0.2, which enters the `-kernel` ELF at a
-different address than 10.2.x does; `cargo xtask check --machine loongarch64`
-prints its 31 required lines on both.
+The contest image pins QEMU 10.0.2, and the 2025 contest instructions name
+QEMU 9.2.1; `cargo xtask check --machine loongarch64` prints its 31 required
+lines on 9.2.1, 10.0.2 and 10.2.2.  With `-smp` above one, only CPU 0 runs:
+the other CPUs wait until a kernel starts them, and this port starts none.
 See [RFC 0027](docs/rfcs/0027-bring-up-a-loongarch64-machine.md).
 
 ```sh
@@ -125,12 +126,15 @@ middle-west and south China regional track.
   it finds the virtio block device on PCI, mounts the runner's EXT4 image,
   loads native LoongArch ELFs and reaches user mode.  The official QEMU's
   `xtask check --machine loongarch64` passes all 31 required boot lines.
-  On a local EXT4 disk holding the official basic programs, all 32 print
-  their `START` and `END` markers and the guest powers itself off, on QEMU
-  10.0.2 and 10.2.2 alike, and the contest's judge gives LoongArch and RISC-V
-  102/102 each.  [The logs](docs/contest/evidence/README.md) are kept.  It holds
-  on a disk with the published contest image's EXT4 features, `metadata_csum`
-  among them, and `e2fsck` finds nothing wrong with the disk afterwards.
+  On the official full test disks, which hold `musl/` and `glibc/`, the
+  kernel runs both `basic` groups and each scores 102/102 on RISC-V and on
+  LoongArch.  On a local EXT4 disk holding the official basic programs all 32
+  print their `START` and `END` markers and the guest powers itself off, on
+  QEMU 10.0.2 and 10.2.2 alike, and the contest's judge gives LoongArch and
+  RISC-V 102/102 each.  [The logs](docs/contest/evidence/README.md) are kept.
+  It holds on a disk with the published contest image's EXT4 features,
+  `metadata_csum` among them, and `e2fsck` finds nothing wrong with the disk
+  afterwards.
   [RFC 0027](docs/rfcs/0027-bring-up-a-loongarch64-machine.md) records the
   decisions, evidence and remaining work.  Every LoongArch result here is
   single-CPU: `MAX_SECONDARY_HARTS = 0`, SMP is not implemented, and these runs
@@ -141,8 +145,10 @@ middle-west and south China regional track.
 - Official platform result record: not yet available.  The automated runner
   requires at least one complete functional and performance run; the local
   real-image result below is a self-test and does not replace that record.
-- Local real-image self-test: 102/102 on the basic group, using the runner's
-  toolchain, EXT4 layout and QEMU device arguments.  The measured trajectory
+- Local real-image self-test: 102/102 on each of the two basic groups
+  (`basic-glibc` and `basic-musl`) on the official full disks and 102/102 on
+  the local single-group disk, using the runner's toolchain, EXT4 layout and
+  QEMU device arguments.  The measured trajectory
   was 76 (fix9 image), 80 (restoring an empty `mnt/` directory), 92 (Linux
   `wait4` and copy-on-write restoration of a fork's RWE page), 96 (per-task
   stdout line buffering), 100 (a process `clone` that resumes on a
