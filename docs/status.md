@@ -5667,7 +5667,7 @@ LoongArch 已经走 `arch/loongarch64` 的共享内核路线，不再依赖单�
 `kernel-la` syscall handler。修复已线性化并并入 `master`（2026-12-15；原
 `la-impl` 分支，更早为 `la-fix`）。
 
-**basic 组实测（2026-12-14；2026-12-15 在 `effaa4b9` 上复测；2026-12-16 用官方完整评测盘复测）。** 官方完整评测盘
+**basic 组实测（2026-12-14；2026-12-15 在 `effaa4b9` 上复测；2026-12-16 用官方完整评测盘复测；2026-12-17 在 `1f310f77` 上复测）。** 官方完整评测盘
 `sdcard-rv.img` / `sdcard-la.img` 含 `musl/` 与 `glibc/`，扫描到 24 个测试脚本、2 个无需
 shell 的组；启动前把 runner 盘挂到 `/`，组名取自脚本的 `GROUP START` 行。每台机器两个
 basic 组（`basic-glibc` 与 `basic-musl`）各打印 32 个 START 和 32 个 END，用官方
@@ -5679,7 +5679,8 @@ basic 组（`basic-glibc` 与 `basic-musl`）各打印 32 个 START 和 32 个 E
 `-smp 2`、`-smp 8` 都只有 1 个 CPU 在线；官方 pre-2025 README 的 LoongArch 命令把
 `virtio-blk-pci` 挂到 `bus=virtio-mmio-bus.0`，在 9.2.1 与 10.0.2 上都会报
 `Bus 'virtio-mmio-bus.0' not found`，去掉该属性的命令（含 `hostfwd` 与两块盘）可用。
-2026-12-17 起 `serve_uname` 的机器字段按架构返回，LoongArch 不再报 `riscv64`。
+2026-12-17 起 `serve_uname` 的机器字段按架构返回，复测日志里 LoongArch 的
+`Uname` 行已为 `loongarch64`。
 这是本地自测，不是平台记录。日志与分数在
 [`docs/contest/evidence/`](contest/evidence/README.md)。盘的 EXT4 特性与官方发布的
 镜像一致，包括 `metadata_csum` 与 `64bit`；不带

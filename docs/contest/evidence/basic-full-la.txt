@@ -4,7 +4,7 @@ protofire: page table built and installed, 4 KiB granule
 protofire: frame pool 16384 frame(s), 16384 free, 0 in page tables, pool check ok
 protofire: interrupt table installed, interrupts on
 protofire: interrupt path not exercised (this machine has no controller to raise one)
-protofire: heap at 0x9000000000ca5120..0x9000000004ca5120
+protofire: heap at 0x9000000000ca3120..0x9000000004ca3120
 protofire: pcspkr played 1000 Hz, then silenced
 protofire: pcie ecam at 0x0000000020000000, window 131072 KiB, already mapped
 protofire: nvme scan found 3 device(s), none of them a controller
@@ -41,7 +41,7 @@ protofire: /cdrom/README.TXT reads back from the disc
 protofire: /btrfs/greeting.txt reads back what the boot wrote through the volume it built
 protofire: /proc/version reads back from the kernel
 protofire: /dev lists 2 device(s)
-protofire: heap checked after mount, carved 0x000000000020a1c0 byte(s), and the free lists agree
+protofire: heap checked after mount, carved 0x000000000020a290 byte(s), and the free lists agree
 protofire: pcie ecam at 0x0000000020000000, window 131072 KiB, already mapped
 protofire: display scan found 3 device(s), none of them a display
 protofire: syscall table installed, 99 number(s) served
@@ -52,11 +52,11 @@ protofire: filesystem mounted and read /greeting.txt through syscall open/read/c
 protofire: no external interrupt controller
 protofire: console source not claimed
 protofire: timer line enabled = 0
-protofire: timer counter 2262 ticks apart
-protofire: timer clock claims 100 MHz, moved 22620 ticks per claimed MHz of spin
+protofire: timer counter 503 ticks apart
+protofire: timer clock claims 100 MHz, moved 5030 ticks per claimed MHz of spin
 protofire: timer control 10000001
 protofire: timer armed at 100000 ticks/ms
-protofire: time origin 0x0000000066035e94 at 100 MHz
+protofire: time origin 0x0000000027d8d628 at 100 MHz
 protofire: random seeded, two reads differ
 protofire: cpus online = 1
 protofire: cpu 0 id 0, scheduler owner, 0 tick(s)
@@ -65,7 +65,7 @@ protofire: tlb shootdown every cpu answered
 protofire: console interrupt(s) taken = 0
 protofire: services installed = 2, frozen
 protofire: /service lists 2 service(s), installed and frozen
-protofire: clock service answered 0x00000000660c1b82 through the table
+protofire: clock service answered 0x0000000027dc4c99 through the table
 protofire: pcie ecam at 0x0000000020000000, window 131072 KiB, already mapped
 protofire: pci scan found 3 device(s) on 1 bus, looking for virtio-net
 protofire: pci bars assigned 0, kept 4, no room 0, refused 0
@@ -81,13 +81,13 @@ protofire: ipv6 echo reply to fe80:0000:0000:0000:5055:0aff:fe00:0202, identifie
 protofire: a datagram for port 9200 woke 0 blocked task(s)
 protofire: fragments reassembled 20 byte(s), intact
 protofire: a datagram for port 53000 woke 0 blocked task(s)
-protofire: dns resolved example.com to 198.18.0.114
+protofire: dns resolved example.com to 172.66.147.243
 protofire: slaac configured 2001:0db8:0000:0000:5054:00ff:fe12:3456 from its router's prefix
 protofire: ipv6 route via fe80:0000:0000:0000:5055:0aff:fe00:0202, and an off-link address is asked for through it
 protofire: a datagram for port 9100 woke 0 blocked task(s)
 protofire: ipv6 udp received 10 byte(s) from this machine
 protofire: ipv6 tcp echoed 2 byte(s) of 2, round trip
-protofire: udp sent from port 40000, refused by 127.0.0.1: port unreachable, waited 2 time(s)
+protofire: udp sent from port 40000, refused by 127.0.0.1: port unreachable, waited 0 time(s)
 protofire: tcp connected, listener 4, stream 5
 protofire: tcp echoed 9 byte(s) of 9, round trip
 protofire: tcp closed, both ends held in time wait
@@ -98,7 +98,7 @@ protofire: path mtu6 1460 -> 1220, the report reached the stream
 protofire: window 8192 -> 0, and a byte past it was refused
 protofire: peer window 8192 -> 0 -> 9, the peer's window bounded the write
 protofire: routes 1 -> 2, and the longer prefix chose 2
-protofire: round trip 550 then 4981 microseconds
+protofire: round trip 525 then 4959 microseconds
 protofire: the estimate moved with the measurement
 protofire: frame data 8 byte(s) sent, 8 held, the headers stayed out of the stream
 protofire: a datagram for port 9106 woke 0 blocked task(s)
@@ -174,8 +174,8 @@ pid = 16
 ========== END test_getppid ==========
 ========== START test_gettimeofday ==========
 gettimeofday success.
-start:1528, end:1640
-interval: 112
+start:298, end:327
+interval: 29
 ========== END test_gettimeofday ==========
 ========== START test_mkdir ==========
 mkdir ret: 0
@@ -231,7 +231,7 @@ umount success.
 return: 0
 ========== END test_umount ==========
 ========== START test_uname ==========
-Uname: Linux protofire 1.0 #1 riscv64 
+Uname: Linux protofire 1.0 #1 loongarch64 
 ========== END test_uname ==========
 ========== START test_unlink ==========
   unlink success!
@@ -250,21 +250,21 @@ wstatus: 3
 Hello operating system contest.
 ========== END test_write ==========
 ========== START test_yield ==========
-  I am child process: 41. iteration 2.
+  I am child process: 40. iteration 1.
   I am child process: 39. iteration 0.
-  I am child process: 40. iteration 1.
   I am child process: 41. iteration 2.
   I am child process: 40. iteration 1.
-  I am child process: 41. iteration 2.
-  I am child process: 39. iteration 0.
-  I am child process: 40. iteration 1.
-  I am child process: 40. iteration 1.
-  I am child process: 41. iteration 2.
-  I am child process: 41. iteration 2.
-  I am child process: 39. iteration 0.
   I am child process: 39. iteration 0.
   I am child process: 40. iteration 1.
   I am child process: 39. iteration 0.
+  I am child process: 41. iteration 2.
+  I am child process: 41. iteration 2.
+  I am child process: 40. iteration 1.
+  I am child process: 41. iteration 2.
+  I am child process: 39. iteration 0.
+  I am child process: 40. iteration 1.
+  I am child process: 39. iteration 0.
+  I am child process: 41. iteration 2.
 ========== END test_yield ==========
 #### OS COMP TEST GROUP END basic-glibc ####
 #### OS COMP TEST GROUP START basic-musl ####
@@ -325,8 +325,8 @@ pid = 57
 ========== END test_getppid ==========
 ========== START test_gettimeofday ==========
 gettimeofday success.
-start:4936, end:5047
-interval: 111
+start:1644, end:1672
+interval: 28
 ========== END test_gettimeofday ==========
 ========== START test_mkdir ==========
 mkdir ret: 0
@@ -382,7 +382,7 @@ umount success.
 return: 0
 ========== END test_umount ==========
 ========== START test_uname ==========
-Uname: Linux protofire 1.0 #1 riscv64 
+Uname: Linux protofire 1.0 #1 loongarch64 
 ========== END test_uname ==========
 ========== START test_unlink ==========
   unlink success!
@@ -403,18 +403,18 @@ Hello operating system contest.
 ========== START test_yield ==========
   I am child process: 81. iteration 1.
   I am child process: 80. iteration 0.
+  I am child process: 80. iteration 0.
   I am child process: 82. iteration 2.
   I am child process: 81. iteration 1.
   I am child process: 82. iteration 2.
   I am child process: 80. iteration 0.
+  I am child process: 81. iteration 1.
+  I am child process: 81. iteration 1.
+  I am child process: 81. iteration 1.
+  I am child process: 80. iteration 0.
+  I am child process: 80. iteration 0.
   I am child process: 82. iteration 2.
-  I am child process: 80. iteration 0.
-  I am child process: 81. iteration 1.
   I am child process: 82. iteration 2.
-  I am child process: 80. iteration 0.
-  I am child process: 81. iteration 1.
-  I am child process: 80. iteration 0.
-  I am child process: 81. iteration 1.
   I am child process: 82. iteration 2.
 ========== END test_yield ==========
 #### OS COMP TEST GROUP END basic-musl ####

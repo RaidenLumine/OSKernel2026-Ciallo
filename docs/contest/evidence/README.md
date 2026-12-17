@@ -2,8 +2,8 @@
 
 ## On the official full disks
 
-Two serial logs taken on 2026-12-16 from commit `04c35058` of `basic-4col`
-(based on master `2e08527e`), booted on the official test disks
+Two serial logs taken on 2026-12-17 from commit `1f310f77` of `basic-4col`,
+booted on the official test disks
 `sdcard-rv.img` and `sdcard-la.img` from the `pre-20250615` release.  Each
 disk holds `musl/` and `glibc/`, and the kernel runs the `basic` group of
 both, so each log holds two groups.  Each group's lines, from its START to
