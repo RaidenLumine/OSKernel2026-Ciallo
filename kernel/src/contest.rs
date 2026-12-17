@@ -328,11 +328,20 @@ pub fn mount_and_scan(namespace: &mut fs::MountTable) {
             continue;
         }
         let script = read_text(namespace, &alloc::format!("{}/{}", dir, script_name));
-        let group = alloc::string::String::from(group_name(&script).unwrap_or(RUNNABLE_GROUP));
         let program_dir = alloc::format!("{}/{}", dir, RUNNABLE_GROUP);
         let mut programs = list_programs(namespace, &program_dir);
         let order = read_text(namespace, &alloc::format!("{}/{}", program_dir, RUN_SCRIPT));
         order_by_names(&mut programs, &run_all_names(&order));
+
+        if let Some(refusal) = group_refusal(&script, programs.len()) {
+            arch::serial::write_str("protofire: contest: ");
+            arch::serial::write_str(&program_dir);
+            arch::serial::write_str(" ");
+            arch::serial::write_str(refusal);
+            arch::serial::write_str("\n");
+            continue;
+        }
+        let group = alloc::string::String::from(group_name(&script).unwrap_or(RUNNABLE_GROUP));
 
         arch::serial::write_str("protofire: contest: ");
         arch::serial::write_str(&group);
@@ -429,6 +438,23 @@ fn read_text(namespace: &fs::MountTable, path: &str) -> alloc::string::String {
     alloc::string::String::from_utf8(bytes).unwrap_or_default()
 }
 
+/// Why a candidate group is not queued, or `None` when it is runnable.
+///
+/// A script that is missing, unreadable, oversized or has no `GROUP START`
+/// leaves the group unnamed; falling back to `basic` would print a second
+/// marker with the same name and lose both groups.  A group with no program
+/// would leave empty START/END markers in the output.  Both are skipped with
+/// a diagnostic line that names the directory.
+fn group_refusal(script: &str, program_count: usize) -> Option<&'static str> {
+    if group_name(script).is_none() {
+        return Some("script names no GROUP START; skipped");
+    }
+    if program_count == 0 {
+        return Some("holds no program; skipped");
+    }
+    None
+}
+
 /// The group a `<group>_testcode.sh` names in its own START marker.
 ///
 /// The runner's script echoes `#### OS COMP TEST GROUP START basic-musl ####`
@@ -486,6 +512,7 @@ fn order_by_names(elfs: &mut alloc::vec::Vec<alloc::string::String>, names: &[&s
 mod script_tests {
     use super::group_marker;
     use super::group_name;
+    use super::group_refusal;
     use super::order_by_names;
     use super::run_all_names;
     use alloc::string::String;
@@ -500,6 +527,19 @@ mod script_tests {
         assert_eq!(group_name(BASIC_GLIBC), Some("basic-glibc"));
         assert_eq!(group_name("echo nothing here"), None);
         assert_eq!(group_name("GROUP START "), None);
+    }
+
+    #[test]
+    fn a_group_without_a_name_or_programs_is_skipped() {
+        assert_eq!(group_refusal(BASIC_GLIBC, 32), None);
+        assert_eq!(
+            group_refusal("echo nothing here", 32),
+            Some("script names no GROUP START; skipped")
+        );
+        assert_eq!(
+            group_refusal(BASIC_GLIBC, 0),
+            Some("holds no program; skipped")
+        );
     }
 
     #[test]
