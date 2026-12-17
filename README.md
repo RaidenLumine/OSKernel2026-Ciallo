@@ -63,10 +63,23 @@ vendor 校验文件，再进行编译。完整构建环境见 [`Dockerfile`](Doc
 官方评测镜像 `zhouzhouyi/os-contest:20260510`，并安装固定版本的 Rust 工具链与
 四个目标三元组。
 
-日常开发也可以使用 `just`（可选，不是构建依赖；每个配方只有一行）：
+### 安装 just
+
+本仓库的测试与门禁命令统一通过 [just](https://github.com/casey/just) 运行，所有配方
+定义在 `justfile` 中，每个配方只有一行命令。尚未安装时，任选一种方式安装：
 
 ```sh
-just test            # cargo test --offline --workspace
+cargo install just                                  # 已有 Rust 工具链时
+sudo apt install just                               # Debian / Ubuntu 软件源
+sudo dnf install just                               # Fedora / RHEL 软件源
+sudo pacman -S just                                 # Arch Linux
+# 或从 GitHub Releases 下载预编译二进制：https://github.com/casey/just/releases
+```
+
+安装后可直接使用下列命令（`just --list` 查看全部配方）：
+
+```sh
+just test            # 运行全部 crate 的测试
 just build-x86_64    # 构建单个架构镜像
 just check-x86_64    # 启动并检查本架构必需输出
 just --list          # 查看全部配方
@@ -74,13 +87,13 @@ just --list          # 查看全部配方
 
 ## 测试与门禁
 
-本地门禁 `scripts/verify.sh` 按层累积，最终验证直接跑最全的 `p3`：
+本地门禁通过 `just` 按层累积，最终验证直接跑最全的 `p3`：
 
 ```sh
-VERIFY_TIMING=1 sh scripts/verify.sh        # p0：日常层，约 1 到 2 分钟
-VERIFY_TIMING=1 sh scripts/verify.sh p1     # 静态发布层
-VERIFY_TIMING=1 sh scripts/verify.sh p2     # 启动层
-VERIFY_TIMING=1 sh scripts/verify.sh p3     # 完整发布层，约 20 到 23 分钟
+VERIFY_TIMING=1 just verify        # p0: 日常层，约 1 到 2 分钟
+VERIFY_TIMING=1 just verify-p1     # p1: 静态发布层
+VERIFY_TIMING=1 just verify-p2     # p2: 启动层
+VERIFY_TIMING=1 just verify-p3     # p3: 完整发布层，约 20 到 23 分钟
 ```
 
 - `p0`：格式、源码头、注释标点与标记、文档引用与库存、许可证声明、维护者、justfile
@@ -91,8 +104,12 @@ VERIFY_TIMING=1 sh scripts/verify.sh p3     # 完整发布层，约 20 到 23 �
 - `p3`：在 `p2` 之上运行 btrfs、ext4、fat32、ntfs、iso9660、partition、exfat、
   xfs、erofs、f2fs、squashfs 的 foreign judge。
 
-需要跳过启动或外部检查时可使用 `VERIFY_NO_BOOT=1`、`VERIFY_NO_JUDGES=1`，
-脚本会打印已跳过，不会把空跑当成通过。
+需要跳过启动或外部检查时可设置环境变量，脚本会打印已跳过，不会把空跑当成通过：
+
+```sh
+VERIFY_NO_BOOT=1 just verify-p2
+VERIFY_NO_JUDGES=1 just verify-p3
+```
 
 **QEMU 版本**：赛题材料与官方 testsuits 说明使用 QEMU 9.2.1，官方评测镜像内置
 QEMU 10.0.2，本机另用 QEMU 10.2.1/10.2.2 做过验证。分项测试、官方完整盘复现步骤、
@@ -142,7 +159,7 @@ QEMU 10.0.2，本机另用 QEMU 10.2.1/10.2.2 做过验证。分项测试、官�
 - **行为准则**：[`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)
 
 文档与代码不一致时以代码为准，文档视为需要修复的缺陷。改动需要通过对应层级的
-门禁；`cargo xtask check-justfile` 由 `p0` 执行，保证 justfile 中每个配方都是
+门禁（如 `just verify` 或 `just verify-p3`）；`p0` 会检查 justfile 中每个配方都是
 单行命令别名。
 
 ## 许可证

@@ -40,4 +40,4 @@ LoongArch 镜像 `kernel-la` 现在是面向 `loongarch64-unknown-none` 构建�
 
 使用 runner 自带工具链与设备参数的一次完整运行执行了全部 32 个测试点，在 fix9 镜像上得分为 76/102；恢复空的 `mnt/` 目录升到 80/102；提供带写回 `wstatus` 的 Linux `wait4` 并恢复 fork 前已存在的 RWE 页，升到 92/102；每任务 stdout 行缓冲升到 96/102；在调用方提供的栈上恢复执行进程 `clone` 升到 100/102；带 stdout 别名、采用堆表的文件描述符编号空间升到 102/102。共享内存或 TLS 的 `clone` 仍返回 `ENOSYS`，线程不在范围内。描述符槽位池保持 64 个，而每进程编号空间改为堆表，这就是 `dup2(1, 100)` 能工作、且没有引发此前内联扩容造成的启动栈回归的原因。RFC 0026 记录了该 ABI 决策。官方完整评测盘上的四组 basic 本地复测同样全部为 102/102，结果保存在 `docs/contest/evidence/README.md`。
 
-`docs/contest/ai-usage.md` 记录了使用的 AI 工具及其使用方式。`sh scripts/verify.sh` 是每个改动必须通过的日常门禁；`p2` 与 `p3` 是包含整机启动与外部 judge 的发布层。
+`docs/contest/ai-usage.md` 记录了使用的 AI 工具及其使用方式。`just verify` 是每个改动必须通过的日常门禁；`just verify-p2` 与 `just verify-p3` 是包含整机启动与外部 judge 的发布层。

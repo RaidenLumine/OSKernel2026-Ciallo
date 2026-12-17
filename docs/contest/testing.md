@@ -14,6 +14,11 @@
 
 - Rust 工具链：由 `rust-toolchain.toml` 固定，依赖已经放在 `vendor/` 中，构建使用
   `--offline`。
+- `just`：本指南所有门禁和测试命令的统一入口。尚未安装时任选一种方式安装：
+  `cargo install just`；系统软件源提供时可用 `sudo apt install just`、
+  `sudo dnf install just`、`sudo pacman -S just`；也可以从
+  <https://github.com/casey/just/releases> 下载预编译二进制。安装后 `just --list`
+  可查看全部配方。
 - QEMU：只跑 `p0` 的单元测试时不需要；启动检查和镜像自测需要各架构的
   `qemu-system-*`。
 - 外部镜像工具：`p3` 的 foreign judge 会使用各文件系统自己的 `mkfs`/`fsck` 工具
@@ -25,7 +30,7 @@
 
 | 来源 | QEMU 版本 | 实测用途与结果 |
 |---|---|---|
-| 2025 赛题说明与 `oscomp/testsuits-for-oskernel` 的 `pre-2025` 分支 README | 9.2.1 | 用 Ubuntu 包 `1:9.2.1+ds-1ubuntu5.2` 解包到独立目录后实测：`kernel-la` 无盘启动输出 129 行、退出码 0；`cargo run --offline --quiet -p xtask -- check --machine loongarch64` 的 31 条必需输出全部通过；`-smp 1`、`-smp 2`、`-smp 8` 均只有一个 CPU 在线。 |
+| 2025 赛题说明与 `oscomp/testsuits-for-oskernel` 的 `pre-2025` 分支 README | 9.2.1 | 用 Ubuntu 包 `1:9.2.1+ds-1ubuntu5.2` 解包到独立目录后实测：`kernel-la` 无盘启动输出 129 行、退出码 0；`just check-loongarch64` 的 31 条必需输出全部通过；`-smp 1`、`-smp 2`、`-smp 8` 均只有一个 CPU 在线。 |
 | 官方评测镜像 `zhouzhouyi/os-contest:20260510` 内置二进制（`/opt/qemu-bin-10.0.2/bin/`） | 10.0.2 | 官方完整评测盘上运行 `kernel-rv`、`kernel-la`，四组 basic 均 102/102；官方 runner 使用的版本。 |
 | 本机 Debian 包 `qemu-system-riscv64` / `qemu-system-loongarch64` | 10.2.1 | 本地门禁 `p3`（含五台机器启动与 hotplug）通过的宿主环境。 |
 | 此前门禁记录 | 10.2.2 | `docs/rfcs/0027-bring-up-a-loongarch64-machine.md` 与 `docs/status.md` 记录的单机启动与本地盘结果与 10.2.x 一致。 |
@@ -64,10 +69,10 @@ make PROFILE=release all  # 可选：release 配置
 跑最全的 `p3`。加 `VERIFY_TIMING=1` 会在每步后输出累计秒数，默认输出保持不变。
 
 ```sh
-VERIFY_TIMING=1 sh scripts/verify.sh        # p0
-VERIFY_TIMING=1 sh scripts/verify.sh p1     # p1
-VERIFY_TIMING=1 sh scripts/verify.sh p2     # p2
-VERIFY_TIMING=1 sh scripts/verify.sh p3     # p3，完整发布层
+VERIFY_TIMING=1 just verify        # p0
+VERIFY_TIMING=1 just verify-p1     # p1
+VERIFY_TIMING=1 just verify-p2     # p2
+VERIFY_TIMING=1 just verify-p3     # p3，完整发布层
 ```
 
 | 层级 | 内容 | 本机参考耗时 |
@@ -80,43 +85,38 @@ VERIFY_TIMING=1 sh scripts/verify.sh p3     # p3，完整发布层
 成功标志是最后打印 `verify[p3]: passed in NNNNs`。也可以使用跳过开关：
 
 ```sh
-VERIFY_NO_BOOT=1 sh scripts/verify.sh p2      # 不启动镜像，日志会打印 declined
-VERIFY_NO_JUDGES=1 sh scripts/verify.sh p3    # 不运行 foreign judge，日志会打印 declined
+VERIFY_NO_BOOT=1 just verify-p2      # 不启动镜像，日志会打印 declined
+VERIFY_NO_JUDGES=1 just verify-p3    # 不运行 foreign judge，日志会打印 declined
 ```
 
-`p0` 的门禁脚本可以直接单独运行，例如 `sh scripts/check-docs.sh`、
-`sh scripts/check-rfcs.sh`、`sh scripts/check-arch-fanout.sh`、
-`sh scripts/check-crate-tests.sh`、`sh scripts/check-commits.sh` 等。
+`p0` 中的各项检查由 `just verify` 统一运行；`just --list` 可以查看全部配方入口。
 
 ## 4. 常用分项测试
 
 ```sh
-# 全工作区单元测试与单个 crate / 过滤测试
-cargo test --offline --workspace
-cargo test --offline -p fs
-cargo test --offline -q -p kernel contest::
+# 全工作区单元测试与格式、类型、clippy 检查
+just test
+just fmt-check
+just check
+just clippy
 
-# 格式与静态检查
-cargo fmt --all -- --check
-cargo clippy --offline --workspace --all-targets
+# 单台机器构建与启动检查（启动检查需要镜像已存在）
+just build-x86_64
+just check-x86_64
+just check-aarch64
+just check-riscv64
+just check-riscv64-aia
+just check-loongarch64
 
-# 单台机器启动检查（镜像需要先存在）
-cargo run --offline --quiet -p xtask -- build --machine x86_64
-cargo run --offline --quiet -p xtask -- check --machine x86_64
-cargo run --offline --quiet -p xtask -- check --machine aarch64
-cargo run --offline --quiet -p xtask -- check --machine riscv64
-cargo run --offline --quiet -p xtask -- check --machine riscv64-aia
-cargo run --offline --quiet -p xtask -- check --machine loongarch64
-
-# x86_64 热插拔与 justfile 检查
-cargo run --offline --quiet -p xtask -- hotplug --machine x86_64
-cargo run --offline --quiet -p xtask -- check-justfile
+# x86_64 热插拔
+just hotplug
 ```
 
-`just` 可用时也可以用 `just test`、`just build-x86_64`、`just check-loongarch64` 等；
-`just` 只是命令别名，不是门禁必需项。各机器完整的必需输出定义在
-`tools/xtask/src/gate/expected/required/`，实际输出和已修缺陷记录在
-`docs/status.md`。
+如需只测某个 crate 或按测试名过滤，由于 `justfile` 的单个配方不允许带参数，直接运行
+底层命令，例如 `cargo test --offline -p fs` 或
+`cargo test --offline -q -p kernel contest::`。`just --list` 可查看全部配方。各机器
+完整的必需输出定义在 `tools/xtask/src/gate/expected/required/`，实际输出和已修缺陷
+记录在 `docs/status.md`。
 
 ## 5. 官方完整评测盘 basic 复现
 
@@ -239,7 +239,7 @@ PY
    `basic-full-la.txt`；
 3. 在 [`docs/contest/evidence/README.md`](evidence/README.md) 记录日期、commit 与压缩盘
    SHA-256（若更换了镜像）；
-4. 运行 `sh scripts/verify.sh`（至少 `p0`）确认文档引用与仓库门禁通过；
+4. 运行 `just verify`（至少 `p0`）确认文档引用与仓库门禁通过；
 5. 不要把 4 GiB 的磁盘镜像或 `.xz` 压缩包提交到仓库。
 
 ## 6. 结果判读与已知边界
