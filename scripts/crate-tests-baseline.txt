@@ -57,7 +57,7 @@ init                 3094    0 # exempt: entry symbols, a panic handler and an e
 inflate               795    8
 ipc                   343    9
 irq                   462   12
-kernel              62658  351
+kernel              70805  458
 memory               2288   36
 net                 23735  337 # the protocols a machine configures and names itself with, beside the ones it carries: DHCP's four messages, DNS's query and answer, and the prefix a router lets a host configure itself from, each with the host tests a boot cannot isolate
 netdev                137    3
