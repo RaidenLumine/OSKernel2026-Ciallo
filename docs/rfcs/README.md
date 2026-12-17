@@ -147,6 +147,7 @@ its status says which of the two happened.
 | [0027](0027-bring-up-a-loongarch64-machine.md) | Implemented | Bring up a LoongArch64 machine |
 | [0028](0028-make-the-quick-gate-the-daily-floor.md) | Implemented | Make the quick gate the daily floor |
 | [0029](0029-require-only-signed-off-by.md) | Implemented | Require only Signed-off-by |
+| [0030](0030-allow-merges-in-the-history.md) | Implemented | Allow merges in the history |
 <!-- rfcs-table:end -->
 
 The table is generated from the documents between the two markers above.  Each

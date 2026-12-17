@@ -63,9 +63,11 @@ Two rules follow from that shape:
 The commit message is checked by `scripts/check-commits.sh`, which is in the
 gate and in CI.  It applies `scripts/hooks/commit-msg` to every commit in the
 range, so a message that breaks `docs/fmts/commits.md` fails a run even in a
-clone where the hook was never installed.  Install the hook anyway, with the
-command in that specification: the check is cheaper at `git commit` than in a
-run that has already built the workspace.
+clone where the hook was never installed.  It also checks each merge's source,
+signature, strategy declaration and buildable tree
+([RFC 0030](docs/rfcs/0030-allow-merges-in-the-history.md)).  Install the hook
+anyway, with the command in that specification: the check is cheaper at
+`git commit` than in a run that has already built the workspace.
 
 ## What a change has to carry
 
@@ -85,12 +87,14 @@ direction.
 
 ## Sending a change
 
-**Work happens on a branch.**  `master` is a landing strip, not a workbench: it
-only ever moves by fast-forward, so every commit that arrives is one that was
-already reviewed on a branch.  This applies to the maintainer as much as to a
-contributor, and for a mechanical reason rather than a stylistic one: the gate's
-commit-message check reads `origin/master..HEAD`, which on `master` with nothing
-unpushed is empty, and an empty range checks no message at all
+**Work happens on a branch.**  `master` is a landing strip, not a workbench:
+every commit that arrives was already reviewed on a branch.  It lands by
+fast-forward when git can and by a merge commit when it cannot, as
+[RFC 0030](docs/rfcs/0030-allow-merges-in-the-history.md) decided.  This
+applies to the maintainer as much as to a contributor, and for a mechanical
+reason rather than a stylistic one: the gate's commit-message check reads
+`origin/master..HEAD`, which on `master` with nothing unpushed is empty, and an
+empty range checks no message at all
 ([`scripts/check-commits.sh`](scripts/check-commits.sh) says so rather than
 calling it a pass).
 
@@ -104,28 +108,35 @@ sh scripts/verify.sh
 git push -u origin futex-wake-key
 ```
 
-A maintainer lands the branch by fast-forward:
+A maintainer lands the branch with an ordinary merge:
 
 ```sh
-git switch master && git merge --ff-only futex-wake-key && git push
+git switch master && git merge futex-wake-key && git push
 ```
 
-`--ff-only` is not a preference either: it is what makes the linearity a fact
-rather than a hope, and it refuses rather than silently creating a merge.
+That fast-forwards when git can and records a two-parent merge when it cannot.
+Do not add `--no-ff` to every landing: a merge whose second parent carries no
+new line is an empty event, not a record of integration.
 
-That puts two things on the author:
+That puts three things on the author:
 
-- **Rebase, do not merge.**  `git rebase origin/master` before asking for review,
-  and again when `master` moves.  A pull request whose history carries a merge
-  commit from `master` cannot be fast-forwarded, so `scripts/check-commits.sh`
-  refuses one and names it.
-- **Clean up before review, not at merge.**  `git rebase --autosquash` folds a
-  `fixup!` commit into the one it belongs to.  Nothing is squashed at merge, so a
+- **Rebase your own unpublished work.**  `git rebase origin/master` before
+  asking for review is still normal, and `git rebase --autosquash` folds a
+  `fixup!` into the commit it belongs to.  Nothing is squashed at merge, so a
   `fixup!` that reaches the pull request reaches `master`.
+- **Never rewrite a branch that has been joined.**  The merge names its second
+  parent; rebasing that branch underneath the merge would make the recorded
+  source point at commits the branch no longer has.  Use
+  `git push --force-with-lease` only before integration, never `--force`.
+- **Give a merge a readable body.**  Git's subject names the branch or the pull
+  request.  An octopus merge adds one `Source: <name>` line per parent past the
+  first.  A merge using `-s ours`, `-X ours` or `-X theirs` adds
+  `Strategy: <option>: <reason>`.  Every merge carries `Signed-off-by:` and its
+  tree must build; `scripts/check-commits.sh` checks all of those and says that
+  a declaration is an accountable claim, not a proof.
 
-Rewriting your own branch is normal: `git push --force-with-lease` after a
-rebase, never `--force`.  Say in the pull request that you rewrote it, so a
-reviewer knows why the diff moved.
+Say in the pull request that you rewrote an unpublished branch, so a reviewer
+knows why the diff moved.
 
 **One pull request, one change.**  It may carry several commits when the change
 is honestly several steps, but each commit has to stand on its own and pass the

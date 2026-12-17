@@ -53,9 +53,12 @@ everything below it and adds its own.  Moving a check never weakens it.
 - **`p0`**, the daily floor: formatting, source headers, comment punctuation
   and markers, document citations and their inventory, licence declarations,
   the maintainer map, the justfile's one-line alias rule
-  (`cargo xtask check-justfile`), RFC invariants, commit messages, every
-  crate's tests, the six ratchets, and one bare-metal build.  It omits rustdoc
-  and clippy because each rebuilds the workspace in a different mode.
+  (`cargo xtask check-justfile`), RFC invariants, commit messages, and each
+  merge's source, signature, strategy declaration and buildable tree
+  ([`scripts/check-commits.sh`](scripts/check-commits.sh),
+  [RFC 0030](docs/rfcs/0030-allow-merges-in-the-history.md)), every crate's
+  tests, the six ratchets, and one bare-metal build.  It omits rustdoc and
+  clippy because each rebuilds the workspace in a different mode.
 - **`p1`**, the static release tier: rustdoc and clippy in every configuration
   the tree builds, plus the two kernel targets `p0` does not build.  CI runs
   this tier.
