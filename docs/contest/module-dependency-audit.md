@@ -1,92 +1,59 @@
-# Contest module dependency audit
+# 赛题模块依赖审计
 
-Status: read-only audit. This document changes no code and no gate baseline.
-It answers the second issue in the contest cleanup list, which asks for a
-dependency audit before deleting modules that look unnecessary for the contest.
+状态：只读审计。本文不修改任何代码，也不修改任何门禁基线。它回答赛题清理清单中的第二个 issue，该 issue 要求在删除看似与赛题无关的模块之前先做依赖审计。
 
-## Scope
+## 范围
 
-The proposal was to remove the non-contest architectures and the extra
-filesystem drivers, leaving a single RISC-V path and one LoongArch placeholder.
-The audit below records what each module is connected to, so a deletion can be
-judged against the whole tree rather than against the module directory alone.
+当时的提议是移除非赛题的架构和额外的文件系统驱动，只留下一条 RISC-V 路径与一个 LoongArch 占位实现。下面的审计记录每个模块连接到哪里，以便判断删除代价时对照整棵树，而不是只盯着模块目录本身。
 
-The source of truth was the repository itself: `scripts/verify.sh`, the gate
-baselines, the crate manifests, and the contest-facing documents. No claim here
-depends on a leaderboard screenshot or on an unrun judge.
+依据来自仓库本身：`scripts/verify.sh`、门禁基线、crate 清单和面向赛事的文档。本文没有任何结论依赖排行榜截图或未运行的 judge。
 
-## Result
+## 结论
 
-Do not delete any of the listed modules in this round. The deletion cost is a
-set of gate-baseline and document changes that a code-pass-rate run does not
-pay back, and the breadth is part of the design document that the contest
-scores separately.
+本轮不要删除下列任何模块。删除的代价是一组门禁基线和文档改动，代码通过率的跑分无法补偿；而广度本身就是设计文档中单独计分的部分。
 
-## Architecture modules
+## 架构模块
 
-| Module | Code | Gate touchpoints | Document touchpoints | Verdict |
+| 模块 | 代码 | 门禁关联点 | 文档关联点 | 结论 |
 | --- | --- | --- | --- | --- |
-| x86_64 | `arch/x86_64`, `bootloader/src/main.rs` | `scripts/verify.sh` boots and hotplugs it, `scripts/arch-fanout-baseline.txt`, `scripts/layering.txt`, `scripts/crate-tests-baseline.txt` | `CONTRIBUTING.md`, `docs/architecture.md`, `docs/status.md`, `docs/contest/design-and-analysis.md` | Keep |
-| aarch64 | `arch/aarch64` | `scripts/verify.sh` builds and boots it, all three baselines above | `CONTRIBUTING.md`, `docs/architecture.md`, `docs/status.md`, `docs/contest/design-and-analysis.md` | Keep |
-| riscv64 | `arch/riscv64` | `scripts/verify.sh` builds it, all three baselines above | `docs/status.md`, `docs/contest/design-and-analysis.md` | Keep, this is the scored path |
+| x86_64 | `arch/x86_64`、`bootloader/src/main.rs` | `scripts/verify.sh` 会启动它并跑热插拔，另有 `scripts/arch-fanout-baseline.txt`、`scripts/layering.txt`、`scripts/crate-tests-baseline.txt` | `CONTRIBUTING.md`、`docs/architecture.md`、`docs/status.md`、`docs/contest/design-and-analysis.md` | 保留 |
+| aarch64 | `arch/aarch64` | `scripts/verify.sh` 会构建并启动它，另有上述三份基线 | `CONTRIBUTING.md`、`docs/architecture.md`、`docs/status.md`、`docs/contest/design-and-analysis.md` | 保留 |
+| riscv64 | `arch/riscv64` | `scripts/verify.sh` 会构建它，另有上述三份基线 | `docs/status.md`、`docs/contest/design-and-analysis.md` | 保留，这是计分路径 |
 
-Deleting `arch/x86_64` is not a directory removal. The p2 boot tier starts an
-x86_64 machine and runs a hotplug check against it, so `scripts/verify.sh`
-would need a replacement boot machine first. The architecture census in
-`scripts/arch-fanout-baseline.txt`, the dependency census in
-`scripts/layering.txt` and the test census in
-`scripts/crate-tests-baseline.txt` each record a count that would move. The
-same is true of `arch/aarch64`, whose boot is a separate p2 case.
+删除 `arch/x86_64` 不是删一个目录那么简单。p2 启动层会启动一台 x86_64 机器并做热插拔检查，因此 `scripts/verify.sh` 必须先找到替代的启动机器。`scripts/arch-fanout-baseline.txt` 的架构普查、`scripts/layering.txt` 的依赖普查以及 `scripts/crate-tests-baseline.txt` 的测试普查各自记录了会随之变化的数字。`arch/aarch64` 同理，它的启动也是独立的 p2 用例。
 
-## Filesystem modules
+## 文件系统模块
 
-Each entry below has a foreign judge in `scripts/verify.sh`: the judge mounts a
-volume written by that format's own tool and checks the driver against it. A
-deletion therefore has to remove the judge as well, or leave a gate that names
-a tool the tree no longer satisfies.
+下面每一项在 `scripts/verify.sh` 中都有自己的 foreign judge：judge 挂载由该格式自己的工具写出的卷，再检查驱动。因此删除某个驱动就必须同时删掉对应 judge，否则会留下一个要求树内已不满足的检查的门禁。
 
-| Module | Code | Judge | Document touchpoints | Verdict |
+| 模块 | 代码 | Judge | 文档关联点 | 结论 |
 | --- | --- | --- | --- | --- |
-| btrfs | `fs/src/btrfs` | `scripts/check-btrfs-image.sh` | `docs/status.md`, `docs/roadmap.md`, `docs/contest/design-and-analysis.md` | Keep |
-| erofs | `fs/src/erofs` | `scripts/check-erofs-image.sh` | same three documents | Keep |
-| exfat | `fs/src/exfat` | `scripts/check-exfat-image.sh` | same three documents | Keep |
-| ext4 | `fs/src/ext4` | `scripts/check-ext4-image.sh` | same three documents | Keep, the contest image uses it |
-| f2fs | `fs/src/f2fs` | `scripts/check-f2fs-image.sh` | same three documents | Keep |
-| fat32 | `fs/src/fat32` | `scripts/check-fat32-image.sh` | same three documents | Keep |
-| iso9660 | `fs/src/iso9660` | `scripts/check-iso9660-image.sh` | same three documents | Keep |
-| ntfs | `fs/src/ntfs` | `scripts/check-ntfs-image.sh` | same three documents | Keep |
-| squashfs | `fs/src/squashfs` | `scripts/check-squashfs-image.sh` | same three documents | Keep |
-| xfs | `fs/src/xfs` | `scripts/check-xfs-image.sh` | same three documents | Keep |
+| btrfs | `fs/src/btrfs` | `scripts/check-btrfs-image.sh` | `docs/status.md`、`docs/roadmap.md`、`docs/contest/design-and-analysis.md` | 保留 |
+| erofs | `fs/src/erofs` | `scripts/check-erofs-image.sh` | 同上三份文档 | 保留 |
+| exfat | `fs/src/exfat` | `scripts/check-exfat-image.sh` | 同上三份文档 | 保留 |
+| ext4 | `fs/src/ext4` | `scripts/check-ext4-image.sh` | 同上三份文档 | 保留，赛题镜像使用它 |
+| f2fs | `fs/src/f2fs` | `scripts/check-f2fs-image.sh` | 同上三份文档 | 保留 |
+| fat32 | `fs/src/fat32` | `scripts/check-fat32-image.sh` | 同上三份文档 | 保留 |
+| iso9660 | `fs/src/iso9660` | `scripts/check-iso9660-image.sh` | 同上三份文档 | 保留 |
+| ntfs | `fs/src/ntfs` | `scripts/check-ntfs-image.sh` | 同上三份文档 | 保留 |
+| squashfs | `fs/src/squashfs` | `scripts/check-squashfs-image.sh` | 同上三份文档 | 保留 |
+| xfs | `fs/src/xfs` | `scripts/check-xfs-image.sh` | 同上三份文档 | 保留 |
 
-The fs crate also shares `fs/src/block_cache.rs`, `fs/src/vnode.rs` and
-`fs/src/volume.rs` across these drivers. Removing one driver does not remove
-its share of the common code, so the size win is smaller than the directory
-listing suggests.
+`fs` crate 还在这些驱动之间共享 `fs/src/block_cache.rs`、`fs/src/vnode.rs` 与 `fs/src/volume.rs`。移除一个驱动并不会移除它在公共代码中的份额，所以实际减少的代码量比目录列表看起来要小。
 
-## Why breadth stays
+## 为什么保留广度
 
-The 2026 technical proposal weights code pass rate at 40 percent, documents at
-20 percent, document and comment engineering style at 20 percent, the AI
-statement at 10 percent, and the demo video at 10 percent. Sixty percent is
-therefore about what the submission explains and how it is presented. The
-multi-architecture and multi-filesystem work is documented evidence in
-`docs/contest/design-and-analysis.md`, and the gate that proves it is the
-reason that document can make the claim.
+2026 技术方案中，代码通过率占 40%，文档撰写占 20%，文档与代码注释的软件工程规范占 20%，AI 工具说明占 10%，演示视频占 10%。因此有 60% 的分值取决于提交如何解释和呈现。多架构与多文件系统工作已在 `docs/contest/design-and-analysis.md` 中作为有据可查的工程文档呈现，而证明它的门禁正是该文档能够作出这些陈述的原因。
 
-Deleting a module cannot raise the code pass rate of the runner. It can only
-remove a working capability and force edits to `scripts/verify.sh`, the three
-census baselines, `CONTRIBUTING.md`, `docs/status.md`, `docs/roadmap.md` and
-`docs/contest/design-and-analysis.md`. Each edit is a chance to break a gate
-that currently passes.
+删除模块不能提高 runner 上的代码通过率。它只会移除一项已经可工作的能力，并迫使修改 `scripts/verify.sh`、三份普查基线、`CONTRIBUTING.md`、`docs/status.md`、`docs/roadmap.md` 和 `docs/contest/design-and-analysis.md`。每次修改都是一次破坏当前已通过门禁的机会。
 
-## When to revisit
+## 何时重新评估
 
-Revisit a module only when the official runner has shown that its path never
-executes and a dedicated branch can land all of the following in one change:
+只有当官方 runner 已证明某条路径从不执行，并且一个专门分支能在同一次变更中完成以下全部事项时，才重新评估该模块：
 
-- the code removal;
-- the matching edits to `scripts/verify.sh` and the three census baselines;
-- the matching edits to every document listed above;
-- a full green `scripts/verify.sh p3` run after those edits.
+- 删除代码；
+- 同步修改 `scripts/verify.sh` 与三份普查基线；
+- 同步修改上文列出的每一份文档；
+- 在这些修改之后完整跑通一次 `scripts/verify.sh p3`。
 
-Until then, the audit records the dependency map and recommends no deletion.
+在此之前，本审计记录依赖关系图，并建议不删除任何模块。

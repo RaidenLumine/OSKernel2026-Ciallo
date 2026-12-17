@@ -1,136 +1,43 @@
-# Design and Analysis for the OS Kernel Contest
+# protofire 内核设计与分析
 
-This document is the contest-facing design and analysis statement.  It points
-to the developer documents in `docs/` rather than repeating them; where this
-document and the code disagree, the code is the authority.
+本文是面向赛事评审的设计与分析陈述。它指向 `docs/` 下的开发文档而不重复其内容；本文与代码不一致时，以代码为准。
 
-## Scope and current status
+## 范围与当前状态
 
-The submitted tree implements a `no_std` kernel for RISC-V 64 and LoongArch
-64.  It has a memory manager, a process model, a filesystem layer with ten
-filesystem drivers, a network stack, a virtio PCI driver set, a syscall ABI,
-and three user programs built into the boot image (`init`, `shell` and
-`service_manager`).
-The build produces `kernel-rv` and `kernel-la` from `Makefile`.
+提交树为 RISC-V 64 与 LoongArch 64 实现了一个 `no_std` 内核。它包含内存管理器、进程模型、带十个文件系统驱动的文件系统层、网络栈、virtio PCI 驱动集、系统调用 ABI，以及内置在启动镜像中的三个用户程序（`init`、`shell` 与 `service_manager`）。构建入口 `Makefile` 产出 `kernel-rv` 与 `kernel-la`。
 
-The LoongArch image, `kernel-la`, is now the shared kernel built for
-`loongarch64-unknown-none`, not a second syscall handler beside it.  An
-`arch/loongarch64` crate supplies the entry, UART, page walker and TLB refill,
-trap frame, one-shot timer and DMA address translation; the machine-neutral
-kernel, filesystem and virtio drivers are the same crates the other three
-architectures use.  On QEMU's LoongArch virt machine it finds the virtio
-block function on PCI, assigns its BAR, mounts the runner's EXT4 image and
-loads native LoongArch ELFs into user mode.  Its xtask machine contract passes
-31 required boot lines under the contest image's QEMU 10.0.2 and under 10.2.2.
-On a local EXT4 disk with the published image's features, `metadata_csum`
-among them, all 32 official basic programs
-reach their `END` marker; `docs/status.md` states what that does not cover.
-[RFC 0027](../rfcs/0027-bring-up-a-loongarch64-machine.md) records the
-measured decisions and the evidence.
+LoongArch 镜像 `kernel-la` 现在是面向 `loongarch64-unknown-none` 构建的共享内核，不再是并行的第二套系统调用处理程序。`arch/loongarch64` crate 提供入口、UART、页遍历与 TLB 重填、陷阱帧、一次性定时器和 DMA 地址转换；机器无关的内核、文件系统与 virtio 驱动和其他三个架构使用同一批 crate。在 QEMU 的 LoongArch virt 机器上，它在 PCI 上找到 virtio 块设备、分配 BAR、挂载 runner 的 EXT4 镜像，并把原生 LoongArch ELF 载入用户态。其 xtask 机器契约在官方评测镜像的 QEMU 10.0.2、10.2.2 下均通过 31 条必需启动行，在 2025 赛题说明所列的 QEMU 9.2.1 下也已实测通过。在具备官方镜像 EXT4 特性的本地盘（含 `metadata_csum`）上，全部 32 个官方 basic 程序都到达各自的 `END` 标记；在官方完整评测盘（含 `glibc/` 与 `musl/`）上，`basic-glibc` 与 `basic-musl` 两组在两架构上的本地判分均为 102/102。`docs/status.md` 说明这些结果没有覆盖哪些内容。RFC 0027 记录了实测决策与证据，日志见 `docs/contest/evidence/README.md`。
 
-## Design decisions
+## 设计决策
 
-One rule governs the shape of the tree: a crate may depend only on crates in a
-lower layer.  `docs/architecture.md` gives the reasons and
-`scripts/layering.txt` is the measured list the gate enforces.  The cost of
-that rule is many small crates; the return is that a driver, a filesystem, and
-the scheduler can be tested without booting a machine, which is how the
-kernel's defects were found.
+整棵树的形状由一条规则支配：一个 crate 只能依赖位于更低层的 crate。`docs/architecture.md` 给出理由，`scripts/layering.txt` 是门禁实际度量的列表。这条规则的代价是产生许多小 crate；回报是驱动、文件系统和调度器无需启动整机即可测试，内核缺陷正是这样被发现的。
 
-Three decisions are worth naming for a reader of the submission.
+有三项决策值得向评审说明。
 
-- The boot image is an ELF, not a raw binary.  QEMU's RISC-V `virt` machine
-  loads the ELF segments at their physical addresses and OpenSBI enters the
-  kernel in S mode with the device tree in `a1`.  The linker script is
-  `arch/riscv64/linker-riscv64.ld`.
-- Dependencies are vendored.  `vendor/` holds the sources of every registry
-  crate and `docs/status.md` records the offline build check.  The contest
-  clone drops hidden files, so `Makefile` restores the cargo configuration
-  from `cargo-config.toml` and the checksum files from `vendor-checksums/`.
-- The syscall ABI is the tree's own, defined in `abi/src/number.rs`.  A
-  per-task mode and a translation layer let a second class of task speak the
-  Linux riscv64 ABI the contest's precompiled programs use; the two share the
-  trap path and the handlers.  RFC 0026 records the decision.
+- 启动镜像是 ELF，而不是原始二进制。QEMU 的 RISC-V `virt` 机器把 ELF 段加载到各自的物理地址，OpenSBI 在 S 模式下进入内核并在 `a1` 中传入设备树。链接脚本是 `arch/riscv64/linker-riscv64.ld`。
+- 依赖全部 vendor 到仓库中。`vendor/` 保存每个 registry crate 的源码，`docs/status.md` 记录离线构建检查。赛事 Clone 会丢弃隐藏文件，因此 `Makefile` 从 `cargo-config.toml` 与 `vendor-checksums/` 恢复 cargo 配置和校验文件。
+- 系统调用 ABI 是本树自己的，定义在 `abi/src/number.rs`。每任务模式与翻译层让第二类任务能够使用赛题预编译程序所用的 Linux riscv64 ABI；两者共享陷阱路径与处理函数。RFC 0026 记录了该决策。
 
-## Implementation focus
+## 实现重点
 
-`docs/status.md` is the per-machine census of what runs and the boot lines
-that prove it.  `docs/parity.md` explains why each subsystem has its current
-shape.  The areas that received the most work are the scheduler and its
-address-space handling, the filesystem drivers and their foreign-tool
-checks, and the serial log that the gate reads line by line.
+`docs/status.md` 是每台机器运行内容及证明它的启动行的普查。`docs/parity.md` 解释各子系统为何是当前形状。投入最多的工作是调度器及其地址空间处理、文件系统驱动及其外部工具检查，以及门禁逐行读取的串口日志。
 
-The foreign-tool checks matter to the design: each filesystem image is built
-by that format's own tool and then read by that tool's checker, so the driver
-is not tested only against fixtures the kernel made itself.  The scripts are
-named `scripts/check-btrfs-image.sh` through `scripts/check-squashfs-image.sh`.
+外部工具检查对设计很重要：每个文件系统镜像由该格式自己的工具生成，再由该格式自己的检查器读取，因此驱动不是只对着内核自己造出的测试样本受测。脚本从 `scripts/check-btrfs-image.sh` 到 `scripts/check-squashfs-image.sh`。
 
-## Problems and solutions
+## 问题与解决方法
 
-The full record is in `docs/status.md` under its defect sections.  Three
-examples show the method.
+完整记录在 `docs/status.md` 的缺陷小节中。三个例子可以说明方法：
 
-- An offline build failed on a fresh clone because the registry cache was
-  assumed warm.  The sources were vendored and the gate was changed to build
-  with an empty cargo home.
-- Several filesystem drivers passed their own fixtures while misreading
-  volumes made by other tools.  The foreign judges were added, and each
-  caught a real layout defect.
-- A machine that booted and printed four lines could pass a gate that only
-  checked the first line.  The gate now boots every machine with an image and
-  asserts each machine's own lines.
+- 一次离线构建在全新 Clone 上失败，因为当时假定 registry 缓存是热的。后来把依赖源码 vendor 进仓库，并让门禁在空的 cargo home 下构建。
+- 若干文件系统驱动能通过自己的样本，却会读错其他工具生成的卷。加入外部 judge 后，每一个都查出了真实的布局缺陷。
+- 一台机器启动后打印四行也能通过只检查第一行的门禁。门禁现在会启动所有带镜像的机器，并断言每台机器自己的输出行。
 
-## Contest interface and what remains
+## 赛题接口与遗留问题
 
-The contest runner mounts an EXT4 image on a virtio block device.  The
-image holds one directory per C library, `musl/` and `glibc/`, and each holds
-a `<group>_testcode.sh` per test group beside the group's programs.  The
-kernel must scan that image, run the test points in series, print the group
-markers and results, then shut down.  The RISC-V machine discovers the
-runner's virtio-MMIO functions from the device tree, drives a legacy MMIO
-block device, and mounts the external EXT4 volume at `/contest`.  The scan
-looks for basic_testcode.sh at the volume's root and in each directory
-directly below it.  It reads the group's name from that script's own `GROUP
-START` line (`basic-musl`, `basic-glibc`), because the runner scores each
-group under that name.  It then queues the group's START marker, the ELFs in
-the group's `basic/` directory in the order its run-all.sh lists them, and
-the END marker.  Every other group's script needs a shell, so those groups are
-not run and get no markers.  Before the first program starts, the volume is
-also mounted at `/`, because the runner's programs expect its paths:
-`test_chdir` reads `/glibc/basic/test_chdir` into a 30-byte buffer, and the
-same path under `/contest` did not fit.  The queue is serial, so one program's
-marker cannot interleave with another's output.  Kernel log writes are muted
-while a point runs; only program output and the group markers reach the
-runner's serial reader.
-When the queue empties, the boot powers off through SBI SRST and QEMU exits
-with status 0.
+赛题 runner 通过 virtio 块设备挂载 EXT4 镜像。镜像为每个 C 库各设一个目录，即 `musl/` 与 `glibc/`，各自在程序旁放有每个测试组的 `<group>_testcode.sh`。内核必须扫描该镜像、串行运行测试点、打印分组标记和结果，然后关机。RISC-V 机器从设备树发现 runner 的 virtio-MMIO 功能，驱动 legacy MMIO 块设备，并把外部 EXT4 卷挂载到 `/contest`。扫描在卷根目录及它直接下属的每个目录中寻找 basic_testcode.sh，从脚本自己的 `GROUP START` 行读取组名（`basic-musl`、`basic-glibc`），因为 runner 按该名字给组计分。随后它把该组的 START 标记、组内 `basic/` 目录里按 run-all.sh 列出顺序排列的 ELF、以及 END 标记依次放入队列。其他所有组的脚本都需要 shell，因此那些组不会运行，也不会产生标记。第一个程序启动前，卷还会同时挂载到 `/`，因为 runner 的程序期待这些路径：`test_chdir` 把 `/glibc/basic/test_chdir` 读入 30 字节缓冲区，放在 `/contest` 下的同一路径放不下。队列是串行的，一个程序的标记不会与另一个程序的输出交错。测试点运行期间内核日志写入被静音，只有程序输出与组标记会到达 runner 的串口读取器。队列清空后，内核通过 SBI SRST 关机，QEMU 以状态 0 退出。
 
-Execution is wired end to end.  Each test ELF is started as a Linux-mode task
-with its working directory set to the image's directory and descriptors 0, 1
-and 2 reserved as standard streams.  The loader has a contest policy because
-the real image does not match the hand-built fixture used at first: 30 of the
-32 basic ELFs have a single writable/executable LOAD segment, and the other
-two carry a `PT_INTERP` header although their dynamic section needs no
-relocation.  Strict native loading keeps refusing both shapes; the contest
-path accepts them and relocates the `0x1000` link address into the user window.
-The program's `ecall`s pass through a translation layer that maps Linux
-numbers and errno, reshapes argument tails the contest libc leaves stale,
-and serves stdout, `fstat`, `getdents64`, `brk` and `munmap` with Linux answer
-shapes.  A corrupted TLSF free-block size found while scanning the image is
-now rejected inside the allocator rather than masked by the scan filter.
+执行路径已端到端接通。每个测试 ELF 都作为 Linux 模式任务启动，工作目录设为镜像中的对应目录，描述符 0、1、2 保留为标准流。loader 有专门的赛题策略，因为真实镜像与最初使用的手工样本不同：32 个 basic ELF 中有 30 个只有一个可写/可执行 LOAD 段，另外两个带有 `PT_INTERP` 头，尽管其动态段不需要重定位。严格的原生加载继续拒绝这两种形态；赛题路径接受它们，并把 `0x1000` 链接地址重定位到用户窗口。程序的 `ecall` 经过翻译层，将 Linux 调用号和 errno 映射过来，补齐赛题 libc 遗留的参数尾部，并以 Linux 的返回形态提供 stdout、`fstat`、`getdents64`、`brk` 与 `munmap`。扫描镜像时发现的损坏 TLSF 空闲块大小，现在由分配器内部直接拒绝，而不是靠扫描过滤器掩盖。
 
-A complete run with the runner's own toolchain and device arguments executed
-all 32 points and scored 76/102 on the fix9 image; restoring an empty `mnt/`
-directory raised it to 80/102, serving Linux `wait4` with a written `wstatus`
-plus restoring a fork's pre-existing RWE page raised it to 92/102, per-task
-stdout line buffering raised it to 96/102, a process `clone` that resumes on
-the caller's stack raised it to 100/102, and a heap fd number space with stdout
-aliases raised it to 102/102.  A `clone` that shares memory or a TLS still
-answers `ENOSYS`; threads remain out of scope.  The descriptor slot pool stays
-at 64 while the per-process number space is a heap table, which is how
-`dup2(1, 100)` works without the boot-stack regression an inline enlargement
-caused.  `docs/rfcs/0026-serve-the-linux-user-abi.md` records the ABI decision.
+使用 runner 自带工具链与设备参数的一次完整运行执行了全部 32 个测试点，在 fix9 镜像上得分为 76/102；恢复空的 `mnt/` 目录升到 80/102；提供带写回 `wstatus` 的 Linux `wait4` 并恢复 fork 前已存在的 RWE 页，升到 92/102；每任务 stdout 行缓冲升到 96/102；在调用方提供的栈上恢复执行进程 `clone` 升到 100/102；带 stdout 别名、采用堆表的文件描述符编号空间升到 102/102。共享内存或 TLS 的 `clone` 仍返回 `ENOSYS`，线程不在范围内。描述符槽位池保持 64 个，而每进程编号空间改为堆表，这就是 `dup2(1, 100)` 能工作、且没有引发此前内联扩容造成的启动栈回归的原因。RFC 0026 记录了该 ABI 决策。官方完整评测盘上的四组 basic 本地复测同样全部为 102/102，结果保存在 `docs/contest/evidence/README.md`。
 
-`docs/contest/ai-usage.md` records the AI tools used and how they were used.
-`sh scripts/verify.sh` is the daily gate a change has to pass; `p2` and `p3`
-are the release tiers with boots and foreign judges.
+`docs/contest/ai-usage.md` 记录了使用的 AI 工具及其使用方式。`sh scripts/verify.sh` 是每个改动必须通过的日常门禁；`p2` 与 `p3` 是包含整机启动与外部 judge 的发布层。

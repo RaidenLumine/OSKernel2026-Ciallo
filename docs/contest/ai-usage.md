@@ -1,107 +1,53 @@
-# AI Tool Usage Statement
+# AI 工具使用说明
 
-This is the AI tool statement required by the contest rules.  It describes
-which tools were used, for what purpose, and how the submitted work was
-reviewed.  The author takes responsibility for the correctness, completeness,
-and originality of the result.
+本文是赛事规则要求的 AI 工具使用说明，说明使用了哪些工具、用于什么目的，以及提交的工作如何经过审阅。作者对结果的正确性、完整性与原创性负责。
 
-## Tools and versions
+## 工具与版本
 
-This file is the statement.  It names each tool, its version, what the tool was
-used for, and how the work was reviewed.  It does not depend on the commit log:
-this tree does not require a tool trailer on every commit, and RFC 0029 records
-that decision.
+本文件就是这份声明本身。它列出每个工具、其版本、用途以及工作如何被审阅。它不依赖提交日志：本树不要求每个提交都带工具 trailer，RFC 0029 记录了这一决定。
 
-The history does carry `Assisted-by:` trailers.  They come from the Protofire
-tree this one was copied from, and from the commits made while the earlier rule
-was in force.  They are kept as published.  The list below is maintained here by
-the author; the inherited trailers are one source for it, not a generator,
-because a new commit carries one only when the author chooses to add it.
+提交历史中确实带有 `Assisted-by:` trailer。它们来自本树所复制的 Protofire 树，以及早先规则仍然生效期间所做的提交。这些 trailer 按已发布状态保留。下面的清单由作者在本文件中维护；继承来的 trailer 只是清单的一个来源，不是生成器，因为新提交只有在作者选择添加时才会带上 trailer。
 
-- DeepSeek V4.1 Flash, in several version tags (Deepseek-V4.1-Flash,
-  Deepseek-V4.1-Flash-1017, Deepseek-V4.1-Flash-1214, deepseek-flash,
-  deepseek-v4-flash-0731).
-- GLM 5.3 Flash (GLM-5.3-Flash).
-- Tencent Hy4 Flash (Hy4, Hy).
-- Claude Opus 5.5 (claude-opus-5-5).
-- OpenAI GPT-5.
-- Gemini.
-- ZCode with DeepSeek V4.1 Flash.
+- DeepSeek V4.1 Flash，多个版本标签（Deepseek-V4.1-Flash、
+  Deepseek-V4.1-Flash-1017、Deepseek-V4.1-Flash-1214、deepseek-flash、
+  deepseek-v4-flash-0731）。
+- GLM 5.3 Flash（GLM-5.3-Flash）。
+- 腾讯 Hy4 Flash（Hy4、Hy）。
+- Claude Opus 5.5（claude-opus-5-5）。
+- OpenAI GPT-5。
+- Gemini。
+- ZCode（配合 DeepSeek V4.1 Flash 使用）。
 
-## Purpose and stages
+## 使用目的与环节
 
-The tools were used for drafting Rust modules and their comments, for
-searching the tree during debugging, for summarising the behaviour of
-filesystem and network code, and for reviewing test failures.  They were also
-used to draft and revise documentation, including the census documents in
-`docs/`.  The author decided the architecture, chose the mechanisms, wrote the
-gate scripts, and verified every change with `sh scripts/verify.sh` and with
-the boot logs the gate asserts.
+这些工具用于起草 Rust 模块及其注释、在调试时搜索代码树、概括文件系统与网络代码的行为，以及分析测试失败。它们也用于起草和修订文档，包括 `docs/` 下的普查类文档。架构由作者决定，机制由作者选择，门禁脚本由作者编写，每项改动都由作者用 `sh scripts/verify.sh` 以及门禁所断言的启动日志做过验证。
 
-The interaction style was iterative: a tool produced a first draft of a module
-or a fix, the author read it against the surrounding interfaces, and the
-author edited it until it matched the tree's own format rules and passed the
-gate.  Design decisions were argued in the RFCs under `docs/rfcs/` before the
-code that implements them landed.
+交互方式是迭代式的：工具先给出模块或修复的初稿，作者对照周边接口阅读，并持续修改，直到它符合本树自己的格式规则并通过门禁。设计决策在对应代码合入之前，先在 `docs/rfcs/` 下的 RFC 中论证。
 
-## Commit record
+## 提交记录
 
-The contest asks for AI use in the commit record as well as in this statement.
-The trailer is optional under RFC 0029, so the trailer count alone is not a
-complete map.  The table maps the LoongArch work (`master..la-impl`) by batch:
-the range had 32 commits when PR #20 was first reviewed, and the review fixes
-plus the evidence and statement updates bring it to 38 at this commit.  Of the
-original 32, the 6 that carry an `Assisted-by:` trailer are exactly the
-2026-12-13 bring-up batch.
+赛事要求在提交记录中也能看到 AI 使用情况，而不仅是在本声明中。根据 RFC 0029，`Assisted-by:` trailer 是可选的，因此仅看 trailer 数量并不是完整的映射。下表按批次映射 LoongArch 相关工作（`master..la-impl`）：PR #20 首次评审时该范围有 32 个提交，复审修复以及证据与声明更新使其在该次声明更新时达到 38 个。在最初的 32 个提交中，带 `Assisted-by:` trailer 的 6 个正好就是 2026-12-13 的 bring-up 批次。
 
-| Batch | Commits | Work | Tool record |
+| 批次 | 提交 | 工作内容 | 工具记录 |
 | --- | --- | --- | --- |
-| Bring-up, 2026-12-13 | `a8681657`..`23df7def` (6) | RFC 0027, serial handshake, PCI walk, EXT4 superblock, native ELF, first native test point | Each carries `Assisted-by: Hy:Hy4 flash` |
-| Contest hardening, 2026-12-14 | `a154a676`..`6df12ef3` (17) | issue #1 wording, per-trap frame, direct window, timer, DMA bus addresses, Linux ABI `statx` and `brk`, virtio-blk queue depth, ext4 `metadata_csum`, volume sync, evidence | No trailer; drafted and reviewed in the same assisted workflow |
-| Gate and status, 2026-12-14/15 | `0b247f95`, `f9a768c2`..`6c0cb1f3` (9) | gate tiers, trailer wording, stale references, status, hotplug diagnosis and xHCI latch, `CARGO_TARGET_DIR`, post-merge statements | No trailer; diagnostic and review changes |
-| Review fixes and evidence, 2026-12-15 | `ad160c8b` onward (6) | remove retired bring-up image, refuse unsupported relocation tables, single-CPU and commit-record documentation, rerun the basic judge on the new head and refresh evidence, and this statement update | Each carries `Assisted-by: Deepseek:Deepseek-V4.1-Flash-1214` |
+| LoongArch 起步，2026-12-13 | `a8681657`..`23df7def`（6） | RFC 0027、串口握手、PCI 遍历、EXT4 超级块、原生 ELF、第一个原生测试点 | 每个提交都带 `Assisted-by: Hy:Hy4 flash` |
+| 赛题加固，2026-12-14 | `a154a676`..`6df12ef3`（17） | issue #1 措辞、每陷阱独立帧、直接窗口、定时器、DMA 总线地址、Linux ABI `statx` 与 `brk`、virtio-blk 队列深度、ext4 `metadata_csum`、卷同步、证据 | 无 trailer；在同一辅助流程中起草并审阅 |
+| 门禁与状态，2026-12-14/15 | `0b247f95`、`f9a768c2`..`6c0cb1f3`（9） | 门禁分层、trailer 措辞、过期引用、状态文档、热插拔诊断与 xHCI 锁存、`CARGO_TARGET_DIR`、并入主线后的陈述 | 无 trailer；诊断与审阅类改动 |
+| 审阅修复与证据，2026-12-15 | `ad160c8b` 起（6） | 删除已退役的 bring-up 镜像、拒绝不支持的重定位表、单核与提交记录文档、在新 head 上重跑 basic judge 并刷新证据、本声明更新 | 每个提交都带 `Assisted-by: Deepseek:Deepseek-V4.1-Flash-1214` |
 
-Representative interactions behind these batches, from the author's notes:
+这些批次背后的代表性交互记录，来自作者的笔记：
 
-- **LoongArch bring-up:** the assistant proposed the machine contract from
-  QEMU's device tree and the existing xtask contract; the author booted each
-  step and kept only the logs that reached the next marker (serial handshake,
-  PCI bus 0, EXT4 superblock, native ELF).
-- **Trap fix:** a `PC=0` after `nanosleep` in the boot log was traced, with the
-  assistant, to the shared trap frame being overwritten by the timer interrupt
-  inside the syscall handler; the author verified the per-trap frame change.
-- **Test-score work:** the judge score moved 76, 80, 92, 96, 100, 102; each
-  step came from reading the runner log with the assistant and changing one
-  subsystem, then re-judging with the official script.
-- **xHCI hotplug:** 20 traced runs reproduced the failure once (run 15); the
-  assistant read the `device_del` trace against the serial log and proposed
-  the tick-sampled latch; the author ran the 20-run loop after the fix.
+- **LoongArch 起步：**助手根据 QEMU 设备树和现有 xtask 契约提出机器契约；作者逐步启动并只保留到达下一个标记的日志（串口握手、PCI 总线 0、EXT4 超级块、原生 ELF）。
+- **陷阱修复：**启动日志中 `nanosleep` 之后的 `PC=0` 被追溯为：系统调用处理程序内部发生的定时器中断覆盖了共享陷阱帧。作者验证了改为每陷阱独立帧的修复。
+- **测试分数工作：**judge 得分依次为 76、80、92、96、100、102；每一步都是与助手一起阅读 runner 日志、修改一个子系统，再用官方脚本重新判分。
+- **xHCI 热插拔：**20 次跟踪运行中复现了 1 次故障（第 15 次）；助手对照串口日志分析 `device_del` 跟踪，提出按 tick 采样的锁存；作者在修复后运行了 20 次循环。
 
-## Proportion and review
+## 比例与审阅
 
-There is no mechanical line-level measurement of AI generated text in this
-tree, so this statement does not claim one.  The trailer count is the one number
-that exists: at the 102/102 documentation baseline the inherited history carried
-1616 `Assisted-by:` trailer lines across 1604 commits, because some commits name
-more than one tool.  That is a statement about how often a tool was involved,
-not about how many lines it wrote, and it describes that history rather than the
-work after it, because new commits carry the trailer only when the author adds
-one.
+本树没有对 AI 生成文本做机械的行级统计，因此本声明不声称有这样的数字。唯一存在的数字是 trailer 计数：在 102/102 文档基线时，继承历史中共有 1604 个提交、1616 行 `Assisted-by:` trailer，因为部分提交列出了不止一个工具。这说明的是工具参与的频率，不是工具写了多少行；它也描述那段历史而不是其后的工作，因为新提交只有在作者手动添加时才带 trailer。
 
-The count is a lower bound either way.  The contest-hardening commits pushed
-while the runner image was being iterated were signed off without the trailer,
-although they were drafted and reviewed in the same assisted workflow.  They are
-not normalised here because the commits are already published and rewriting them
-would need a separate, approved history change.
+无论怎么看，这个计数都只是一个下界。在评测镜像迭代期间推送的赛题加固提交没有加 trailer，尽管它们是在同一个辅助流程中起草和审阅的。这里不对这些已发布的提交做归一化改写，因为重写提交历史需要单独且经过批准的历史变更。
 
-As an honest estimate from reviewing the history: roughly 70 percent of the
-Rust source was first drafted with AI assistance and then modified by the
-author, and roughly 30 percent was written directly by the author.  For the
-documentation the split is roughly 60 percent AI drafted and 40 percent
-author revised.  The author reviewed all of it, and the parts that carry the
-design decisions, the gate scripts, and the verification evidence are the
-author's own work.
+根据对历史的审阅，诚实估计如下：约 70% 的 Rust 源码由 AI 辅助起草初稿、再由作者修改，约 30% 由作者直接编写；文档方面约为 60% 由 AI 起草、40% 由作者修订。作者审阅了全部内容，其中承载设计决策、门禁脚本和验证证据的部分是作者自己的工作。
 
-No part of the submission was accepted from a tool without review.  The
-reviewer is the person who will answer questions about the design and the
-implementation during the contest evaluation.
+没有任何一部分提交是在未经审阅的情况下直接采纳自工具的。评审期间负责回答关于设计与实现问题的人，就是本文所述的作者本人。
