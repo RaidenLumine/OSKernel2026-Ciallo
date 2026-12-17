@@ -1,167 +1,151 @@
-# 源火内核 Protofire Kernel
+# protofire 内核
 
-A `no_std` bare-metal kernel for x86_64, aarch64, loongarch64 and riscv64,
-written as a workspace of crates so that every part of it can be built and
-tested on its own.
+2026 年全国大学生计算机系统能力大赛操作系统设计赛中西部与华南区域赛，
+**OS 内核实现赛道**参赛作品。
 
-It is an independent kernel.  Other systems are read for what they got right and
-not treated as the authority: where this tree follows a convention, the reason
-is in the file that follows it.
+| 项目 | 内容 |
+|---|---|
+| 队伍名称 | 落码成花 |
+| 仓库名称 | OSKernel2026-Ciallo |
+| 内核名称 | protofire |
+| 实现语言 | Rust（`no_std`，辅以少量汇编） |
+| 支持架构 | RISC-V 64、LoongArch 64、x86_64、AArch64 |
+| 构建入口 | `Makefile`，执行 `make all` 生成 `kernel-rv` 与 `kernel-la` |
 
-## Building and running
+## 项目简介
 
-Linux, x86_64.  One development host is supported and `rust-toolchain.toml` says
-why: a tree that also carries Windows and macOS on Intel pays a cost that is not
-the code, it is that every measurement has three answers, every script has a
-shell-difference branch, and a defect that appears on one host is found by
-whoever ran the gate there.
+protofire 是一个用 Rust 写成的独立 `no_std` 裸机内核，按 crate 组织成工作区，
+每部分都能脱离整机启动单独构建和测试。它不是对某个现成内核的包装，取舍与依据
+记录在 `docs/rfcs/` 和各 crate 的头部注释里。
 
-Three things are needed, and the first two are enough to **test** the tree:
+当前树包含：
 
-```sh
-# 1. The toolchain the tree pins.  rustup reads rust-toolchain.toml.
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+- **内存管理**：物理页/帧分配、每任务地址空间、用户态映射与地址空间切换。
+- **进程与调度**：任务、调度器、地址空间隔离、每 CPU 数据、陷阱帧与系统调用分发。
+- **文件系统**：EXT4、FAT32、NTFS、exFAT、XFS、Btrfs、EROFS、F2FS、SquashFS、
+  ISO 9660 等格式驱动及挂载层，并有各格式自身工具生成的镜像与第三方检查器门禁。
+- **网络与设备**：virtio（PCI 与 MMIO，块设备、网络、输入等）、PCI 总线枚举、
+  xHCI、AHCI、NVMe、USB 等驱动框架与一套网络栈。
+- **ABI 与用户程序**：树内原生系统调用 ABI，以及面向赛题预编译程序的 Linux
+  用户态 ABI 翻译层；启动镜像内置 `init`、`shell`、`service_manager` 三个用户程序。
+- **工程门禁**：从提交规范、注释标点、文档引用、许可证与维护者清单，到每 crate
+  测试计数、依赖分层、架构扇出、多架构启动与 foreign judge 的分层验证。
 
-# 2. `just` runs the recipes below.  It is not a build dependency: every recipe
-#    is one line naming one command, and `scripts/verify.sh` is what a gate
-#    actually runs, so a reader without `just` can copy the command out.
-cargo install just        # or: apt install just / dnf install just
+### 赛题接口
 
-# 3. QEMU, only for the tiers that boot something.
-#    `cargo test --workspace` and `sh scripts/verify.sh p0` need neither QEMU
-#    nor a boot: they build every crate and run its tests on the host.
-#
-#    Debian / Ubuntu
-apt install qemu-system-x86 qemu-system-arm qemu-system-misc
-#
-#    Fedora / RHEL
-dnf install qemu-system-x86 qemu-system-arm qemu-system-misc
-#
-#    Arch Linux
-pacman -S qemu-system-x86 qemu-system-arm qemu-system-misc
-```
+`Makefile` 的 `all` 目标是赛题评测入口，产出两个 ELF 内核：
 
-LoongArch needs `qemu-system-loongarch64`, and the local `p1` gate boots it.
-The contest image pins QEMU 10.0.2, and the 2025 contest instructions name
-QEMU 9.2.1; `cargo xtask check --machine loongarch64` prints its 31 required
-lines on 9.2.1, 10.0.2 and 10.2.2.  With `-smp` above one, only CPU 0 runs:
-the other CPUs wait until a kernel starts them, and this port starts none.
-See [RFC 0027](docs/rfcs/0027-bring-up-a-loongarch64-machine.md).
+- `kernel-rv`：目标三元组 `riscv64gc-unknown-none-elf`；
+- `kernel-la`：目标三元组 `loongarch64-unknown-none`，与 `kernel-rv` 共用同一份
+  内核代码，由 `arch/loongarch64` 提供入口、UART、分页与 TLB、陷阱帧、定时器和
+  DMA 窗口。
 
-```sh
-just build-x86_64     # the image, into target/x86_64-unknown-none/debug/bootloader
-just run-x86_64       # boot it and keep the serial output
-just check-x86_64     # boot it and require what it prints
-```
+评测时 runner 通过 virtio 块设备挂载一个无分区表的 EXT4 磁盘。磁盘中的 `glibc/`
+与 `musl/` 目录各放有 `<组名>_testcode.sh`，内核扫描磁盘、找出无需 shell 的
+`basic` 组，按脚本给出的顺序串行运行 32 个测试程序，输出每组 START/END 标记，
+完成后关机。在官方完整评测盘上，RISC-V 与 LoongArch 的 `basic-glibc`、
+`basic-musl` 四组在本地自测中均为 102/102，日志见
+[`docs/contest/evidence/`](docs/contest/evidence/README.md)。
 
-`just --list` shows every recipe.  A recipe is one line naming one command;
-anything with an argument or a conditional lives in `tools/xtask`, which is Rust
-so that its assertions can be tested without an emulator.  `cargo xtask
-check-justfile`, run by the gate, refuses a recipe that breaks that rule or
-omits or misspells the xtask subcommand or machine it runs, or misnames the
-recipe.  Nothing in the gate *needs* `just`, `scripts/verify.sh` is what a gate
-actually runs.
+## 构建
 
-### A first change
-
-The smallest useful contribution is a document correction: `docs/status.md` and
-`docs/parity.md` state what the code does, and when the two disagree the code
-is right and the document is the bug.  `sh scripts/verify.sh p0` proves a
-document-only change without booting anything, because `check-docs` refuses a
-citation that does not resolve and `check_source_headers` refuses a header that
-names a path it is not at.
-
-`CONTRIBUTING.md` is the list a change has to satisfy, `docs/fmts/` is the
-format each kind of file is written in, and `MAINTAINERS` says who reviews what.
-
-## The gate
+开发主机为 Linux x86_64，工具链固定在 `rust-toolchain.toml`。依赖已全部放在
+`vendor/` 中，构建过程离线完成，不需要联网下载 cargo 依赖。
 
 ```sh
-sh scripts/verify.sh
+make all                  # 生成 kernel-rv 与 kernel-la
+make PROFILE=release all  # 可选：release 配置
 ```
 
-That is `p0`, the daily floor: formatting, document and commit checks, every
-crate's tests, the ratchets, and one bare-metal build.  `p1` adds rustdoc,
-clippy in every configuration and the remaining kernel targets.  `p2` adds the
-boot of every machine that has an image, not just the first one whose console
-printed, and each machine's own claims.  `p3` adds the foreign judges.  RFC
-0028 records why the expensive steps moved out of the default.
+赛题评测在 Clone 仓库时会过滤所有隐藏文件和目录，因此 `Makefile` 的 `prepare`
+会先从 `cargo-config.toml` 与 `vendor-checksums/` 恢复 `.cargo/config.toml` 和
+vendor 校验文件，再进行编译。完整构建环境见 [`Dockerfile`](Dockerfile)，它基于
+官方评测镜像 `zhouzhouyi/os-contest:20260510`，并安装固定版本的 Rust 工具链与
+四个目标三元组。
 
-A census is a ratchet: it records a number, refuses growth, and refuses a
-baseline row that no longer describes the tree.  Meeting one by recording a new
-number is a change that argues for it in the baseline's own prose.
+日常开发也可以使用 `just`（可选，不是构建依赖；每个配方只有一行）：
 
-## Where to read next
+```sh
+just test            # cargo test --offline --workspace
+just build-x86_64    # 构建单个架构镜像
+just check-x86_64    # 启动并检查本架构必需输出
+just --list          # 查看全部配方
+```
 
-- **Why is the tree shaped this way, and which crate may name which?**
-  [`docs/architecture.md`](docs/architecture.md).
-- **What is here, and why does it have the shape it has?**
-  [`docs/parity.md`](docs/parity.md).
-- **Which subsystems are in, which are not, and where is the code?**
-  [`docs/status.md`](docs/status.md).
-- **How does the asynchronous model work?**, [`docs/async_io.md`](docs/async_io.md).
-- **What does a change have to satisfy?**, [`CONTRIBUTING.md`](CONTRIBUTING.md).
-- **What may a contributor rely on, and what is review-only?**
-  [`AGENTS.md`](AGENTS.md).
-- **What does a gate refuse?**, the gate's own header comment.
-- **What does the kernel enforce, and what does it not?**
-  [`SECURITY.md`](SECURITY.md).
-- **How is participation expected to go?**
-  [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md).
+## 测试与门禁
 
-## Contest submission
+本地门禁 `scripts/verify.sh` 按层累积，最终验证直接跑最全的 `p3`：
 
-This copy of the tree is the submission for the 2026 OS Kernel contest,
-middle-west and south China regional track.
+```sh
+VERIFY_TIMING=1 sh scripts/verify.sh        # p0：日常层，约 1 到 2 分钟
+VERIFY_TIMING=1 sh scripts/verify.sh p1     # 静态发布层
+VERIFY_TIMING=1 sh scripts/verify.sh p2     # 启动层
+VERIFY_TIMING=1 sh scripts/verify.sh p3     # 完整发布层，约 20 到 23 分钟
+```
 
-- Design and analysis: [docs/contest/design-and-analysis.md](docs/contest/design-and-analysis.md).
-- AI tool statement: [docs/contest/ai-usage.md](docs/contest/ai-usage.md).
-- Module dependency audit: [docs/contest/module-dependency-audit.md](docs/contest/module-dependency-audit.md).
-- Build environment: [Dockerfile](Dockerfile).
-- Build entry point: [Makefile](Makefile), whose `all` target produces the
-  `kernel-rv` and `kernel-la` ELFs the runner requires.  Both are the shared
-  kernel now: `kernel-la` builds for `loongarch64-unknown-none` through the
-  same bootloader path, with `arch/loongarch64` supplying the entry, UART,
-  paging, trap frame, timer and DMA window.  On QEMU's LoongArch virt machine
-  it finds the virtio block device on PCI, mounts the runner's EXT4 image,
-  loads native LoongArch ELFs and reaches user mode.  The official QEMU's
-  `xtask check --machine loongarch64` passes all 31 required boot lines.
-  On the official full test disks, which hold `musl/` and `glibc/`, the
-  kernel runs both `basic` groups and each scores 102/102 on RISC-V and on
-  LoongArch.  On a local EXT4 disk holding the official basic programs all 32
-  print their `START` and `END` markers and the guest powers itself off, on
-  QEMU 10.0.2 and 10.2.2 alike, and the contest's judge gives LoongArch and
-  RISC-V 102/102 each.  [The logs](docs/contest/evidence/README.md) are kept.
-  It holds on a disk with the published contest image's EXT4 features,
-  `metadata_csum` among them, and `e2fsck` finds nothing wrong with the disk
-  afterwards.
-  [RFC 0027](docs/rfcs/0027-bring-up-a-loongarch64-machine.md) records the
-  decisions, evidence and remaining work.  Every LoongArch result here is
-  single-CPU: `MAX_SECONDARY_HARTS = 0`, SMP is not implemented, and these runs
-  do not cover the final's 8-core RISC-V / 12-core LoongArch BuildStorm
-  workload.
-- Demo video: not yet published.  The Baidu Netdisk share link and extraction
-  code will be added here before the final submission.
-- Official platform result record: not yet available.  The automated runner
-  requires at least one complete functional and performance run; the local
-  real-image result below is a self-test and does not replace that record.
-- Local real-image self-test: 102/102 on each of the two basic groups
-  (`basic-glibc` and `basic-musl`) on the official full disks and 102/102 on
-  the local single-group disk, using the runner's toolchain, EXT4 layout and
-  QEMU device arguments.  The measured trajectory
-  was 76 (fix9 image), 80 (restoring an empty `mnt/` directory), 92 (Linux
-  `wait4` and copy-on-write restoration of a fork's RWE page), 96 (per-task
-  stdout line buffering), 100 (a process `clone` that resumes on a
-  caller-supplied stack) and 102 (a heap fd number space with stdout aliases
-  so `dup2(1, 100)` can be written to).  All 32 test points ran, the group
-  markers were complete and QEMU exited with status 0.  This is a local
-  measurement, not the official platform record.
+- `p0`：格式、源码头、注释标点与标记、文档引用与库存、许可证声明、维护者、justfile
+  别名规则、RFC 不变量、提交信息、每个 crate 的测试、六项棘轮和一次裸机构建。
+- `p1`：在 `p0` 之上增加 rustdoc、clippy 以及 `p0` 未构建的两个内核目标。
+- `p2`：在 `p1` 之上启动所有带镜像的机器（x86_64、aarch64、riscv64、
+  riscv64-aia、loongarch64）并运行 x86_64 热插拔。
+- `p3`：在 `p2` 之上运行 btrfs、ext4、fat32、ntfs、iso9660、partition、exfat、
+  xfs、erofs、f2fs、squashfs 的 foreign judge。
 
-The clone the runner makes has no hidden files.  The Makefile restores the
-cargo configuration from `cargo-config.toml` and the vendor checksums from
-`vendor-checksums/` before it builds.
+需要跳过启动或外部检查时可使用 `VERIFY_NO_BOOT=1`、`VERIFY_NO_JUDGES=1`，
+脚本会打印已跳过，不会把空跑当成通过。
 
-## Licence
+**QEMU 版本**：赛题材料与官方 testsuits 说明使用 QEMU 9.2.1，官方评测镜像内置
+QEMU 10.0.2，本机另用 QEMU 10.2.1/10.2.2 做过验证。分项测试、官方完整盘复现步骤、
+判分方式以及各版本实测结果见 **[测试与复现指南](docs/contest/testing.md)**。
 
-Source code is Apache-2.0; prose is CC BY-SA 4.0.  [`LICENSES/README.md`](LICENSES/README.md)
-says which files fall on which side and why the split exists.
+## 赛事提交材料
+
+- **设计与分析文档**：[`docs/contest/design-and-analysis.md`](docs/contest/design-and-analysis.md)
+- **AI 工具使用说明**：[`docs/contest/ai-usage.md`](docs/contest/ai-usage.md)
+- **测试与复现指南**：[`docs/contest/testing.md`](docs/contest/testing.md)
+- **模块依赖审计**：[`docs/contest/module-dependency-audit.md`](docs/contest/module-dependency-audit.md)
+- **构建环境**：[`Dockerfile`](Dockerfile)
+- **构建入口**：[`Makefile`](Makefile)
+- **评测证据日志**：[`docs/contest/evidence/README.md`](docs/contest/evidence/README.md)
+- **演示视频**：尚未发布。视频将上传至百度网盘，发布后在此处补充分享链接与提取码。
+- **官方平台测试记录**：尚未取得。技术方案要求自动测试平台中至少有一次完整通过
+  功能与性能测试的记录和有效成绩；当前仓库中的 102/102 等成绩均为本地复现自测，
+  不是官方平台记录，取得平台记录后再更新此处。
+
+### 本地自测结果与边界
+
+- 官方完整评测盘 `sdcard-rv.img`、`sdcard-la.img`（`pre-20250615` 发布）在官方
+  评测镜像的 QEMU 10.0.2 下，RISC-V 与 LoongArch 的 `basic-glibc`、`basic-musl`
+  四组经官方 `judge_basic-musl.py` 判分均为 102/102；日志已提交到
+  `docs/contest/evidence/`。
+- 本地单组 EXT4 盘、QEMU 10.0.2 与 10.2.2 下两架构同为 102/102，历史过程与
+  修复轨迹见 `docs/status.md` 和 `docs/contest/evidence/README.md`。
+- QEMU 9.2.1 下 `kernel-la` 可正常启动，`xtask check --machine loongarch64`
+  的 31 条必需输出全部通过；`-smp` 大于 1 时只有 CPU 0 运行。
+- **已知边界**：当前只运行 `basic` 组，其余测试组的脚本需要 shell，本内核不会
+  执行；LoongArch 当前为单核（`MAX_SECONDARY_HARTS = 0`，SMP 尚未实现），不能
+  覆盖决赛 8 核 RISC-V / 12 核 LoongArch 的 BuildStorm 多核负载。
+
+## 工程文档与协作
+
+- **架构与依赖分层**：[`docs/architecture.md`](docs/architecture.md) 与
+  [`scripts/layering.txt`](scripts/layering.txt)
+- **目录说明**：[`docs/tree.md`](docs/tree.md)
+- **设计取舍记录**：[`docs/parity.md`](docs/parity.md)
+- **各机器已实现内容与实测**：[`docs/status.md`](docs/status.md)
+- **缺口与路线**：[`docs/roadmap.md`](docs/roadmap.md)
+- **异步模型**：[`docs/async_io.md`](docs/async_io.md)
+- **设计决策（RFC）索引**：[`docs/rfcs/README.md`](docs/rfcs/README.md)
+- **贡献规则**：[`CONTRIBUTING.md`](CONTRIBUTING.md)
+- **工作规则与提交约束**：[`AGENTS.md`](AGENTS.md)
+- **安全边界**：[`SECURITY.md`](SECURITY.md)
+- **行为准则**：[`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)
+
+文档与代码不一致时以代码为准，文档视为需要修复的缺陷。改动需要通过对应层级的
+门禁；`cargo xtask check-justfile` 由 `p0` 执行，保证 justfile 中每个配方都是
+单行命令别名。
+
+## 许可证
+
+源代码采用 Apache-2.0，文档采用 CC BY-SA 4.0，具体文件划分与理由见
+[`LICENSES/README.md`](LICENSES/README.md)。
