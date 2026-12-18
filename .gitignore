@@ -49,6 +49,7 @@
 # found here rather than in a review of a pull request that never ran.
 !.github/
 !.github/**
+!.gitlab-ci.yml
 
 #
 # The vendored registry sources, and everything in them.

@@ -1,0 +1,79 @@
+# File: .gitlab-ci.yml
+# Purpose: The gate the contest GitLab runs on every push.
+#
+# Why this file exists
+#
+# Without it, GitLab falls back to Auto DevOps, which builds this no_std
+# kernel as if it were an application.  That build calls rustup, rustup reads
+# rust-toolchain.toml, and rust-toolchain.toml pins nightly-2026-11-02 plus
+# four cross targets.  The runner cannot reach static.rust-lang.org, so the
+# download retries until the job dies before any gate has run.  A checked-in
+# .gitlab-ci.yml replaces that pipeline with the real gate.
+#
+# Where the toolchain comes from
+#
+# RUSTUP_DIST_SERVER points rustup at USTC, which carries this exact dated
+# nightly and all four targets.  Measured from this tree: a cold install of
+# the toolchain, clippy, rustfmt and rust-src took 62 seconds through USTC,
+# where the official host timed out and retried.  Cargo itself needs no
+# network because the registry is vendored and .cargo/config.toml replaces
+# crates-io with vendor/, so CARGO_NET_OFFLINE is set to fail fast rather
+# than hang if anything still tries to fetch a crate.
+#
+# Why the jobs call scripts/verify.sh and not just
+#
+# just is a convenience in the developer's shell, not a gate dependency:
+# it is not vendored, and installing it here would reintroduce the very
+# network fetch this file exists to remove.  AGENTS.md names
+# scripts/verify.sh as what a gate actually runs, and the recipes in the
+# justfile are one-line aliases for it.  Local testing still uses just.
+#
+# Tier policy
+#
+# p0 and p1 run on every push.  p1 is the static release tier the gate's own
+# header says CI runs.  p2 boots images and p3 runs the foreign judges; both
+# need tools a shared runner does not install, so they are manual.  A runner
+# with QEMU and the judge tools can run them by hand, and a runner without
+# them should not turn a green gate red for an absent tool.
+
+stages:
+  - gate
+  - boot
+
+variables:
+  # check-commits.sh walks origin/master..HEAD and builds merged trees.
+  # A shallow clone makes that range mean something else.
+  GIT_DEPTH: "0"
+  # The pinned nightly is a dated one, so the mirror must carry that date.
+  # USTC does; TUNA and the official host do not serve it reliably here.
+  RUSTUP_DIST_SERVER: "https://mirrors.ustc.edu.cn/rust-static"
+  RUSTUP_UPDATE_ROOT: "https://mirrors.ustc.edu.cn/rust-static/rustup"
+  # The vendored registry makes every cargo call offline already.
+  CARGO_NET_OFFLINE: "true"
+  # Print the cost of each step so a slow job names its own cause.
+  VERIFY_TIMING: "1"
+
+default:
+  image: rust:1
+
+verify-p0:
+  stage: gate
+  script:
+    - sh scripts/verify.sh p0
+
+verify-p1:
+  stage: gate
+  script:
+    - sh scripts/verify.sh p1
+
+verify-p2:
+  stage: boot
+  when: manual
+  script:
+    - sh scripts/verify.sh p2
+
+verify-p3:
+  stage: boot
+  when: manual
+  script:
+    - sh scripts/verify.sh p3
