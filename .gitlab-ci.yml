@@ -12,13 +12,14 @@
 #
 # Where the toolchain comes from
 #
-# RUSTUP_DIST_SERVER points rustup at USTC, which carries this exact dated
-# nightly and all four targets.  Measured from this tree: a cold install of
-# the toolchain, clippy, rustfmt and rust-src took 62 seconds through USTC,
-# where the official host timed out and retried.  Cargo itself needs no
-# network because the registry is vendored and .cargo/config.toml replaces
-# crates-io with vendor/, so CARGO_NET_OFFLINE is set to fail fast rather
-# than hang if anything still tries to fetch a crate.
+# RUSTUP_DIST_SERVER points rustup at rsproxy.cn, which carries this exact
+# dated nightly and all four targets.  Measured from this tree: a fresh
+# toolchain install plus a full two-kernel make took 78 seconds through
+# rsproxy, where the official host timed out and USTC stalled on the large
+# component downloads.  Cargo itself needs no network because the registry is
+# vendored and .cargo/config.toml replaces crates-io with vendor/, so
+# CARGO_NET_OFFLINE is set to fail fast rather than hang if anything still
+# tries to fetch a crate.
 #
 # Why the jobs call scripts/verify.sh and not just
 #
@@ -45,9 +46,10 @@ variables:
   # A shallow clone makes that range mean something else.
   GIT_DEPTH: "0"
   # The pinned nightly is a dated one, so the mirror must carry that date.
-  # USTC does; TUNA and the official host do not serve it reliably here.
-  RUSTUP_DIST_SERVER: "https://mirrors.ustc.edu.cn/rust-static"
-  RUSTUP_UPDATE_ROOT: "https://mirrors.ustc.edu.cn/rust-static/rustup"
+  # rsproxy does; USTC stalls on large downloads here and the official host
+  # times out.  The Makefile carries the same pair for the contest runner.
+  RUSTUP_DIST_SERVER: "https://rsproxy.cn"
+  RUSTUP_UPDATE_ROOT: "https://rsproxy.cn/rustup"
   # The vendored registry makes every cargo call offline already.
   CARGO_NET_OFFLINE: "true"
   # Print the cost of each step so a slow job names its own cause.

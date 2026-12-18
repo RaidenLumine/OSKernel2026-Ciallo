@@ -5,7 +5,9 @@
 # runs `make all` in the root.  This tree keeps two things in hidden paths that
 # a build needs: the cargo target configuration and the checksum files cargo
 # uses to trust `vendor/`.  `prepare` restores both from non-hidden copies.
-# Nothing here needs `just`, a network connection, or an installed cargo cache.
+# Crates are vendored, so cargo itself never needs a registry or a cache.  The
+# one download that can happen on a fresh runner is rustup installing the
+# pinned toolchain; the mirror variables below make that reachable.
 #
 # `kernel-rv` and `kernel-la` are the same shared kernel built for two
 # targets.  The LoongArch image boots the virt machine, finds the virtio
@@ -24,6 +26,17 @@ SHELL := /bin/sh
 CARGO ?= cargo
 RUSTC ?= rustc
 RUSTUP_TOOLCHAIN ?= nightly-2026-11-02
+
+# The runner reaches neither static.rust-lang.org nor the USTC mirror for the
+# large component downloads, so rustup cannot install the pinned nightly on
+# its own.  rsproxy.cn carries the same dated nightly and served every
+# component in an end-to-end fresh-toolchain build of both kernels.  These are
+# exports so the rustup that cargo starts inherits them; a runner that already
+# has the toolchain installed is unaffected, since rustup then downloads
+# nothing.  Override either variable from the environment to use another
+# mirror.
+export RUSTUP_DIST_SERVER ?= https://rsproxy.cn
+export RUSTUP_UPDATE_ROOT ?= https://rsproxy.cn/rustup
 
 RV_TARGET := riscv64gc-unknown-none-elf
 LA_TARGET := loongarch64-unknown-none
