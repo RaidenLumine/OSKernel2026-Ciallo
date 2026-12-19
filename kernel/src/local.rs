@@ -121,10 +121,16 @@ pub fn bind(name: &[u8]) -> Result<()> {
 /// where an accept takes it.  A name nothing bound is `NotFound`, which is the
 /// error a client's own retry loop is about.
 pub fn connect(name: &[u8]) -> Result<Halves> {
+    connect_sized(name, crate::local::PIPE_CAPACITY)
+}
+
+/// [`connect`] with pipes of `capacity` bytes each way: a Linux stream
+/// socket's, whose buffer is larger than a local connection's.
+pub fn connect_sized(name: &[u8], capacity: usize) -> Result<Halves> {
     with_registry(|registry| {
         let (_client, server_id) = registry.names.connect(name)?;
-        let client_writes = Arc::new(pipe::Pipe::new(crate::local::PIPE_CAPACITY));
-        let server_writes = Arc::new(pipe::Pipe::new(crate::local::PIPE_CAPACITY));
+        let client_writes = Arc::new(pipe::Pipe::new(capacity));
+        let server_writes = Arc::new(pipe::Pipe::new(capacity));
         // The client's two halves and the server's, all four made here: two
         // handles per pipe, one for each side, which is what makes the counts
         // mean "a process holds this end" from the moment the connection

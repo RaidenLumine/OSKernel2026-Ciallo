@@ -38,7 +38,12 @@ pub(crate) const MAX_SYSCALLS: usize = syscall::PUBLIC_SYSCALL_COUNT as usize;
 /// A fixed number rather than a growable vector: the table is indexed by a
 /// number a caller supplies, and one that could grow with the caller's requests
 /// is one a caller can grow without bound.
-pub const MAX_DESCRIPTORS: usize = 64;
+///
+/// The pool is the whole machine's, and a `fork` copies every descriptor the
+/// parent holds into slots of its own.  hackbench's default run forks 400
+/// processes that each inherit up to thirty, so the bound is thousands, and
+/// the arrays live on the heap, where that costs no stack.
+pub const MAX_DESCRIPTORS: usize = 8192;
 
 /// The highest descriptor number a process may name.
 ///
@@ -150,6 +155,10 @@ pub(crate) enum Descriptor {
         /// two positions, which is what a program that seeks one of them
         /// expects.
         offset: u64,
+        /// Whether every write goes at the end of the file, Linux's
+        /// `O_APPEND`: a shell's `>>`.  Copied with the descriptor, so a
+        /// `dup2` onto stdout and a fork's copy append too.
+        append: bool,
         /// The path the open resolved to, normalized.
         ///
         /// The `*At` calls' anchor: a relative path resolves against the
@@ -366,6 +375,7 @@ impl Descriptor {
                 readable,
                 writable,
                 offset,
+                append,
                 path,
                 ..
             } => Descriptor::File {
@@ -378,6 +388,7 @@ impl Descriptor {
                 // offsets and no boot program shares a file across a fork, so
                 // nothing observes the difference yet.
                 offset: *offset,
+                append: *append,
                 // The anchor moves with the handle: the child resolving a
                 // relative path against the descriptor it inherited anchors
                 // where the parent's open did.
@@ -477,7 +488,7 @@ impl Descriptor {
 /// The registry, and the descriptor table the handlers use.
 pub struct SyscallTable {
     slots: [Handler; MAX_SYSCALLS],
-    descriptors: [Option<Descriptor>; MAX_DESCRIPTORS],
+    descriptors: alloc::boxed::Box<[Option<Descriptor>]>,
     /// Each process's number-to-slot table, keyed by pid.
     ///
     /// A number is a process's, so the same word can name different slots in
@@ -497,7 +508,7 @@ pub struct SyscallTable {
     ///
     /// A slot whose descriptor is `None` has nothing to read here, which is
     /// why the two are cleared together rather than separately.
-    descriptor_flags: [u8; MAX_DESCRIPTORS],
+    descriptor_flags: alloc::boxed::Box<[u8]>,
     /// The rights each descriptor carries, one word beside each slot.
     ///
     /// A parallel array for the reason `descriptor_flags` gives, and the
@@ -505,7 +516,7 @@ pub struct SyscallTable {
     /// nineteen variants and would say nothing about the one it sits on.  What
     /// the mask means per variant is [`default_rights`]'s to state, and it is
     /// narrowed only by a transfer -- a `Dup` and a fork copy it.
-    descriptor_rights: [u32; MAX_DESCRIPTORS],
+    descriptor_rights: alloc::boxed::Box<[u32]>,
     namespace: Option<Arc<MountTable>>,
 }
 
@@ -582,6 +593,66 @@ pub fn serve(arguments: &mut Arguments<'_>) -> Option<Result<Dispatch>> {
 /// installed, which is the state before the boot has mounted its namespace.
 pub fn attach_local(halves: crate::local::Halves, owner: u32) -> Option<usize> {
     REGISTRY.lock().as_mut()?.insert_local(halves, owner).ok()
+}
+
+/// Turn the descriptor `number` of `caller` into one end of a local
+/// connection, keeping its number: a Linux socket's `connect`, whose
+/// descriptor existed before it had anything to carry.
+pub fn become_local(number: usize, caller: u32, halves: crate::local::Halves) -> bool {
+    replace_at(number, caller, |owner| Descriptor::Local { halves, owner })
+}
+
+/// Turn the descriptor `number` of `caller` into a listener on `name`: a
+/// Linux socket's `listen`.
+pub fn become_local_listener(number: usize, caller: u32, name: alloc::string::String) -> bool {
+    replace_at(number, caller, |owner| Descriptor::LocalListener {
+        name,
+        owner,
+    })
+}
+
+/// Put what `make` builds in the slot `number` names, with that slot's owner.
+fn replace_at(number: usize, caller: u32, make: impl FnOnce(u32) -> Descriptor) -> bool {
+    let mut registry = REGISTRY.lock();
+    let Some(table) = registry.as_mut() else {
+        return false;
+    };
+    let Ok(slot) = table.slot_of(number, Some(caller)) else {
+        return false;
+    };
+    let Some(held) = table.descriptors[slot].as_ref() else {
+        return false;
+    };
+    let descriptor = make(insert::owner_of_descriptor(held));
+    table.descriptor_rights[slot] = default_rights(&descriptor);
+    table.descriptors[slot] = Some(descriptor);
+    true
+}
+
+/// Whether any descriptor still listens on the local `name`.
+pub fn local_name_in_use(name: &str) -> bool {
+    REGISTRY.lock().as_ref().is_some_and(|table| {
+        table.descriptors.iter().any(|slot| {
+            matches!(slot, Some(Descriptor::LocalListener { name: held, .. }) if held == name)
+        })
+    })
+}
+
+/// Whether any descriptor is a signalfd placeholder with exactly `mask`.
+pub fn signal_mask_in_use(mask: u32) -> bool {
+    REGISTRY.lock().as_ref().is_some_and(|table| {
+        table.descriptors.iter().any(
+            |slot| matches!(slot, Some(Descriptor::Signal { mask: held, .. }) if *held == mask),
+        )
+    })
+}
+
+/// Whether `caller` holds an open descriptor at `number`.
+pub fn is_open_for(number: usize, caller: u32) -> bool {
+    REGISTRY
+        .lock()
+        .as_ref()
+        .is_some_and(|table| table.slot_of(number, Some(caller)).is_ok())
 }
 
 /// Register one end of a stream and answer its descriptor.
@@ -901,6 +972,12 @@ pub fn signalfd_mask_at(descriptor: usize, caller: Option<u32>) -> Option<u32> {
     }
 }
 
+/// The path a file or directory descriptor was opened by, if `caller` owns
+/// one at that number.
+pub fn path_of(descriptor: usize, caller: Option<u32>) -> Option<alloc::string::String> {
+    REGISTRY.lock().as_ref()?.path_of(descriptor, caller).ok()
+}
+
 /// Occupy a Linux task's descriptors 0, 1 and 2.
 ///
 /// A Linux program treats 0, 1 and 2 as stdin, stdout and stderr before it
@@ -1060,10 +1137,134 @@ pub fn inherit(parent: u32, child: u32) -> Option<usize> {
 /// close a blocked reader has been waiting for.  `None` when no registry is
 /// installed, which is the state before the boot mounts its namespace.
 pub fn release_owned(owner: u32) -> Option<usize> {
-    REGISTRY
+    let (released, keys) = {
+        let mut guard = REGISTRY.lock();
+        match guard.as_mut() {
+            Some(table) => {
+                let keys = table.local_pipe_keys_of(owner);
+                (Some(table.release_owned(owner)), keys)
+            }
+            None => (None, Vec::new()),
+        }
+    };
+    sweep_unlinked();
+    // A peer parked on one of these streams' keys learns the end went, and
+    // only after the table's lock is gone: the wake takes the scheduler's.
+    for key in keys {
+        crate::epoll::notify(key);
+    }
+    released
+}
+
+/// Make `descriptor` of `caller` append every write, as Linux's `O_APPEND`
+/// open asks; a descriptor that is not a file is left alone.
+pub fn set_append(descriptor: usize, caller: Option<u32>) {
+    let mut guard = REGISTRY.lock();
+    let Some(table) = guard.as_mut() else {
+        return;
+    };
+    let Ok(slot) = table.slot_of(descriptor, caller) else {
+        return;
+    };
+    if let Some(Some(Descriptor::File { append, .. })) = table.descriptors.get_mut(slot) {
+        *append = true;
+    }
+}
+
+/// Files a Linux program unlinked while a descriptor held them open, by
+/// their normalized path.
+///
+/// Linux keeps such a file until its last descriptor closes, and musl's
+/// `tmpfile` relies on it: it unlinks the file it just made and goes on
+/// writing through the descriptor.  The filesystems here answer a removed
+/// file's node with `NotFound`, so the removal waits, and [`sweep_unlinked`]
+/// makes it once nothing holds the file.
+static UNLINKED_OPEN: spin::Mutex<Vec<alloc::string::String>> = spin::Mutex::new(Vec::new());
+
+/// Make a symbolic link at `path`, which `dirfd` resolves as an `*at` call's
+/// does, naming `target`, which is stored as written: a link's text is
+/// resolved when it is followed, against the link's own directory, and
+/// normalising it here would change what a relative one names.
+pub fn create_symlink(dirfd: usize, path: &str, target: &str, caller: Option<u32>) -> Result<()> {
+    let mut guard = REGISTRY.lock();
+    let table = guard.as_mut().ok_or(Error::NotFound)?;
+    let resolved = table.resolve_at(dirfd, path, caller)?;
+    let namespace = table.namespace().ok_or(Error::NotFound)?;
+    if namespace.lookup(&resolved).is_ok() {
+        return Err(Error::AlreadyExists);
+    }
+    let (filesystem, relative) = namespace.resolve(&resolved)?;
+    filesystem.create_symlink(target, &relative).map(|_| ())
+}
+
+/// Make `new_path` a second name of the file at `old_path`; each resolves
+/// against its own descriptor.
+///
+/// `Ok(false)` is two names on two filesystems, which no link can join and
+/// which no `abi::Error` names: Linux answers it with its own `EXDEV`.
+pub fn hard_link(
+    old_dirfd: usize,
+    old_path: &str,
+    new_dirfd: usize,
+    new_path: &str,
+    caller: Option<u32>,
+) -> Result<bool> {
+    let mut guard = REGISTRY.lock();
+    let table = guard.as_mut().ok_or(Error::NotFound)?;
+    let old = table.resolve_at(old_dirfd, old_path, caller)?;
+    let new = table.resolve_at(new_dirfd, new_path, caller)?;
+    let namespace = table.namespace().ok_or(Error::NotFound)?;
+    namespace.lookup(&old)?;
+    if namespace.lookup(&new).is_ok() {
+        return Err(Error::AlreadyExists);
+    }
+    let (filesystem, old_relative) = namespace.resolve(&old)?;
+    let (other, new_relative) = namespace.resolve(&new)?;
+    if !Arc::ptr_eq(&filesystem, &other) {
+        return Ok(false);
+    }
+    filesystem
+        .hard_link(&old_relative, &new_relative)
+        .map(|()| true)
+}
+
+/// Defer the removal of `path` if a descriptor holds it open, answering
+/// whether it was deferred.
+pub fn defer_unlink_if_open(path: &str) -> bool {
+    let open = REGISTRY
         .lock()
-        .as_mut()
-        .map(|table| table.release_owned(owner))
+        .as_ref()
+        .is_some_and(|table| table.holds_path(path));
+    if open {
+        let mut pending = UNLINKED_OPEN.lock();
+        if !pending.iter().any(|held| held == path) {
+            pending.push(alloc::string::String::from(path));
+        }
+    }
+    open
+}
+
+/// Remove each deferred file that no descriptor holds any more.
+pub fn sweep_unlinked() {
+    let mut pending = UNLINKED_OPEN.lock();
+    if pending.is_empty() {
+        return;
+    }
+    let mut guard = REGISTRY.lock();
+    let Some(table) = guard.as_mut() else {
+        return;
+    };
+    pending.retain(|path| {
+        if table.holds_path(path) {
+            return true;
+        }
+        if let Some(namespace) = table.namespace()
+            && let Ok((filesystem, relative)) = namespace.resolve(path)
+        {
+            let _ = filesystem.remove_path(&relative);
+        }
+        false
+    });
 }
 
 /// The DCCP listening port a descriptor names, if it names one and the
@@ -1192,20 +1393,63 @@ pub fn read_file(path: &str, identity: u32, max_bytes: usize) -> Result<Vec<u8>>
     mac::check_file(identity, path, mac::MAC_CLASS_FILE, mac::MAC_PERM_READ, 0)?;
 
     let node = namespace.lookup(path)?;
+    // Read straight into the answer, a large piece at a time: a filesystem
+    // pays per call (the inode, the block map), and an exec's image read 512
+    // bytes a call was a second and more for every program a shell started.
+    const CHUNK: usize = 256 * 1024;
+    // Room for the whole file and one chunk past it, asked for once: grown a
+    // chunk at a time, the vector doubled, and an 8.4 MiB contest program
+    // asked the heap for 16 MiB in one piece.  After cyclictest's hackbench
+    // the heap had no such piece, the allocation panicked, and the kernel
+    // stopped in the middle of lmbench.  Every reservation is fallible, so a
+    // heap that cannot hold the image refuses the exec with `OutOfMemory`.
+    // The size is a hint: a node that reports none still reads to its end.
+    let hint = node.size().min(max_bytes).saturating_add(CHUNK);
     let mut bytes: Vec<u8> = Vec::new();
-    let mut chunk = [0u8; 512];
-    let mut offset = 0u64;
+    bytes
+        .try_reserve_exact(hint)
+        .map_err(|_| Error::OutOfMemory)?;
     loop {
-        let count = node.read(offset, &mut chunk)?;
+        let start = bytes.len();
+        bytes.try_reserve(CHUNK).map_err(|_| Error::OutOfMemory)?;
+        bytes.resize(start + CHUNK, 0);
+        let count = node.read(start as u64, &mut bytes[start..])?;
+        bytes.truncate(start + count);
         if count == 0 {
             return Ok(bytes);
         }
-        if bytes.len() + count > max_bytes {
+        if bytes.len() > max_bytes {
             return Err(Error::OutOfMemory);
         }
-        bytes.extend_from_slice(&chunk[..count]);
-        offset += count as u64;
     }
+}
+
+/// The first bytes of the file at `path`, up to `buffer`'s length, under
+/// the same policy as [`read_file`]: an exec reads a script's `#!` line
+/// through it.
+pub fn read_head(path: &str, identity: u32, buffer: &mut [u8]) -> Result<usize> {
+    let mut guard = REGISTRY.lock();
+    let table = guard.as_mut().ok_or(Error::NotFound)?;
+    let namespace = table.namespace().ok_or(Error::NotFound)?;
+    mac::check_file(identity, path, mac::MAC_CLASS_FILE, mac::MAC_PERM_READ, 0)?;
+    let node = namespace.lookup(path)?;
+    node.read(0, buffer)
+}
+
+/// Whether `path` names a directory: `None` when it names nothing.
+pub fn path_is_directory(path: &str) -> Option<bool> {
+    let registry = REGISTRY.lock();
+    let node = registry.as_ref()?.namespace()?.lookup(path).ok()?;
+    Some(node.kind() == fs::types::NodeKind::Directory)
+}
+
+/// Whether `path` names a node in the installed namespace.
+pub fn path_exists(path: &str) -> bool {
+    REGISTRY
+        .lock()
+        .as_ref()
+        .and_then(|table| table.namespace())
+        .is_some_and(|namespace| namespace.lookup(path).is_ok())
 }
 
 /// How many descriptors the installed table holds open.

@@ -272,6 +272,33 @@ impl BlockCache {
         Ok(())
     }
 
+    /// Read a run of blocks in one device request, around the cache.
+    ///
+    /// For a long read of file data: through [`read_cached`](Self::read_cached)
+    /// each block is its own lookup and, past the read-ahead, its own
+    /// request, and a program image a megabyte long would push every other
+    /// block out of a cache this size for bytes read once.  The cache still
+    /// has the last word: a cached block is at least as new as the device's,
+    /// and newer when it is dirty, so every block of the run it holds is
+    /// copied over what the device answered.  Nothing is inserted.
+    pub fn read_direct(&self, lba: u64, buffer: &mut [u8]) -> Result<()> {
+        assert!(
+            buffer.len().is_multiple_of(BLOCK_SIZE),
+            "read_direct buffer must be whole blocks"
+        );
+        self.device.read_blocks(lba, buffer)?;
+        let end = lba + (buffer.len() / BLOCK_SIZE) as u64;
+        let entries = self.entries.lock();
+        for entry in entries
+            .iter()
+            .filter(|entry| (lba..end).contains(&entry.lba))
+        {
+            let offset = (entry.lba - lba) as usize * BLOCK_SIZE;
+            buffer[offset..offset + BLOCK_SIZE].copy_from_slice(&entry.data);
+        }
+        Ok(())
+    }
+
     /// Write through to the underlying device and update the cached copy
     /// if present, so subsequent reads see the new data without a device
     /// round-trip.  The cached entry is marked clean (it matches the device).
@@ -745,7 +772,22 @@ impl BlockCache {
             return;
         }
 
-        // Cache is full, choose an eviction victim.
+        // Cache is full.  More than half of it dirty is written back first,
+        // in one queued batch: a dirty block is never chosen below while a
+        // clean one exists, and nothing else writes back an ext4 volume's
+        // blocks short of a `sync`.  After lmbench's `lat_fs` most of the
+        // cache was dirty, every read competed for the few clean slots left,
+        // and busybox `du` over the contest disk read the device for nearly
+        // every inode: 114 seconds where it takes 9.
+        if entries.iter().filter(|e| e.dirty).count() > WRITE_BACK_PRESSURE_THRESHOLD {
+            drop(entries);
+            if self.flush().is_ok() {
+                self.inc_pressure_flushes();
+            }
+            entries = self.entries.lock();
+        }
+
+        // Choose an eviction victim.
         // Strategy: prefer the least-recently-used *clean* entry so dirty
         // blocks stay resident and are only written back when necessary.
         {
@@ -923,6 +965,33 @@ mod tests {
         let mut data = [0_u8; BLOCK_SIZE];
         data.fill(pattern);
         data
+    }
+
+    /// A direct read is one request, answers the device's bytes, and takes
+    /// a dirty block from the cache rather than the stale one on the device.
+    #[test]
+    fn read_direct_is_one_request_and_keeps_the_newer_cached_block() {
+        let device = Arc::new(CountingDevice::with_blocks("direct-device", 4));
+        for lba in 0..4 {
+            device
+                .write_blocks(lba, &make_test_data(0x10 + lba as u8))
+                .unwrap();
+        }
+        let cache = BlockCache::new(device.clone());
+        cache.write_back(2, &make_test_data(0xEE)).unwrap();
+
+        let mut run = vec![0_u8; 4 * BLOCK_SIZE];
+        cache.read_direct(0, &mut run).unwrap();
+        assert_eq!(device.read_count(), 1, "the run was not one request");
+        assert_eq!(&run[..BLOCK_SIZE], &make_test_data(0x10)[..]);
+        assert_eq!(&run[BLOCK_SIZE..2 * BLOCK_SIZE], &make_test_data(0x11)[..]);
+        assert_eq!(
+            &run[2 * BLOCK_SIZE..3 * BLOCK_SIZE],
+            &make_test_data(0xEE)[..],
+            "the dirty block lost"
+        );
+        assert_eq!(&run[3 * BLOCK_SIZE..], &make_test_data(0x13)[..]);
+        assert_eq!(cache.populated_slots(), 1, "a direct read filled the cache");
     }
 
     #[test]
@@ -1479,6 +1548,46 @@ mod tests {
             "dirty entries caused device reads"
         );
         assert_eq!(cache.dirty_slots(), half);
+    }
+
+    #[test]
+    fn a_cache_more_than_half_dirty_writes_back_before_it_evicts() {
+        let device_blocks = CACHE_CAPACITY as u64 * 2;
+        let device = Arc::new(CountingDevice::with_blocks("evict-pressure", device_blocks));
+        let cache = BlockCache::new(device.clone());
+
+        // One block past half dirty, the rest clean: the cache is full.
+        let dirty = CACHE_CAPACITY / 2 + 1;
+        for lba in 0..dirty as u64 {
+            cache.write_back(lba, &make_test_data(0x40)).unwrap();
+        }
+        let mut buf = [0_u8; BLOCK_SIZE];
+        for lba in dirty as u64..CACHE_CAPACITY as u64 {
+            cache.read_cached(lba, &mut buf).unwrap();
+        }
+        assert_eq!(cache.dirty_slots(), dirty);
+
+        // The next miss writes every dirty block back, and evicts a clean one.
+        cache.read_cached(CACHE_CAPACITY as u64, &mut buf).unwrap();
+        assert_eq!(cache.dirty_slots(), 0, "the dirty blocks went out together");
+        assert_eq!(cache.stats().pressure_flushes, 1);
+        for lba in 0..dirty as u64 {
+            device.read_blocks(lba, &mut buf).unwrap();
+            assert_eq!(buf, make_test_data(0x40), "block {lba} reached the device");
+        }
+
+        // And reads now have the whole cache: a run as long as the clean half
+        // is read twice, and the second pass is all hits.
+        let run = CACHE_CAPACITY as u64 / 2;
+        let start = CACHE_CAPACITY as u64 + 1;
+        for lba in start..start + run {
+            cache.read_cached(lba, &mut buf).unwrap();
+        }
+        let reads_before = device.read_count();
+        for lba in start..start + run {
+            cache.read_cached(lba, &mut buf).unwrap();
+        }
+        assert_eq!(device.read_count(), reads_before, "the second pass hit");
     }
 
     #[test]

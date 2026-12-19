@@ -126,6 +126,7 @@ fn open_resolved(
         readable: flags & fs_abi::OPEN_FLAG_READ != 0 || flags == fs_abi::OPEN_FLAG_NONE,
         writable: flags & fs_abi::OPEN_FLAG_WRITE != 0,
         offset: 0,
+        append: false,
         path: alloc::string::String::from(resolved),
         owner,
     })?;

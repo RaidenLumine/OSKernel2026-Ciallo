@@ -110,11 +110,47 @@ fn process_bytes() -> Vec<u8> {
     format!("{count}\n").into_bytes()
 }
 
+/// The bytes `meminfo` serves, in Linux's `Name:  value kB` lines.
+///
+/// busybox's `free` reads its numbers from here and fails without the file.
+/// The total is the contest machine's memory; free is the frame pool's.
+fn meminfo_bytes() -> Vec<u8> {
+    const TOTAL_KB: usize = 1 << 20;
+    #[cfg(target_os = "none")]
+    let free_kb = (crate::address_space::free_frames() * paging::PAGE_SIZE / 1024).min(TOTAL_KB);
+    #[cfg(not(target_os = "none"))]
+    let free_kb = TOTAL_KB / 2;
+    format!(
+        "MemTotal:       {TOTAL_KB} kB\nMemFree:        {free_kb} kB\nMemAvailable:   {free_kb} kB\n\
+         Buffers:        0 kB\nCached:         0 kB\nSwapCached:     0 kB\n\
+         SwapTotal:      0 kB\nSwapFree:       0 kB\nShmem:          0 kB\n\
+         SReclaimable:   0 kB\n"
+    )
+    .into_bytes()
+}
+
 /// The root's entries, in the order a listing answers them.
 ///
 /// A fixed list rather than a table the filesystem stores, because the set of
 /// names is this module's decision and its bytes are computed per read.
-const ENTRIES: [&str; 4] = ["version", "uptime", "mounts", "processes"];
+const ENTRIES: [&str; 6] = [
+    "version",
+    "uptime",
+    "mounts",
+    "processes",
+    "meminfo",
+    "cpuinfo",
+];
+
+/// Files a Linux program opens by their full path, below directories this
+/// view does not list.  The root's listing stays [`ENTRIES`]: these answer a
+/// lookup and nothing walks to them.
+const NESTED: [&str; 4] = [
+    "self/mounts",
+    "self/maps",
+    "sys/kernel/tainted",
+    "sys/kernel/pid_max",
+];
 
 /// Where a node's bytes come from.
 ///
@@ -127,6 +163,8 @@ enum Producer {
     Function(fn() -> Vec<u8>),
     /// The table this view was mounted in, reached weakly.
     Mounts(Weak<fs::MountTable>),
+    /// The same table, in the six fields `getmntent` parses.
+    LinuxMounts(Weak<fs::MountTable>),
 }
 
 impl Producer {
@@ -134,6 +172,7 @@ impl Producer {
         match self {
             Self::Function(produce) => produce(),
             Self::Mounts(table) => mounts_bytes(table),
+            Self::LinuxMounts(table) => linux_mounts_bytes(table),
         }
     }
 }
@@ -245,13 +284,28 @@ impl ProcFs {
             "version" => Some(Producer::Function(version_bytes)),
             "uptime" => Some(Producer::Function(uptime_bytes)),
             "processes" => Some(Producer::Function(process_bytes)),
+            "meminfo" => Some(Producer::Function(meminfo_bytes)),
+            "cpuinfo" => Some(Producer::Function(cpuinfo_bytes)),
             // `mounts` is the one node whose source is an object: the table
             // this view lives in.  The weak edge is what keeps the read from
             // asking the registry for a table it already holds the lock on.
             "mounts" => Some(Producer::Mounts(self.mounts.clone())),
+            "self/mounts" => Some(Producer::LinuxMounts(self.mounts.clone())),
+            // The mappings are the address space's, which this view cannot
+            // reach; the file opens and reads as no lines.
+            "self/maps" => Some(Producer::Function(Vec::new)),
+            // No module has tainted this kernel: there are no modules.
+            "sys/kernel/tainted" => Some(Producer::Function(|| b"0\n".to_vec())),
+            "sys/kernel/pid_max" => Some(Producer::Function(|| b"32768\n".to_vec())),
             _ => None,
         }
     }
+}
+
+/// The bytes `cpuinfo` serves: one block per processor, in the fields a
+/// Linux program counts processors by.  This kernel runs its programs on one.
+fn cpuinfo_bytes() -> Vec<u8> {
+    arch::CPUINFO.to_vec()
 }
 
 /// The bytes `mounts` serves.
@@ -274,6 +328,22 @@ fn mounts_bytes(table: &Weak<fs::MountTable>) -> Vec<u8> {
     text.into_bytes()
 }
 
+/// The bytes `self/mounts` serves: device, path, type, options and the two
+/// numbers `fstab` carries, one mount a line.
+fn linux_mounts_bytes(table: &Weak<fs::MountTable>) -> Vec<u8> {
+    let Some(table) = table.upgrade() else {
+        return Vec::new();
+    };
+    let mut text = String::new();
+    for mount in table.mounts() {
+        text.push_str(&format!(
+            "{} {} {} rw 0 0\n",
+            mount.device, mount.path, mount.fs_name
+        ));
+    }
+    text.into_bytes()
+}
+
 impl ReadOnlyFileSystem for ProcFs {
     fn name(&self) -> &str {
         FS_NAME
@@ -290,8 +360,9 @@ impl ReadOnlyFileSystem for ProcFs {
         Ok(Arc::new(ProducedVNode {
             name: ENTRIES
                 .iter()
+                .chain(NESTED.iter())
                 .find(|name| **name == relative)
-                .copied()
+                .and_then(|name| name.rsplit('/').next())
                 .unwrap_or("procfs"),
             produce,
         }))
@@ -317,6 +388,7 @@ mod tests {
     //! about `mounts` is that a view over a table it owns reads that table,
     //! which is the edge the registry lock used to stand in for.
 
+    use super::ENTRIES;
     use super::ProcFs;
     use alloc::sync::Arc;
     use fs::MountTable;
@@ -336,13 +408,30 @@ mod tests {
             names.push(entry.name);
             index += 1;
         }
-        assert_eq!(names, ["version", "uptime", "mounts", "processes"]);
+        assert_eq!(
+            names,
+            [
+                "version",
+                "uptime",
+                "mounts",
+                "processes",
+                "meminfo",
+                "cpuinfo"
+            ]
+        );
     }
 
     #[test]
     fn every_listed_name_is_a_file_that_answers_a_read() {
         let fs = ProcFs::detached();
-        for name in ["version", "uptime", "mounts", "processes"] {
+        for name in [
+            "version",
+            "uptime",
+            "mounts",
+            "processes",
+            "meminfo",
+            "cpuinfo",
+        ] {
             let path = alloc::format!("/{name}");
             let node = ReadOnlyFileSystem::lookup(&fs, &path).expect(path.as_str());
             assert_eq!(node.kind(), NodeKind::File, "{path}");
@@ -350,6 +439,31 @@ mod tests {
             let count = node.read(0, &mut buffer).expect(path.as_str());
             assert!(count > 0, "{path} answered no bytes");
         }
+    }
+
+    /// The Linux files below unlisted directories answer a lookup by their
+    /// full path, under their own last name, and the listing stays the five.
+    #[test]
+    fn nested_linux_files_answer_by_full_path() {
+        let table = Arc::new(MountTable::new());
+        table
+            .mount(
+                "/tmp",
+                "tmpfs",
+                "memory",
+                Arc::new(TmpFsVolume::new("tmpfs", 4096)),
+            )
+            .expect("mount");
+        let fs = ProcFs::new(Arc::downgrade(&table));
+        let tainted = ReadOnlyFileSystem::lookup(&fs, "/sys/kernel/tainted").expect("tainted");
+        assert_eq!(tainted.name(), "tainted");
+        let mut buffer = [0u8; 64];
+        assert_eq!(tainted.read(0, &mut buffer), Ok(2));
+        assert_eq!(&buffer[..2], b"0\n");
+        let mounts = ReadOnlyFileSystem::lookup(&fs, "/self/mounts").expect("mounts");
+        let count = mounts.read(0, &mut buffer).expect("read");
+        assert_eq!(&buffer[..count], b"memory /tmp tmpfs rw 0 0\n");
+        assert!(ReadOnlyFileSystem::lookup(&fs, "/self").is_err());
     }
 
     /// A view over a table it owns reads that table's mounts.
@@ -426,7 +540,7 @@ mod tests {
     fn a_listing_past_the_last_entry_is_not_found() {
         let fs = ProcFs::detached();
         assert_eq!(
-            ReadOnlyFileSystem::read_dir(&fs, "/", 4).err(),
+            ReadOnlyFileSystem::read_dir(&fs, "/", ENTRIES.len()).err(),
             Some(abi::Error::NotFound)
         );
     }

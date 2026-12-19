@@ -243,6 +243,12 @@ pub fn set_stack_pointer(context: &mut Context, value: usize) {
     context.stack_pointer = value as u64;
 }
 
+/// Give a context the thread pointer a `clone` with `CLONE_SETTLS` names.
+///
+/// Nothing here: the thread pointer is the `FS` base, which the context does
+/// not save, and this machine runs no Linux programs to ask for one.
+pub fn set_thread_pointer(_context: &mut Context, _value: usize) {}
+
 /// Put `value` in the register argument `index` travels in.
 ///
 /// The System V call convention this machine's programs are built against puts

@@ -517,6 +517,7 @@ fn insert_file(table: &mut SyscallTable, node: Arc<dyn fs::VNode>, writable: boo
             readable: true,
             writable,
             offset: 0,
+            append: false,
             path: alloc::string::String::from("/recorded"),
             owner: 1,
         })
@@ -4046,6 +4047,7 @@ mod rights_tests {
             readable: true,
             writable: false,
             offset: 0,
+            append: false,
             path: alloc::string::String::from("/f"),
             owner: 1,
         };
@@ -4055,6 +4057,7 @@ mod rights_tests {
             readable: false,
             writable: true,
             offset: 0,
+            append: false,
             path: alloc::string::String::from("/f"),
             owner: 1,
         };
@@ -4064,6 +4067,7 @@ mod rights_tests {
             readable: true,
             writable: true,
             offset: 0,
+            append: false,
             path: alloc::string::String::from("/f"),
             owner: 1,
         };
@@ -4098,6 +4102,7 @@ mod rights_tests {
                 readable: true,
                 writable: true,
                 offset: 0,
+                append: false,
                 path: alloc::string::String::from("/f"),
                 owner: 1,
             })
@@ -4115,6 +4120,7 @@ mod rights_tests {
                     readable: true,
                     writable: true,
                     offset: 0,
+                    append: false,
                     path: alloc::string::String::from("/g"),
                     owner: 2,
                 },
@@ -4141,6 +4147,7 @@ mod rights_tests {
                     readable: true,
                     writable: true,
                     offset: 0,
+                    append: false,
                     path: alloc::string::String::from("/g"),
                     owner: 1,
                 },
@@ -4173,6 +4180,7 @@ mod rights_tests {
                     readable: true,
                     writable: true,
                     offset: 0,
+                    append: false,
                     path: alloc::string::String::from("/g"),
                     owner: 1,
                 },
@@ -4208,6 +4216,7 @@ mod rights_tests {
                 readable: true,
                 writable: false,
                 offset: 0,
+                append: false,
                 path: alloc::string::String::from("/f"),
                 owner: 1,
             })
@@ -4228,6 +4237,7 @@ mod rights_tests {
             readable: true,
             writable: true,
             offset: 0,
+            append: false,
             path: alloc::string::String::from("/f"),
             owner: 2,
         };
@@ -4274,6 +4284,7 @@ mod rights_tests {
                 readable: true,
                 writable: true,
                 offset: 0,
+                append: false,
                 path: alloc::string::String::from("/wide"),
                 owner: 1,
             })
@@ -4286,6 +4297,7 @@ mod rights_tests {
                     readable: true,
                     writable: true,
                     offset: 0,
+                    append: false,
                     path: alloc::string::String::from("/narrow"),
                     owner: 2,
                 },
@@ -4454,8 +4466,15 @@ fn a_number_is_free_only_in_the_process_that_closed_it() {
 #[test]
 fn a_full_table_refuses_and_takes_nothing() {
     let mut table = mounted();
-    for _ in 0..MAX_DESCRIPTORS {
-        open_as(&mut table, "/greeting.txt", fs_abi::OPEN_FLAG_READ, 7).expect("open");
+    // One process names at most `FD_LIMIT` numbers, fewer than the pool's
+    // slots, so the pool fills from several: 7 first, then pids from 100.
+    for index in 0..MAX_DESCRIPTORS {
+        let owner = if index < super::FD_LIMIT {
+            7
+        } else {
+            100 + (index / super::FD_LIMIT) as u32
+        };
+        open_as(&mut table, "/greeting.txt", fs_abi::OPEN_FLAG_READ, owner).expect("open");
     }
     let held = table.open_descriptors();
     assert_eq!(held, MAX_DESCRIPTORS);

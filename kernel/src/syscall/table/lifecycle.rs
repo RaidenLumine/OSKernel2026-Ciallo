@@ -14,10 +14,10 @@ impl SyscallTable {
     pub fn new() -> Self {
         Self {
             slots: [Handler::Unimplemented; MAX_SYSCALLS],
-            descriptors: [const { None }; MAX_DESCRIPTORS],
+            descriptors: (0..MAX_DESCRIPTORS).map(|_| None).collect(),
             numbers: BTreeMap::new(),
-            descriptor_flags: [0; MAX_DESCRIPTORS],
-            descriptor_rights: [0; MAX_DESCRIPTORS],
+            descriptor_flags: alloc::vec![0; MAX_DESCRIPTORS].into_boxed_slice(),
+            descriptor_rights: alloc::vec![0; MAX_DESCRIPTORS].into_boxed_slice(),
             namespace: None,
         }
     }

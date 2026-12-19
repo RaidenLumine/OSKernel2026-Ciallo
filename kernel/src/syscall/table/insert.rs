@@ -139,6 +139,11 @@ impl SyscallTable {
 }
 
 /// The process a new handle belongs to, read before the handle is moved in.
+/// The process a descriptor belongs to, for a caller outside this file.
+pub(super) fn owner_of_descriptor(descriptor: &Descriptor) -> u32 {
+    handle_owner(descriptor)
+}
+
 fn handle_owner(descriptor: &Descriptor) -> u32 {
     match descriptor {
         Descriptor::File { owner, .. }

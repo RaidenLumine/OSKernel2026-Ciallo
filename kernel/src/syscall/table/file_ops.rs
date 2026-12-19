@@ -96,6 +96,7 @@ impl SyscallTable {
             node,
             writable,
             offset,
+            append,
             ..
         } = descriptor
         else {
@@ -110,6 +111,9 @@ impl SyscallTable {
             return Ok(0);
         }
 
+        if *append {
+            *offset = node.size() as u64;
+        }
         let count = node.write(*offset, buffer)?;
         *offset += count as u64;
         Ok(count)

@@ -163,7 +163,12 @@ pub struct FrameAllocator {
     /// see. The shape it cannot see, a free after the co-owner released but
     /// before the first owner did, is not reachable by any caller here,
     /// because the only ones that free a shared frame go through the protocol.
-    refs: [u8; MAX_FRAMES],
+    ///
+    /// Sixteen bits and not eight: every child of one parent shares the
+    /// parent's code, so the count is one per sibling.  hackbench forks 400
+    /// of them from one process, and with a byte the 255th fork answered
+    /// `ENOMEM` with 38 MiB free.
+    refs: [u16; MAX_FRAMES],
     /// Per frame, one bit: set means the frame is **demoted for
     /// copy-on-write**.
     ///
@@ -372,7 +377,7 @@ impl FrameAllocator {
         // Saturation is a refusal and not a wrap: a count that wrapped would
         // hand a frame back while owners still held it, which is the corruption
         // `deallocate` exists to refuse.
-        if self.refs[index] == u8::MAX {
+        if self.refs[index] == u16::MAX {
             return false;
         }
         self.refs[index] += 1;
@@ -1131,12 +1136,16 @@ mod tests {
         allocator.init(FRAME_SIZE * 4);
 
         let frame = allocator.allocate(1).expect("allocate frame") as usize;
-        for _ in 1..=255 {
-            assert!(allocator.add_reference(frame), "up to the byte's ceiling");
+        for _ in 1..=u16::MAX {
+            assert!(allocator.add_reference(frame), "up to the count's ceiling");
         }
-        assert_eq!(allocator.co_owners(frame), 255);
+        assert_eq!(allocator.co_owners(frame), usize::from(u16::MAX));
         assert!(!allocator.add_reference(frame), "saturated, refused");
-        assert_eq!(allocator.co_owners(frame), 255, "and not wrapped to zero");
+        assert_eq!(
+            allocator.co_owners(frame),
+            usize::from(u16::MAX),
+            "and not wrapped to zero"
+        );
     }
 
     #[test]

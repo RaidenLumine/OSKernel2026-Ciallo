@@ -120,7 +120,7 @@ pub(crate) fn resolve_why(
     // One wait, and the unit is microseconds rather than ticks for the reason
     // the stream's timeouts are: a tick is a duration this file would have to
     // guess, and the guess it carried said a hundred-hertz clock while the
-    // machine's slice is a hundred microseconds.  A server on this link
+    // machine's slice was a hundred microseconds.  A server on this link
     // answers in microseconds, so twenty milliseconds is generous by orders
     // of magnitude and a boot with no server ends with an answer rather than a
     // hang.
@@ -594,7 +594,7 @@ pub(crate) fn renew_lease_if_due() {
 /// A duration, and microseconds rather than ticks because a tick is a duration
 /// this file would have to guess.  It guessed, and the guess was wrong by a
 /// factor of a hundred: the constant said "two seconds on a hundred-hertz
-/// clock" while the machine's slice is `TIME_SLICE_US`, a hundred
+/// clock" while the machine's slice was `TIME_SLICE_US`, then a hundred
 /// microseconds, so two hundred ticks was twenty milliseconds.  The DHCP
 /// server on a boot's own link still answered inside that, which is why only
 /// the resolver below it ever failed, and only sometimes.

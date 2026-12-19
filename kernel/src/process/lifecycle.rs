@@ -54,7 +54,9 @@ pub(crate) fn serve_lifecycle(
         // this while the exiting task is still current: `on_program_exit`
         // matches the queue head against the current pid, and reading that pid
         // after `end_current` would name whatever runs next instead.
+        // A thread that is not the process's last is not the program ending.
         if crate::scheduler::current_abi_mode() == abi::AbiMode::Linux
+            && crate::scheduler::current_is_last_thread()
             && let Some(pid) = crate::scheduler::current_pid()
         {
             // Print any half-written line before this task's pending buffer
@@ -68,6 +70,15 @@ pub(crate) fn serve_lifecycle(
             });
             super::stdout_alias::clear(pid);
             crate::contest::on_program_exit(pid);
+            // The parent hears of it as Linux tells it: `SIGCHLD`, which it
+            // ignores unless it installed a handler.
+            if let Some(parent) = crate::scheduler::current_parent() {
+                crate::scheduler::post_linux_signal(
+                    crate::scheduler::SignalTarget::Process(parent),
+                    crate::scheduler::linux_signal::SIGCHLD,
+                    pid,
+                );
+            }
         }
         // A CPU that gets no next task waits for work, or reports and stops
         // when the machine is finished; neither returns an uninstalled frame,

@@ -55,6 +55,7 @@
 //! them, so the nesting that would deadlock does not exist.
 
 pub mod core;
+pub(crate) mod linux_signal;
 pub mod task;
 
 pub use core::Claim;
@@ -204,6 +205,17 @@ pub fn die_from_fault(
     arch::serial::write_hex(arch::resume_address(frame) as u64);
     arch::serial::write_str(", rsp ");
     arch::serial::write_hex(arch::stack_pointer(frame) as u64);
+    // The root the CPU translated through beside the one the task owns: a
+    // fault on a page the program does map is the two disagreeing.
+    #[cfg(target_os = "none")]
+    {
+        let cpu = this_cpu();
+        let owned = with_scheduler(|scheduler| scheduler.as_ref()?.current_root(cpu));
+        arch::serial::write_str(", root ");
+        arch::serial::write_hex(arch::installed_root_table().unwrap_or(0) as u64);
+        arch::serial::write_str(", task root ");
+        arch::serial::write_hex(owned.unwrap_or(0) as u64);
+    }
     arch::serial::write_str("\n");
     // A contest program that faults is still one of the serial queue's test
     // points.  Without this its death would leave the active head set and
@@ -378,6 +390,46 @@ pub fn set_affinity_of(pid: u32, mask: u64) -> Option<u64> {
         scheduler
             .as_mut()
             .and_then(|s| s.set_affinity_of(pid, mask))
+    })
+}
+
+/// The real-time policy and priority of thread `tid`, the caller's when `tid`
+/// is zero, or `None` when no task has that id.
+pub fn realtime_of(tid: u32) -> Option<(u8, u8)> {
+    let cpu = this_cpu();
+    with_scheduler(|scheduler| {
+        let scheduler = scheduler.as_ref()?;
+        let task = if tid == 0 {
+            scheduler
+                .tasks
+                .get(scheduler.running.get(cpu).copied().flatten()?)?
+        } else {
+            scheduler.tasks.iter().find(|task| task.tid == tid)?
+        };
+        Some(task.realtime)
+    })
+}
+
+/// Set thread `tid`'s real-time policy and priority, the caller's when `tid`
+/// is zero, answering whether a task had that id.
+pub fn set_realtime(tid: u32, policy: u8, priority: u8) -> bool {
+    let cpu = this_cpu();
+    with_scheduler(|scheduler| {
+        let Some(scheduler) = scheduler.as_mut() else {
+            return false;
+        };
+        let index = if tid == 0 {
+            scheduler.running.get(cpu).copied().flatten()
+        } else {
+            scheduler.tasks.iter().position(|task| task.tid == tid)
+        };
+        match index.and_then(|index| scheduler.tasks.get_mut(index)) {
+            Some(task) => {
+                task.realtime = (policy, priority);
+                true
+            }
+            None => false,
+        }
     })
 }
 
@@ -610,8 +662,14 @@ fn hand_the_fault_to_the_program(
 /// work, and retries, the frame is installed exactly once, and only while
 /// this CPU owns it.
 ///
-/// Answers what `advance` answers: `Return` once a task's context is in the
-/// frame, `Exit` only when the machine has no work left to wait for.
+/// Answers `Exit` once a task's context is in the frame: the call that parked
+/// has no answer, and the frame's answer register is the next task's own.
+/// `advance`'s `Return` carries that register's value, and a caller between
+/// here and the trap read it as its call's answer: a Linux wait retried "a
+/// sleep that did not happen" by rewinding the next task to the sleeper's
+/// call, and netserver resumed at musl's one cancellable `syscall` with
+/// `EINTR` for a descriptor.  The machine's end is the only other exit, and
+/// it does not return.
 pub fn switch_without_saving(frame: &mut arch::Context) -> arch::CallOutcome {
     let mut idle_turns = 0u32;
     loop {
@@ -644,7 +702,7 @@ pub fn switch_without_saving(frame: &mut arch::Context) -> arch::CallOutcome {
             // this function's to say, because this is where the last absence
             // becomes known.
             arch::CallOutcome::Exit => crate::programs::report_and_finish(),
-            other => return other,
+            arch::CallOutcome::Return(_) => return arch::CallOutcome::Exit,
         }
     }
 }
@@ -919,6 +977,19 @@ pub fn preempt(frame: &mut arch::Context) {
         return;
     }
 
+    // A task another process killed ends here, if it was not in a call.
+    // The exit has installed the next task in `frame` already.
+    #[cfg(target_os = "none")]
+    if end_if_killed(frame).is_some() {
+        return;
+    }
+    // A Linux handler that is due runs from here, if the program was not in
+    // a call; a signal that ends the process has installed the next task.
+    #[cfg(target_os = "none")]
+    if crate::process::linux_signals::deliver_at_tick(frame) {
+        return;
+    }
+
     let cpu = this_cpu();
     let mut outcome = None;
     with_scheduler(|scheduler| {
@@ -1120,6 +1191,468 @@ pub fn reap_child(
         let scheduler = scheduler.as_mut()?;
         let parent = scheduler.current_pid(cpu)?;
         Some(scheduler.block_unless_child(cpu, frame, parent, wanted, no_hang))
+    })
+}
+
+/// Start a Linux thread in the calling process, answering its id; see
+/// [`Scheduler::spawn_linux_thread`].
+#[cfg(target_os = "none")]
+pub fn spawn_linux_thread(
+    frame: &arch::Context,
+    stack: usize,
+    tls: Option<usize>,
+    clear_tid: usize,
+) -> Option<u32> {
+    let cpu = this_cpu();
+    with_scheduler(|scheduler| {
+        scheduler
+            .as_mut()?
+            .spawn_linux_thread(cpu, frame, stack, tls, clear_tid)
+    })
+}
+
+/// Whether the running task is the last live one of its process: the exit
+/// that ends the process rather than one thread of it.
+#[cfg(target_os = "none")]
+pub fn current_is_last_thread() -> bool {
+    let cpu = this_cpu();
+    with_scheduler(|scheduler| {
+        let Some(scheduler) = scheduler.as_ref() else {
+            return true;
+        };
+        let Some(index) = scheduler.running.get(cpu).copied().flatten() else {
+            return true;
+        };
+        let pid = scheduler.tasks[index].pid;
+        !scheduler.tasks.iter().enumerate().any(|(other, task)| {
+            other != index
+                && task.pid == pid
+                && task.state != task::State::Finished
+                && !task.exiting
+        })
+    })
+}
+
+/// Set the running task's `clear_child_tid` word, Linux `set_tid_address`.
+#[cfg(target_os = "none")]
+pub fn set_clear_tid(address: usize) {
+    let cpu = this_cpu();
+    with_scheduler(|scheduler| {
+        if let Some(scheduler) = scheduler.as_mut()
+            && let Some(index) = scheduler.running.get(cpu).copied().flatten()
+            && let Some(task) = scheduler.tasks.get_mut(index)
+        {
+            task.clear_tid = address;
+        }
+    });
+}
+
+/// Take the running task's `clear_child_tid` word, for its exit.
+#[cfg(target_os = "none")]
+pub fn take_clear_tid() -> usize {
+    let cpu = this_cpu();
+    with_scheduler(|scheduler| {
+        scheduler
+            .as_mut()
+            .and_then(|scheduler| {
+                let index = scheduler.running.get(cpu).copied().flatten()?;
+                Some(::core::mem::take(
+                    &mut scheduler.tasks.get_mut(index)?.clear_tid,
+                ))
+            })
+            .unwrap_or(0)
+    })
+}
+
+/// Mark every other task of the running process killed with `status`: the
+/// rest of Linux `exit_group`.
+#[cfg(target_os = "none")]
+pub fn kill_siblings(status: usize) {
+    let cpu = this_cpu();
+    with_scheduler(|scheduler| {
+        let Some(scheduler) = scheduler.as_mut() else {
+            return;
+        };
+        let Some(index) = scheduler.running.get(cpu).copied().flatten() else {
+            return;
+        };
+        let pid = scheduler.tasks[index].pid;
+        for (other, task) in scheduler.tasks.iter_mut().enumerate() {
+            if other != index && task.pid == pid && task.state != task::State::Finished {
+                task.kill_status.get_or_insert(status);
+                if matches!(
+                    task.state,
+                    task::State::Blocked
+                        | task::State::Sleeping { .. }
+                        | task::State::Waiting { .. }
+                ) {
+                    task.state = task::State::Runnable;
+                }
+            }
+        }
+    });
+}
+
+/// Kill every Linux task but process `keep`'s, answering how many were
+/// marked: what a finished runner step leaves behind, such as the workers
+/// of a benchmark whose parent was killed, must not run into the next one.
+#[cfg(target_os = "none")]
+pub fn kill_linux_except(keep: u32, status: usize) -> usize {
+    with_scheduler(|scheduler| {
+        let Some(scheduler) = scheduler.as_mut() else {
+            return 0;
+        };
+        let mut marked = 0;
+        for task in scheduler.tasks.iter_mut().filter(|task| {
+            task.pid != keep
+                && task.abi_mode == abi::AbiMode::Linux
+                && task.state != task::State::Finished
+        }) {
+            task.kill_status.get_or_insert(status);
+            if matches!(
+                task.state,
+                task::State::Blocked | task::State::Sleeping { .. } | task::State::Waiting { .. }
+            ) {
+                task.state = task::State::Runnable;
+            }
+            marked += 1;
+        }
+        marked
+    })
+}
+
+/// Kill process `root` and every process descended from it, answering how
+/// many tasks were marked: the runner's way of ending a step that hung.
+#[cfg(target_os = "none")]
+pub fn kill_tree(root: u32, status: usize) -> usize {
+    // Measured on LTP's `fork_exec_loop`, which forks and execs until it is
+    // killed: its parents exit and are reaped, so the parent walk below found
+    // none of the descendants, and they forked on until the machine had no
+    // memory left for the next test's shell.  A lineage is what still names
+    // them.  Ending the source itself ends every lineage it started.
+    let source = lineage_source();
+    with_scheduler(|scheduler| {
+        let Some(scheduler) = scheduler.as_mut() else {
+            return 0;
+        };
+        // A task joins the tree once its parent is marked: no list, since a
+        // timer tick calls this.  A task some earlier kill already marked
+        // counts as marked, so its children go too.
+        let mut marked = 0;
+        loop {
+            let mut grew = false;
+            for index in 0..scheduler.tasks.len() {
+                let task = &scheduler.tasks[index];
+                if task.state == task::State::Finished || task.kill_status.is_some() {
+                    continue;
+                }
+                let parent = task.parent;
+                let joins = task.pid == root
+                    || (root != 0 && task.lineage == root)
+                    || (root != 0 && root == source && task.lineage != 0)
+                    || scheduler
+                        .tasks
+                        .iter()
+                        .any(|other| other.pid == parent && other.kill_status.is_some());
+                if !joins {
+                    continue;
+                }
+                let task = &mut scheduler.tasks[index];
+                task.kill_status = Some(status);
+                if matches!(
+                    task.state,
+                    task::State::Blocked
+                        | task::State::Sleeping { .. }
+                        | task::State::Waiting { .. }
+                ) {
+                    task.state = task::State::Runnable;
+                }
+                marked += 1;
+                grew = true;
+            }
+            if !grew {
+                break;
+            }
+        }
+        marked
+    })
+}
+
+/// The process whose children each start a lineage, or zero for none.
+static LINEAGE_SOURCE: ::core::sync::atomic::AtomicU32 = ::core::sync::atomic::AtomicU32::new(0);
+
+/// Name the process whose children each start a lineage: the contest's
+/// script shell, whose children are the programs a time limit ends.
+#[cfg(target_os = "none")]
+pub fn set_lineage_source(pid: u32) {
+    LINEAGE_SOURCE.store(pid, ::core::sync::atomic::Ordering::Release);
+}
+
+/// The process `set_lineage_source` named, or zero.
+pub fn lineage_source() -> u32 {
+    LINEAGE_SOURCE.load(::core::sync::atomic::Ordering::Acquire)
+}
+
+/// End process `pid` with `status` at its next call or tick, answering
+/// whether there was such a process.
+#[cfg(target_os = "none")]
+pub fn kill_process(pid: u32, status: usize) -> bool {
+    with_scheduler(|scheduler| {
+        scheduler
+            .as_mut()
+            .is_some_and(|s| s.kill_process(pid, status))
+    })
+}
+
+/// Whom a Linux signal is sent to: a whole process, or one of its threads.
+#[cfg(target_os = "none")]
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum SignalTarget {
+    Process(u32),
+    Thread(u32),
+}
+
+#[cfg(target_os = "none")]
+impl Scheduler {
+    /// Send Linux signal `signal` to `target`, answering whether it names a
+    /// live task.
+    ///
+    /// A process-wide signal goes to the thread that does not block it,
+    /// the main one first.  What happens then is the target's disposition:
+    /// a discarded signal is dropped here; an uncaught fatal one that is
+    /// not blocked ends every thread of the process, as a kill from another
+    /// process does; anything else waits in the pending set, and the task
+    /// is woken so its next call or tick runs the handler.  Nothing here
+    /// allocates: the timer's alarm path calls it from an interrupt.
+    pub(crate) fn post_linux_signal(
+        &mut self,
+        target: SignalTarget,
+        signal: usize,
+        sender: u32,
+    ) -> bool {
+        use linux_signal::Disposition;
+        let live = |task: &Task| task.state != task::State::Finished;
+        let unblocked = |task: &Task| task.linux_signals.blocked & linux_signal::bit(signal) == 0;
+        let chosen = match target {
+            SignalTarget::Process(pid) => self
+                .tasks
+                .iter()
+                .position(|task| {
+                    live(task) && task.pid == pid && task.tid == pid && unblocked(task)
+                })
+                .or_else(|| {
+                    self.tasks
+                        .iter()
+                        .position(|task| live(task) && task.pid == pid && unblocked(task))
+                })
+                .or_else(|| {
+                    self.tasks
+                        .iter()
+                        .position(|task| live(task) && task.pid == pid)
+                }),
+            SignalTarget::Thread(tid) => self
+                .tasks
+                .iter()
+                .position(|task| live(task) && task.tid == tid),
+        };
+        let Some(index) = chosen else {
+            return false;
+        };
+        let pid = self.tasks[index].pid;
+        let task = &mut self.tasks[index];
+        match task.linux_signals.disposition(signal) {
+            Disposition::Ignore => {}
+            Disposition::Terminate if signal == linux_signal::SIGKILL || unblocked(task) => {
+                self.kill_process(pid, linux_signal::killed_by(signal));
+            }
+            disposition => {
+                // A caught signal ends a `nanosleep` with `EINTR`, as Linux's
+                // does, and a socket wait unless its handler restarts calls;
+                // the handler runs when the task next enters the kernel.
+                const SA_RESTART: usize = 0x1000_0000;
+                let resume = task.linux_signals.interrupt_at;
+                let restarts = task.linux_signals.actions[signal - 1].flags & SA_RESTART != 0;
+                let ends = match task.state {
+                    task::State::Sleeping { .. } => true,
+                    task::State::Blocked => !restarts,
+                    _ => false,
+                };
+                if matches!(disposition, Disposition::Catch)
+                    && unblocked(task)
+                    && resume != 0
+                    && ends
+                {
+                    task.linux_signals.interrupt_at = 0;
+                    arch::set_resume_address(&mut task.context, resume);
+                    arch::set_return_value(&mut task.context, 0usize.wrapping_sub(4));
+                }
+                task.linux_signals.post(signal, sender);
+                if matches!(
+                    task.state,
+                    task::State::Blocked
+                        | task::State::Sleeping { .. }
+                        | task::State::Waiting { .. }
+                ) {
+                    task.state = task::State::Runnable;
+                }
+            }
+        }
+        true
+    }
+
+    /// Send `SIGALRM` to every process whose alarm is due at `now`,
+    /// answering how many were sent.
+    pub(crate) fn fire_linux_alarms(&mut self, now: u64) -> usize {
+        let mut fired = 0;
+        while let Some(index) = self
+            .tasks
+            .iter()
+            .position(|task| task.linux_signals.alarm_at != 0 && task.linux_signals.alarm_at <= now)
+        {
+            self.tasks[index].linux_signals.alarm_at = 0;
+            let pid = self.tasks[index].pid;
+            if self.post_linux_signal(SignalTarget::Process(pid), linux_signal::SIGALRM, 0) {
+                fired += 1;
+            }
+        }
+        fired
+    }
+}
+
+/// Send Linux signal `signal` to `target`; see
+/// [`Scheduler::post_linux_signal`].
+#[cfg(target_os = "none")]
+pub(crate) fn post_linux_signal(target: SignalTarget, signal: usize, sender: u32) -> bool {
+    with_scheduler(|scheduler| {
+        scheduler
+            .as_mut()
+            .is_some_and(|scheduler| scheduler.post_linux_signal(target, signal, sender))
+    })
+}
+
+/// Whether a live task has process id `pid`.
+#[cfg(target_os = "none")]
+pub(crate) fn process_exists(pid: u32) -> bool {
+    with_scheduler(|scheduler| {
+        scheduler.as_ref().is_some_and(|scheduler| {
+            scheduler
+                .tasks
+                .iter()
+                .any(|task| task.pid == pid && task.state != task::State::Finished)
+        })
+    })
+}
+
+/// Whether `pid` is a live process whose parent is `parent`.
+#[cfg(target_os = "none")]
+pub(crate) fn is_live_child(pid: u32, parent: u32) -> bool {
+    with_scheduler(|scheduler| {
+        scheduler.as_ref().is_some_and(|scheduler| {
+            scheduler.tasks.iter().any(|task| {
+                task.pid == pid && task.parent == parent && task.state != task::State::Finished
+            })
+        })
+    })
+}
+
+/// The lowest-numbered live child of `parent`, if it has one.
+#[cfg(target_os = "none")]
+pub(crate) fn first_live_child(parent: u32) -> Option<u32> {
+    with_scheduler(|scheduler| {
+        scheduler.as_ref().and_then(|scheduler| {
+            scheduler
+                .tasks
+                .iter()
+                .filter(|task| {
+                    task.parent == parent
+                        && task.pid != parent
+                        && task.state != task::State::Finished
+                })
+                .map(|task| task.pid)
+                .min()
+        })
+    })
+}
+
+/// Send the alarms due at `now`, in monotonic microseconds.
+#[cfg(target_os = "none")]
+pub(crate) fn fire_linux_alarms(now: u64) -> usize {
+    with_scheduler(|scheduler| {
+        scheduler
+            .as_mut()
+            .map_or(0, |scheduler| scheduler.fire_linux_alarms(now))
+    })
+}
+
+/// Run `f` on the running task's Linux signal state.
+#[cfg(target_os = "none")]
+pub(crate) fn with_linux_signals<R>(
+    f: impl FnOnce(&mut linux_signal::SignalState) -> R,
+) -> Option<R> {
+    let cpu = this_cpu();
+    with_scheduler(|scheduler| {
+        let scheduler = scheduler.as_mut()?;
+        let index = scheduler.running.get(cpu).copied().flatten()?;
+        Some(f(&mut scheduler.tasks.get_mut(index)?.linux_signals))
+    })
+}
+
+/// Install `action` for `signal` in every thread of the running process.
+///
+/// Linux keeps one table of actions per process, so a handler one thread
+/// installs is the one a signal to any of its threads runs: musl installs
+/// its cancellation handler only when `pthread_cancel` first runs, long after
+/// the thread it cancels has started.
+#[cfg(target_os = "none")]
+pub(crate) fn share_linux_action(signal: usize, action: linux_signal::Action) {
+    let cpu = this_cpu();
+    with_scheduler(|scheduler| {
+        let Some(scheduler) = scheduler.as_mut() else {
+            return;
+        };
+        let Some(pid) = scheduler
+            .running
+            .get(cpu)
+            .copied()
+            .flatten()
+            .and_then(|index| scheduler.tasks.get(index))
+            .map(|task| task.pid)
+        else {
+            return;
+        };
+        for task in scheduler
+            .tasks
+            .iter_mut()
+            .filter(|task| task.pid == pid && task.state != task::State::Finished)
+        {
+            task.linux_signals.actions[signal - 1] = action;
+        }
+    });
+}
+
+/// End the running task if another process killed it, answering the outcome
+/// that replaces whatever it was doing.
+#[cfg(target_os = "none")]
+pub fn end_if_killed(frame: &mut arch::Context) -> Option<arch::CallOutcome> {
+    let cpu = this_cpu();
+    let status = with_scheduler(|scheduler| scheduler.as_ref()?.current_kill_status(cpu))?;
+    if current_abi_mode() == abi::AbiMode::Linux
+        && let Some(pid) = current_pid()
+    {
+        crate::contest::on_program_exit(pid);
+    }
+    Some(end_current(frame, status))
+}
+
+/// Park the calling task unless one of its children has ended, as
+/// [`Scheduler::block_unless_child_ended`] answers.
+#[cfg(target_os = "none")]
+pub fn block_unless_child_ended(frame: &arch::Context, park: bool) -> Option<Option<bool>> {
+    let cpu = this_cpu();
+    with_scheduler(|scheduler| {
+        let scheduler = scheduler.as_mut()?;
+        let parent = scheduler.current_pid(cpu)?;
+        Some(scheduler.block_unless_child_ended(cpu, frame, parent, park))
     })
 }
 
@@ -1495,6 +2028,133 @@ pub(crate) fn map_current(
     })
 }
 
+/// Map fresh anonymous pages at exactly `base`, replacing whatever the range
+/// held: Linux `MAP_FIXED`.
+///
+/// The interpreter's way of placing a library: it reserves a span, then maps
+/// each segment over its own part of that span.  The reservation's pages are
+/// unmapped first, as Linux does, and the new ones are zeroed.
+#[cfg(target_os = "none")]
+pub(crate) fn map_fixed_current(
+    cpu: usize,
+    base: usize,
+    length: usize,
+    writable: bool,
+    executable: bool,
+) -> Option<usize> {
+    if !base.is_multiple_of(paging::PAGE_SIZE) || !crate::address_space::is_user_range(base, length)
+    {
+        return None;
+    }
+    with_scheduler(|scheduler| {
+        let scheduler = scheduler.as_mut()?;
+        let task = scheduler.running.get(cpu).copied().flatten()?;
+        let space = scheduler.space_of(task)?;
+        if space.shared_range_overlaps(base, length) {
+            return None;
+        }
+        // SAFETY: as `map_current`; the unmap leaves the range unmapped, which
+        // is what `map_anonymous` requires of it.
+        let mapped = unsafe {
+            space.unmap_range(base, length);
+            space.map_anonymous(base, length, writable, executable)
+        };
+        retire_frames(scheduler, task);
+        mapped.then_some(base)
+    })
+}
+
+/// Narrow the permissions of a range of the running process's pages; see
+/// `AddressSpace::protect_range`.
+#[cfg(target_os = "none")]
+pub(crate) fn protect_current(
+    cpu: usize,
+    base: usize,
+    length: usize,
+    writable: bool,
+    executable: bool,
+) -> Option<usize> {
+    if !crate::address_space::is_user_range(base, length) {
+        return None;
+    }
+    with_scheduler(|scheduler| {
+        let scheduler = scheduler.as_mut()?;
+        let task = scheduler.running.get(cpu).copied().flatten()?;
+        let space = scheduler.space_of(task)?;
+        let granted = space.grant_reserved(base, length, writable, executable);
+        // SAFETY: the pages are the running process's own, and only the
+        // permission bits of pages already mapped there change.
+        let changed =
+            granted.then(|| unsafe { space.protect_range(base, length, writable, executable) });
+        retire_frames(scheduler, task);
+        changed
+    })
+}
+
+/// Map the page under `address` if the running process opened it with
+/// `mprotect` and has not touched it yet, answering whether it did.
+///
+/// The fault path's question, and [`crate::address_space::user_range`]'s
+/// before it refuses a pointer.  The scheduler's lock is only tried: a
+/// caller that already holds it is asking about a page the kernel wrote
+/// itself, which is never a granted one, and waiting would never end.
+#[cfg(target_os = "none")]
+pub(crate) fn fill_granted_current(cpu: usize, address: usize) -> bool {
+    let Some(mut guard) = SCHEDULER.try_lock() else {
+        return false;
+    };
+    let Some(scheduler) = guard.as_mut() else {
+        return false;
+    };
+    let Some(task) = scheduler.running.get(cpu).copied().flatten() else {
+        return false;
+    };
+    let Some(space) = scheduler.space_of(task) else {
+        return false;
+    };
+    if arch::installed_root_table() != Some(space.root()) {
+        return false;
+    }
+    // SAFETY: the page is the running process's own, reserved and unmapped,
+    // and the map flushes whatever the fault cached for it.
+    let filled = unsafe { space.fill_granted(address) };
+    retire_frames(scheduler, task);
+    filled
+}
+
+/// Reserve a range of the running process's window with no access and no
+/// frames, answering its base: Linux `mmap` with `PROT_NONE`.  `fixed`
+/// takes exactly `hint` and replaces whatever was mapped there.
+#[cfg(target_os = "none")]
+pub(crate) fn reserve_current(
+    cpu: usize,
+    hint: usize,
+    length: usize,
+    fixed: bool,
+) -> Option<usize> {
+    if fixed
+        && (!hint.is_multiple_of(paging::PAGE_SIZE)
+            || !crate::address_space::is_user_range(hint, length))
+    {
+        return None;
+    }
+    with_scheduler(|scheduler| {
+        let scheduler = scheduler.as_mut()?;
+        let task = scheduler.running.get(cpu).copied().flatten()?;
+        let space = scheduler.space_of(task)?;
+        if fixed {
+            if space.shared_range_overlaps(hint, length) {
+                return None;
+            }
+            // SAFETY: as `map_current`.
+            unsafe { space.unmap_range(hint, length) };
+        }
+        let base = space.reserve_unbacked(hint, length, fixed);
+        retire_frames(scheduler, task);
+        base
+    })
+}
+
 /// The running process's pid, when another thread of it could be in a call.
 #[cfg(target_os = "none")]
 pub(crate) fn current_pid_if_threaded() -> Option<u32> {
@@ -1696,6 +2356,13 @@ pub fn fork_current(frame: &arch::Context, child_stack: Option<usize>) -> Option
     // Reported when it copied something: a boot whose programs open nothing
     // before forking has no line here, and a line for every fork would say the
     // mechanism ran on a boot that never used it.
+    //
+    // A pid is reused, and the table keys numbers by pid: a slot an earlier
+    // holder of this pid left behind made the copy of number 0 collide and
+    // the whole inheritance stop there, so a shell's first child started with
+    // no stdout.  A new process owns nothing yet, so whatever the table still
+    // files under its pid goes first.
+    let _ = crate::syscall::release_owned(pid as u32);
     if let Some(copied) = crate::syscall::inherit(parent, pid as u32)
         && copied > 0
     {
@@ -1740,6 +2407,28 @@ pub fn exec_current(
     path: &str,
     arguments: &str,
 ) -> Result<u32, abi::Error> {
+    exec_with(frame, path, arguments, None)
+}
+
+/// A Linux `execve`: the running task becomes `path`, started with `start`'s
+/// arguments and environment on its stack.
+#[cfg(target_os = "none")]
+pub fn exec_linux(
+    frame: &mut arch::Context,
+    path: &str,
+    start: &crate::process::linux_start::LinuxStart,
+) -> Result<u32, abi::Error> {
+    exec_with(frame, path, "", Some(start))
+}
+
+/// The exec both ABIs share; `start` is the Linux one's argument block.
+#[cfg(target_os = "none")]
+fn exec_with(
+    frame: &mut arch::Context,
+    path: &str,
+    arguments: &str,
+    start: Option<&crate::process::linux_start::LinuxStart>,
+) -> Result<u32, abi::Error> {
     // Two things happen **before** the scheduler's lock, and that ordering is
     // the fix this change is for.  Building the image reads the file, and
     // closing the close-on-exec descriptors touches the registry: both take
@@ -1758,7 +2447,7 @@ pub fn exec_current(
     // it as Native would relocate it at the wrong base and leave the new
     // image answering native syscall numbers.
     let mode = current_abi_mode();
-    let built = Scheduler::build_image_space(path, arguments, mode)?;
+    let built = Scheduler::build_image_space(path, arguments, mode, start)?;
     let closed = match current_pid() {
         Some(pid) => crate::syscall::close_on_exec(pid),
         None => 0,
@@ -1778,7 +2467,15 @@ pub fn exec_current(
             unsafe { built.0.release() };
             return Err(abi::Error::NotImplemented);
         };
-        scheduler.exec_current(cpu, frame, path, arguments, built)
+        let result = scheduler.exec_current(cpu, frame, path, arguments, built);
+        // The old image's handlers are gone with it.
+        if result.is_ok()
+            && let Some(index) = scheduler.running.get(cpu).copied().flatten()
+            && let Some(task) = scheduler.tasks.get_mut(index)
+        {
+            task.linux_signals.reset_for_exec();
+        }
+        result
     })
 }
 
@@ -1788,6 +2485,16 @@ pub fn exec_current(
     _frame: &mut arch::Context,
     _path: &str,
     _arguments: &str,
+) -> Result<u32, abi::Error> {
+    Err(abi::Error::NotImplemented)
+}
+
+/// A host has no scheduler to exec on.
+#[cfg(not(target_os = "none"))]
+pub fn exec_linux(
+    _frame: &mut arch::Context,
+    _path: &str,
+    _start: &crate::process::linux_start::LinuxStart,
 ) -> Result<u32, abi::Error> {
     Err(abi::Error::NotImplemented)
 }
@@ -1806,7 +2513,7 @@ pub fn spawn_process(path: &str, arguments: &str) -> Result<u32, abi::Error> {
         return Err(abi::Error::NotImplemented);
     };
     // Built before the lock, for the reason `exec_current`'s comment gives.
-    let built = Scheduler::build_image_space(path, arguments, abi::AbiMode::Native)?;
+    let built = Scheduler::build_image_space(path, arguments, abi::AbiMode::Native, None)?;
     with_scheduler(|scheduler| {
         let Some(scheduler) = scheduler.as_mut() else {
             // SAFETY: built for this call; nothing has installed it.
@@ -1831,8 +2538,12 @@ pub fn spawn_process(_path: &str, _arguments: &str) -> Result<u32, abi::Error> {
 /// The caller is the boot's own task, which owns no pid before programs run;
 /// `0` is the parent the scheduler already uses for its own children.
 #[cfg(target_os = "none")]
-pub fn spawn_contest_process(path: &str, arguments: &str) -> Result<u32, abi::Error> {
-    let built = Scheduler::build_image_space(path, arguments, abi::AbiMode::Linux)?;
+pub fn spawn_contest_process(
+    path: &str,
+    start: &crate::process::linux_start::LinuxStart,
+) -> Result<u32, abi::Error> {
+    let arguments = "";
+    let built = Scheduler::build_image_space(path, arguments, abi::AbiMode::Linux, Some(start))?;
     with_scheduler(|scheduler| {
         let Some(scheduler) = scheduler.as_mut() else {
             // SAFETY: built for this call; nothing has installed it.
@@ -1849,7 +2560,10 @@ pub fn spawn_contest_process(path: &str, arguments: &str) -> Result<u32, abi::Er
 
 /// A host has no scheduler and no contest program to start.
 #[cfg(not(target_os = "none"))]
-pub fn spawn_contest_process(_path: &str, _arguments: &str) -> Result<u32, abi::Error> {
+pub fn spawn_contest_process(
+    _path: &str,
+    _start: &crate::process::linux_start::LinuxStart,
+) -> Result<u32, abi::Error> {
     Err(abi::Error::NotImplemented)
 }
 

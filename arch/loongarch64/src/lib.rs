@@ -22,6 +22,7 @@ pub const MACHINE_NAME: &[u8] = b"loongarch64";
 
 pub mod boot;
 pub mod interrupts;
+pub mod linux;
 pub mod paging;
 pub mod port;
 pub mod program;
@@ -30,6 +31,17 @@ pub mod smp;
 pub mod timer;
 pub mod trap;
 
+pub use linux::CLONE_CHILD_TID_ARGUMENT;
+pub use linux::CLONE_TLS_ARGUMENT;
+pub use linux::CPUINFO;
+pub use linux::HIDDEN_IDENTITY_2MIB_SLOTS;
+pub use linux::HIDDEN_IDENTITY_GIB_SLOTS;
+pub use linux::LOW_USER;
+pub use linux::read_signal_context;
+pub use linux::restore_program_registers;
+pub use linux::set_link_register;
+pub use linux::signal_trampoline;
+pub use linux::write_signal_context;
 pub use program::ELF_MACHINE;
 pub use program::PIPE_READER;
 pub use program::PIPE_WRITER;
@@ -57,6 +69,7 @@ pub use trap::set_preempt_sink;
 pub use trap::set_resume_address;
 pub use trap::set_return_value;
 pub use trap::set_stack_pointer;
+pub use trap::set_thread_pointer;
 pub use trap::stack_pointer;
 pub use trap::starting_context;
 

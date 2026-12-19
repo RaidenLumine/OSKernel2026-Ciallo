@@ -57,6 +57,24 @@ pub trait FileSystem: Send + Sync {
     /// Read directory entries from the directory at `path`.
     fn read_dir(&self, path: &str, index: usize) -> Result<DirectoryEntry>;
 
+    /// Every entry of the directory at `path`, in the order `read_dir`
+    /// numbers them.
+    ///
+    /// The default walks `read_dir` from zero to `NotFound`, which is right
+    /// for a backend whose entries are indexed.  A backend that has to read
+    /// the whole directory to answer one index overrides it: listing a
+    /// directory of N entries through the default is N whole reads.
+    fn read_dir_all(&self, path: &str) -> Result<Vec<DirectoryEntry>> {
+        let mut entries = Vec::new();
+        loop {
+            match self.read_dir(path, entries.len()) {
+                Ok(entry) => entries.push(entry),
+                Err(Error::NotFound) => return Ok(entries),
+                Err(other) => return Err(other),
+            }
+        }
+    }
+
     /// Rename `from` to `to`, replacing the target if it exists.
     fn rename(&self, old_path: &str, new_path: &str) -> Result<()>;
 

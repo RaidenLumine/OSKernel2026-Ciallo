@@ -240,6 +240,60 @@ fn a_removal_takes_the_file_and_its_blocks() {
     assert!(volume.lookup("/gone.txt").is_err());
 }
 
+/// A walk answers what the directory holds now, on one mount: the names a
+/// lookup read are not kept past a rename, a removal, or the directory's
+/// own removal and the reuse of its inode.
+#[test]
+fn a_lookup_follows_every_change_to_its_directory() {
+    let device = formatted();
+    let volume = mounted(&device);
+    volume.create_dir("/d").expect("a directory");
+    volume.create_file("/d/x").expect("a create");
+    assert!(volume.lookup("/d/x").is_ok(), "the first walk reads /d");
+
+    volume.rename("/d/x", "/d/y").expect("a rename");
+    assert!(volume.lookup("/d/x").is_err(), "the old name is gone");
+    assert!(volume.lookup("/d/y").is_ok(), "the new name is there");
+
+    volume.remove_path("/d/y").expect("a remove");
+    assert!(volume.lookup("/d/y").is_err(), "the removed name is gone");
+
+    volume.remove_path("/d").expect("an empty directory goes");
+    assert!(volume.lookup("/d").is_err(), "and its name with it");
+    volume
+        .create_dir("/e")
+        .expect("a directory, maybe on /d's inode");
+    assert!(volume.lookup("/e/x").is_err(), "/d's names are not /e's");
+    volume.create_file("/e/z").expect("a create");
+    assert!(volume.lookup("/e/z").is_ok());
+    assert!(volume.lookup("/e/y").is_err());
+}
+
+/// Every name of a directory that spans many blocks is found, and a name
+/// added after the walks read it is found too.
+#[test]
+fn a_large_directory_answers_every_name() {
+    let device = formatted();
+    let volume = mounted(&device);
+    volume.create_dir("/bin").expect("a directory");
+    for i in 0..90 {
+        volume
+            .create_file(&alloc::format!("/bin/program_{i:03}"))
+            .expect("a create");
+    }
+    for i in 0..90 {
+        assert!(
+            volume
+                .lookup(&alloc::format!("/bin/program_{i:03}"))
+                .is_ok(),
+            "program_{i:03}"
+        );
+    }
+    assert!(volume.lookup("/bin/program_090").is_err());
+    volume.create_file("/bin/program_090").expect("a create");
+    assert!(volume.lookup("/bin/program_090").is_ok(), "the late name");
+}
+
 /// A removal of a directory that still has children is refused, and the
 /// children are the reason.
 #[test]

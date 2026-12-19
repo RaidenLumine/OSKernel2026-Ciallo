@@ -131,6 +131,37 @@ pub fn now(clock: usize) -> Result<time_abi::TimeRecord> {
     }
 }
 
+/// How far the wall clock reads ahead of the monotonic one, in nanoseconds.
+///
+/// Zero until a program sets the time, which leaves the wall clock reading
+/// the time since boot: there is no real-time clock to start it from.  The
+/// machine's, not a process's: a time one program sets is the time every
+/// other one reads.
+static WALL_OFFSET_NS: core::sync::atomic::AtomicI64 = core::sync::atomic::AtomicI64::new(0);
+
+/// The wall clock in nanoseconds since the epoch; `None` on a machine whose
+/// counter cannot be read.
+pub fn wall_clock_ns() -> Option<i128> {
+    let now = monotonic().ok()?;
+    let monotonic = now.seconds as i128 * 1_000_000_000 + now.nanoseconds as i128;
+    Some(monotonic + WALL_OFFSET_NS.load(core::sync::atomic::Ordering::Relaxed) as i128)
+}
+
+/// Make the wall clock read `target` nanoseconds since the epoch now.
+///
+/// `InvalidArgument` for a time before the epoch or one the offset cannot
+/// hold; `Unsupported` where there is no counter to measure from.
+pub fn set_wall_clock_ns(target: i128) -> Result<()> {
+    if target < 0 {
+        return Err(Error::InvalidArgument);
+    }
+    let now = monotonic()?;
+    let monotonic = now.seconds as i128 * 1_000_000_000 + now.nanoseconds as i128;
+    let offset = i64::try_from(target - monotonic).map_err(|_| Error::InvalidArgument)?;
+    WALL_OFFSET_NS.store(offset, core::sync::atomic::Ordering::Relaxed);
+    Ok(())
+}
+
 /// The machine's own counter, as a reading.
 fn monotonic() -> Result<time_abi::TimeRecord> {
     #[cfg(target_os = "none")]

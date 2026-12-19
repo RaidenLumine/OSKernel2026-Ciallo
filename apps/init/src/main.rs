@@ -56,8 +56,12 @@ use user_abi::MMAP_BYTES;
 const SECTOR_BYTES: usize = 512;
 
 /// More pages than one space may own, so a mapping of them fails partway.
+///
+/// The kernel's `MAX_OWNED_FRAMES` is 65536 pages, and this is 256 past it.
+/// A machine whose pool is smaller than that runs out of frames first, which
+/// fails the mapping partway the same way.
 #[cfg(target_os = "none")]
-const TOO_MANY_PAGES: usize = 4352;
+const TOO_MANY_PAGES: usize = 65536 + 256;
 
 /// The byte the spawned thread writes into the page both threads share.
 ///

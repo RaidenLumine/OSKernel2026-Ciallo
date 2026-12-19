@@ -95,6 +95,29 @@ impl super::super::filesystem::FileSystem for Ext4Volume {
         ))
     }
 
+    fn read_dir_all(&self, path: &str) -> Result<Vec<DirectoryEntry>> {
+        // One pass over the directory's blocks, where `read_dir` makes one per
+        // index: a directory of thousands of entries, which the contest's
+        // `ltp/testcases/bin` is, could not otherwise be listed in a run.
+        let (_dir_ino, dir_inode) = self.fs.walk_path(path)?;
+        if dir_inode.kind() != NodeKind::Directory {
+            return Err(Error::InvalidArgument);
+        }
+        let mut entries = Vec::new();
+        for entry in self.fs.read_dir_entries(&dir_inode)? {
+            if entry.name == "." || entry.name == ".." {
+                continue;
+            }
+            let child_inode = self.fs.read_inode(entry.inode)?;
+            entries.push(DirectoryEntry::new(
+                to_node_kind(entry.file_type),
+                child_inode.file_size() as usize,
+                entry.name,
+            ));
+        }
+        Ok(entries)
+    }
+
     fn read_dir(&self, path: &str, index: usize) -> Result<DirectoryEntry> {
         let (_dir_ino, dir_inode) = self.fs.walk_path(path)?;
         if dir_inode.kind() != NodeKind::Directory {

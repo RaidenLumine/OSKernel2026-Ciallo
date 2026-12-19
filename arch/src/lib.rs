@@ -266,6 +266,15 @@ pub use arch_riscv64::set_stack_pointer;
 pub use arch_x86_64::set_stack_pointer;
 
 #[cfg(target_arch = "aarch64")]
+pub use arch_aarch64::set_thread_pointer;
+#[cfg(target_arch = "loongarch64")]
+pub use arch_loongarch64::set_thread_pointer;
+#[cfg(target_arch = "riscv64")]
+pub use arch_riscv64::set_thread_pointer;
+#[cfg(target_arch = "x86_64")]
+pub use arch_x86_64::set_thread_pointer;
+
+#[cfg(target_arch = "aarch64")]
 pub use arch_aarch64::stack_pointer;
 #[cfg(target_arch = "loongarch64")]
 pub use arch_loongarch64::stack_pointer;

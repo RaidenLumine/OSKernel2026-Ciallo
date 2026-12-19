@@ -79,6 +79,8 @@ pub const CLONE: usize = 220;
 pub const FUTEX: usize = 98;
 /// The Linux riscv64 syscall number for `gettimeofday(tv, tz)`.
 pub const GETTIMEOFDAY: usize = 169;
+/// The Linux riscv64 syscall number for `settimeofday(tv, tz)`.
+pub const SETTIMEOFDAY: usize = 170;
 /// The Linux riscv64 syscall number for `fstat(fd, statbuf)`.
 pub const FSTAT: usize = 80;
 /// The Linux riscv64 syscall number for `dup(oldfd)`.
@@ -121,6 +123,233 @@ pub const UNAME: usize = 160;
 /// The Linux riscv64 syscall number for `execve(path, argv, envp)`.
 pub const EXECVE: usize = 221;
 
+// The calls busybox and the libc tests make that the first translation did
+// not.  Numbers from the generic Linux table, which riscv64 and loongarch64
+// both use.
+/// Linux `fcntl(fd, cmd, arg)`.
+pub const FCNTL: usize = 25;
+/// Linux `ioctl(fd, request, arg)`.
+pub const IOCTL: usize = 29;
+/// Linux `symlinkat(target, dirfd, path)`.
+pub const SYMLINKAT: usize = 36;
+/// Linux `linkat(olddirfd, old, newdirfd, new, flags)`.
+pub const LINKAT: usize = 37;
+/// Linux `renameat(olddirfd, old, newdirfd, new)`.
+pub const RENAMEAT: usize = 38;
+/// Linux `statfs(path, buf)`.
+pub const STATFS: usize = 43;
+/// Linux `fstatfs(fd, buf)`.
+pub const FSTATFS: usize = 44;
+/// Linux `ftruncate(fd, length)`.
+pub const FTRUNCATE: usize = 46;
+/// Linux `faccessat(dirfd, path, mode)`.
+pub const FACCESSAT: usize = 48;
+/// Linux `fchdir(fd)`.
+pub const FCHDIR: usize = 50;
+/// Linux `fchmod(fd, mode)`.
+pub const FCHMOD: usize = 52;
+/// Linux `fchmodat(dirfd, path, mode)`.
+pub const FCHMODAT: usize = 53;
+/// Linux `fchownat(dirfd, path, uid, gid, flags)`.
+pub const FCHOWNAT: usize = 54;
+/// Linux `fchown(fd, uid, gid)`.
+pub const FCHOWN: usize = 55;
+/// Linux `readv(fd, iov, count)`.
+pub const READV: usize = 65;
+/// Linux `writev(fd, iov, count)`.
+pub const WRITEV: usize = 66;
+/// Linux `pread64(fd, buf, count, offset)`.
+pub const PREAD64: usize = 67;
+/// Linux `pwrite64(fd, buf, count, offset)`.
+pub const PWRITE64: usize = 68;
+/// Linux `sendfile(out, in, offset, count)`.
+pub const SENDFILE: usize = 71;
+/// Linux `pselect6(nfds, read, write, except, timeout, sigmask)`.
+pub const PSELECT6: usize = 72;
+/// Linux `ppoll(fds, nfds, timeout, sigmask)`.
+pub const PPOLL: usize = 73;
+/// Linux `rt_sigtimedwait`.
+pub const RT_SIGTIMEDWAIT: usize = 137;
+/// Linux `readlinkat(dirfd, path, buf, size)`.
+pub const READLINKAT: usize = 78;
+/// Linux `sync()`.
+pub const SYNC: usize = 81;
+/// Linux `fsync(fd)`.
+pub const FSYNC: usize = 82;
+/// Linux `fdatasync(fd)`.
+pub const FDATASYNC: usize = 83;
+/// Linux `utimensat(dirfd, path, times, flags)`.
+pub const UTIMENSAT: usize = 88;
+/// Linux `set_tid_address(tidptr)`.
+pub const SET_TID_ADDRESS: usize = 96;
+/// Linux `set_robust_list(head, len)`.
+pub const SET_ROBUST_LIST: usize = 99;
+pub const GET_ROBUST_LIST: usize = 100;
+/// Linux `clock_settime(clock, tp)`.
+pub const CLOCK_SETTIME: usize = 112;
+/// Linux `clock_gettime(clock, ts)`.
+pub const CLOCK_GETTIME: usize = 113;
+/// Linux `clock_getres(clock, ts)`.
+pub const CLOCK_GETRES: usize = 114;
+/// Linux `clock_nanosleep(clock, flags, request, remain)`.
+pub const CLOCK_NANOSLEEP: usize = 115;
+/// Linux `syslog(type, buf, len)`.
+pub const SYSLOG: usize = 116;
+/// Linux `sched_getaffinity(pid, size, mask)`.
+pub const SCHED_GETAFFINITY: usize = 123;
+/// Linux `sched_setparam(pid, param)`.
+pub const SCHED_SETPARAM: usize = 118;
+/// Linux `sched_setscheduler(pid, policy, param)`.
+pub const SCHED_SETSCHEDULER: usize = 119;
+/// Linux `sched_getscheduler(pid)`.
+pub const SCHED_GETSCHEDULER: usize = 120;
+/// Linux `sched_getparam(pid, param)`.
+pub const SCHED_GETPARAM: usize = 121;
+/// Linux `sched_setaffinity(pid, size, mask)`.
+pub const SCHED_SETAFFINITY: usize = 122;
+/// Linux `sched_get_priority_max(policy)`.
+pub const SCHED_GET_PRIORITY_MAX: usize = 125;
+/// Linux `sched_get_priority_min(policy)`.
+pub const SCHED_GET_PRIORITY_MIN: usize = 126;
+/// Linux `adjtimex(buffer)`.
+pub const ADJTIMEX: usize = 171;
+/// Linux `capget(header, data)`.
+pub const CAPGET: usize = 90;
+/// Linux `capset(header, data)`.
+pub const CAPSET: usize = 91;
+/// Linux `mlock(address, length)`.
+pub const MLOCK: usize = 228;
+/// Linux `munlock(address, length)`.
+pub const MUNLOCK: usize = 229;
+/// Linux `mlockall(flags)`.
+pub const MLOCKALL: usize = 230;
+/// Linux `munlockall()`.
+pub const MUNLOCKALL: usize = 231;
+/// Linux `mlock2(address, length, flags)`.
+pub const MLOCK2: usize = 284;
+/// `shmget(key, size, shmflg)`.
+pub const SHMGET: usize = 194;
+/// `shmctl(shmid, cmd, buf)`.
+pub const SHMCTL: usize = 195;
+/// `shmat(shmid, shmaddr, shmflg)`.
+pub const SHMAT: usize = 196;
+/// `shmdt(shmaddr)`.
+pub const SHMDT: usize = 197;
+/// Linux `kill(pid, sig)`.
+pub const KILL: usize = 129;
+/// Linux `tkill(tid, sig)`.
+pub const TKILL: usize = 130;
+/// Linux `tgkill(tgid, tid, sig)`.
+pub const TGKILL: usize = 131;
+/// Linux `sigaltstack(ss, old)`.
+pub const SIGALTSTACK: usize = 132;
+/// Linux `rt_sigsuspend(mask, size)`.
+pub const RT_SIGSUSPEND: usize = 133;
+/// Linux `rt_sigaction(sig, act, old, size)`.
+pub const RT_SIGACTION: usize = 134;
+/// Linux `rt_sigprocmask(how, set, old, size)`.
+pub const RT_SIGPROCMASK: usize = 135;
+/// Linux `rt_sigpending(set, size)`.
+pub const RT_SIGPENDING: usize = 136;
+/// Linux `rt_sigreturn()`.
+pub const RT_SIGRETURN: usize = 139;
+/// Linux `getitimer(which, value)`.
+pub const GETITIMER: usize = 102;
+/// Linux `setitimer(which, new, old)`.
+pub const SETITIMER: usize = 103;
+/// Linux `setgid(gid)`.
+pub const SETGID: usize = 144;
+/// Linux `setuid(uid)`.
+pub const SETUID: usize = 146;
+/// Linux `setresuid(r, e, s)`.
+pub const SETRESUID: usize = 147;
+/// Linux `getresuid(r, e, s)`.
+pub const GETRESUID: usize = 148;
+/// Linux `setresgid(r, e, s)`.
+pub const SETRESGID: usize = 149;
+/// Linux `getresgid(r, e, s)`.
+pub const GETRESGID: usize = 150;
+/// Linux `setpgid(pid, pgid)`.
+pub const SETPGID: usize = 154;
+/// Linux `getpgid(pid)`.
+pub const GETPGID: usize = 155;
+/// Linux `getsid(pid)`.
+pub const GETSID: usize = 156;
+/// Linux `setsid()`.
+pub const SETSID: usize = 157;
+/// Linux `getgroups(size, list)`.
+pub const GETGROUPS: usize = 158;
+/// Linux `getrlimit(resource, rlim)`.
+pub const GETRLIMIT: usize = 163;
+/// Linux `setrlimit(resource, rlim)`.
+pub const SETRLIMIT: usize = 164;
+/// Linux `getrusage(who, usage)`.
+pub const GETRUSAGE: usize = 165;
+/// Linux `umask(mask)`.
+pub const UMASK: usize = 166;
+/// Linux `prctl(option, ...)`.
+pub const PRCTL: usize = 167;
+/// Linux `getuid()`.
+pub const GETUID: usize = 174;
+/// Linux `geteuid()`.
+pub const GETEUID: usize = 175;
+/// Linux `getgid()`.
+pub const GETGID: usize = 176;
+/// Linux `getegid()`.
+pub const GETEGID: usize = 177;
+/// Linux `gettid()`.
+pub const GETTID: usize = 178;
+/// Linux `sysinfo(info)`.
+pub const SYSINFO: usize = 179;
+/// Linux `mprotect(addr, len, prot)`.
+pub const MPROTECT: usize = 226;
+/// Linux `msync(addr, len, flags)`.
+pub const MSYNC: usize = 227;
+/// Linux `madvise(addr, len, advice)`.
+pub const MADVISE: usize = 233;
+/// Linux `prlimit64(pid, resource, new, old)`.
+pub const PRLIMIT64: usize = 261;
+/// Linux `renameat2(olddirfd, old, newdirfd, new, flags)`.
+pub const RENAMEAT2: usize = 276;
+/// Linux `getrandom(buf, len, flags)`.
+pub const GETRANDOM: usize = 278;
+/// Linux `socket(domain, type, protocol)`.
+pub const SOCKET: usize = 198;
+/// Linux `socketpair(domain, type, protocol, sv)`.
+pub const SOCKETPAIR: usize = 199;
+/// Linux `bind(fd, addr, len)`.
+pub const BIND: usize = 200;
+/// Linux `listen(fd, backlog)`.
+pub const LISTEN: usize = 201;
+/// Linux `accept(fd, addr, len)`.
+pub const ACCEPT: usize = 202;
+/// Linux `connect(fd, addr, len)`.
+pub const CONNECT: usize = 203;
+/// Linux `getsockname(fd, addr, len)`.
+pub const GETSOCKNAME: usize = 204;
+/// Linux `getpeername(fd, addr, len)`.
+pub const GETPEERNAME: usize = 205;
+/// Linux `sendto(fd, buf, len, flags, addr, alen)`.
+pub const SENDTO: usize = 206;
+/// Linux `recvfrom(fd, buf, len, flags, addr, alen)`.
+pub const RECVFROM: usize = 207;
+/// Linux `setsockopt(fd, level, name, value, len)`.
+pub const SETSOCKOPT: usize = 208;
+/// Linux `getsockopt(fd, level, name, value, len)`.
+pub const GETSOCKOPT: usize = 209;
+/// Linux `shutdown(fd, how)`.
+pub const SHUTDOWN: usize = 210;
+/// Linux `sendmsg(fd, msg, flags)`.
+pub const SENDMSG: usize = 211;
+/// Linux `recvmsg(fd, msg, flags)`.
+pub const RECVMSG: usize = 212;
+/// Linux `accept4(fd, addr, len, flags)`.
+pub const ACCEPT4: usize = 242;
+/// Linux `membarrier(cmd, flags)`.
+pub const MEMBARRIER: usize = 283;
+/// Linux `faccessat2(dirfd, path, mode, flags)`.
+pub const FACCESSAT2: usize = 439;
+
 // The errno values a Linux program decodes.  The source is the generic Linux
 // errno table, which riscv64 shares; the handful the basic contest points
 // branch on are pinned by tests below so a transcription error is a red gate.
@@ -134,6 +363,8 @@ pub const EEXIST: usize = 17;
 pub const EACCES: usize = 13;
 /// Linux `ENOMEM`: no memory for the operation.
 pub const ENOMEM: usize = 12;
+/// Linux `ETIMEDOUT`: the wait's deadline passed.
+pub const ETIMEDOUT: usize = 110;
 /// Linux `ENOSYS`: the call is not implemented.
 pub const ENOSYS: usize = 38;
 /// Linux `EAGAIN`: the condition is not true yet.
@@ -144,6 +375,29 @@ pub const EIO: usize = 5;
 pub const EFAULT: usize = 14;
 /// Linux `ECHILD`: no child process matches the wait.
 pub const ECHILD: usize = 10;
+/// Linux `EMFILE`: the process has no free descriptor.
+pub const EMFILE: usize = 24;
+/// Linux `ENOEXEC`: the file is not an executable format, which tells a
+/// shell to run it as a script itself.
+pub const ENOEXEC: usize = 8;
+/// Linux `EPERM`: an operation the caller may not perform.
+pub const EPERM: usize = 1;
+/// Linux `EXDEV`: a link between two filesystems.
+pub const EXDEV: usize = 18;
+/// Linux `ESRCH`: no process has that id.
+pub const ESRCH: usize = 3;
+/// Linux `EINTR`: a signal's handler ran before the call could finish.
+pub const EINTR: usize = 4;
+/// Linux `EBADF`: a descriptor that is not open.
+pub const EBADF: usize = 9;
+/// Linux `ENOTTY`: a descriptor that is not a terminal.
+pub const ENOTTY: usize = 25;
+/// Linux `EPIPE`: a write to a pipe nothing reads any more.
+pub const EPIPE: usize = 32;
+/// Linux `ERANGE`: a result that does not fit the buffer.
+pub const ERANGE: usize = 34;
+/// Linux `ENOTDIR`: a path component that is not a directory.
+pub const ENOTDIR: usize = 20;
 
 /// Translate a native error into the Linux errno a translated call reports.
 ///

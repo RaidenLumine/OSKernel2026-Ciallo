@@ -68,6 +68,9 @@ impl Scheduler {
             let deadline = match self.tasks[index].state {
                 State::Sleeping { until } => Some(until),
                 State::Waiting { deadline, .. } => deadline,
+                // A blocked wait re-checks its own question when woken, so a
+                // deadline it stored ends it early at worst, never wrongly.
+                State::Blocked => self.tasks[index].wait_until,
                 _ => None,
             };
             let Some(until) = deadline else {
@@ -230,12 +233,20 @@ impl Scheduler {
         wanted: Option<u32>,
         no_hang: bool,
     ) -> LinuxChildWait {
-        let index = self.tasks.iter().position(|task| {
+        // An ended child first: "any child" is answered by whichever has
+        // ended, and a search that stopped at the first child found would
+        // park a parent whose second child had already exited.
+        let matches = |task: &&crate::scheduler::task::Task| {
             task.parent == parent
                 && task.pid == task.tid
                 && !task.status_reported
                 && wanted.is_none_or(|pid| pid == task.pid)
-        });
+        };
+        let index = self
+            .tasks
+            .iter()
+            .position(|task| matches(&task) && task.status.is_some())
+            .or_else(|| self.tasks.iter().position(|task| matches(&task)));
         let answer = match index {
             Some(index) => match self.tasks[index].status {
                 Some(status) => {
@@ -251,6 +262,71 @@ impl Scheduler {
             self.block(cpu, frame);
         }
         answer
+    }
+
+    /// Mark every task of process `pid` killed with `status`, and wake the
+    /// ones that wait, answering whether there was such a process.
+    #[cfg(target_os = "none")]
+    pub(crate) fn kill_process(&mut self, pid: u32, status: usize) -> bool {
+        let mut found = false;
+        for task in self
+            .tasks
+            .iter_mut()
+            .filter(|task| task.pid == pid && task.state != State::Finished)
+        {
+            found = true;
+            task.kill_status.get_or_insert(status);
+            if matches!(
+                task.state,
+                State::Blocked | State::Sleeping { .. } | State::Waiting { .. }
+            ) {
+                task.state = State::Runnable;
+            }
+        }
+        found
+    }
+
+    /// The status the running task was killed with, if it was.
+    #[cfg(target_os = "none")]
+    pub(crate) fn current_kill_status(&self, cpu: usize) -> Option<usize> {
+        let index = self.running.get(cpu).copied().flatten()?;
+        self.tasks.get(index)?.kill_status
+    }
+
+    /// Park the current task unless one of `parent`'s children has ended.
+    ///
+    /// `Some(true)`: a child has ended, and its status is left for the wait
+    /// that reaps it.  `Some(false)`: `parent` has no child to wait for.
+    /// `None`: no child has ended yet, and with `park` the task is parked,
+    /// rewound to its call, for an exit's wake or its stored deadline to end.
+    /// The question and the park share the lock an exit's wake takes, so the
+    /// exit cannot fall between them.
+    #[cfg(target_os = "none")]
+    pub(crate) fn block_unless_child_ended(
+        &mut self,
+        cpu: usize,
+        frame: &Context,
+        parent: u32,
+        park: bool,
+    ) -> Option<bool> {
+        let mut children = self
+            .tasks
+            .iter()
+            .filter(|task| task.parent == parent && task.pid == task.tid && !task.status_reported);
+        let mut any = false;
+        if children.any(|task| {
+            any = true;
+            task.status.is_some()
+        }) {
+            return Some(true);
+        }
+        if !any {
+            return Some(false);
+        }
+        if park {
+            self.block(cpu, frame);
+        }
+        None
     }
 
     /// Consume the exit status of `pid`, if a wait for that process may take

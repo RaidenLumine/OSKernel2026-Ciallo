@@ -36,13 +36,27 @@
 /// the machine's description; `None` is what a boot without a tree gets, and a
 /// caller treats that as "no timer" rather than as a frequency of zero.
 ///
+/// The answer is read from the tree once and kept: the tree does not change
+/// after boot, and this is asked on every tick and every deadline, where a
+/// walk from the root to `/cpus` was a third of a loaded machine's time.
+///
 /// # Safety
 ///
 /// Reads the device tree's pointer, which stays mapped for the life of the
 /// boot; no side effects.
 #[cfg(target_os = "none")]
 pub unsafe fn frequency() -> Option<u64> {
-    crate::boot::timebase_frequency()
+    use core::sync::atomic::AtomicU64;
+    use core::sync::atomic::Ordering;
+    // Zero is "not read yet": a tree that states zero is refused below.
+    static FREQUENCY: AtomicU64 = AtomicU64::new(0);
+    let known = FREQUENCY.load(Ordering::Relaxed);
+    if known != 0 {
+        return Some(known);
+    }
+    let hertz = crate::boot::timebase_frequency()?;
+    FREQUENCY.store(hertz, Ordering::Relaxed);
+    Some(hertz)
 }
 
 /// The counter's current value.

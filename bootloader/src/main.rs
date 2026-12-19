@@ -81,6 +81,10 @@ pub extern "C" fn protofire_entry() -> ! {
 #[cfg(target_os = "none")]
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
+    // The contest runner mutes the kernel's console while the groups run.  A
+    // panic is the one line that must reach it anyway: muted, a panicked
+    // kernel looked like a hung test, spinning here with nothing on the wire.
+    arch::serial::set_quiet(false);
     arch::serial::write_str("\nprotofire: PANIC: ");
     // The message is written without formatting machinery: `write_fmt` needs a
     // `core::fmt::Write` impl and this is the path that must not fail.

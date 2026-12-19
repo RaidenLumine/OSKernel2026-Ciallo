@@ -1033,10 +1033,9 @@ pub fn pump() -> usize {
 
     // Time first, because what a stream is due to send again is measured
     // against it, and a pump that drained the card before telling the table
-    // the time would retransmit one pump late.  The tick is a hundred
-    // microseconds, which is `TIME_SLICE_US`, so a count of ticks times a
-    // hundred is microseconds, saturating rather than wrapping at the
-    // counter's own thirty-six-hour wrap.
+    // the time would retransmit one pump late.  The tick is a millisecond,
+    // which is `TIME_SLICE_US`, so a count of ticks times a thousand is
+    // microseconds, saturating rather than wrapping.
     let now = micros_since_boot();
     retransmit_due(now);
     // The lease's clock, checked on the path that already runs while a
@@ -1100,7 +1099,7 @@ pub(crate) fn micros_of_ticks(ticks: u64) -> u64 {
 /// deliberately a second name: a host test compiles `tick` with no timer and
 /// no slice, so the assertion that the two agree is a test's.
 #[cfg(any(test, target_os = "none"))]
-pub(crate) const MICROS_PER_TICK: u64 = 100;
+pub(crate) const MICROS_PER_TICK: u64 = 1000;
 
 /// How many microseconds a second is, which is the scale a lease's seconds
 /// are converted into this kernel's clock with.

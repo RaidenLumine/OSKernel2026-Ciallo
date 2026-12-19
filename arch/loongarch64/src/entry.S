@@ -15,7 +15,8 @@
  * 11 needs entry 75.  A 64-entry table made that interrupt land in the code
  * after the table with the user's stack pointer, which faulted before the
  * program ran a single instruction.  Every exception lands in `trap_entry`, which
- * builds a 288-byte frame with all 32 registers plus ERA/PRMD/ESTAT/BADV on a
+ * builds a 560-byte frame with all 32 registers plus ERA/PRMD/ESTAT/BADV,
+ * the 32 float registers, FCSR0 and the eight condition flags on a
  * kernel stack, passes that frame and the exception code to Rust, and restores
  * from the same frame before `ertn`.
  */
@@ -52,6 +53,12 @@ _start:
     addi.d $t0, $t0, 8
     b 2b
 3:
+    /* EUEN.FPE: the float unit on, for programs and for the trap path that
+       saves their float registers.  The contest's glibc and lua compute in
+       them, and with the unit off their first float instruction raised FPD. */
+    li.w $t0, 1
+    csrwr $t0, 0x2
+
     /* The trap vectors are installed before any Rust code can fault. */
     la.local $t0, exception_vectors
     csrwr $t0, 0xc
@@ -107,7 +114,7 @@ trap_entry:
     csrrd $sp, 0x30
     b 2f
 1:  la.local $sp, trap_stack_top
-2:  addi.d $sp, $sp, -288
+2:  addi.d $sp, $sp, -560
 
     /* `$r3` is `$sp` and `$r12` is `$t0`; their real values are in KS0/KS1. */
     st.d $zero, $sp, 0
@@ -157,6 +164,67 @@ trap_entry:
     csrrd $t0, 0x7
     st.d $t0, $sp, 280
 
+    /* The float state: registers, FCSR0, and the eight condition flags packed
+       into one word.  Every integer register is saved, so `$t0` and `$t1` are
+       free to spend. */
+    fst.d $f0, $sp, 288
+    fst.d $f1, $sp, 296
+    fst.d $f2, $sp, 304
+    fst.d $f3, $sp, 312
+    fst.d $f4, $sp, 320
+    fst.d $f5, $sp, 328
+    fst.d $f6, $sp, 336
+    fst.d $f7, $sp, 344
+    fst.d $f8, $sp, 352
+    fst.d $f9, $sp, 360
+    fst.d $f10, $sp, 368
+    fst.d $f11, $sp, 376
+    fst.d $f12, $sp, 384
+    fst.d $f13, $sp, 392
+    fst.d $f14, $sp, 400
+    fst.d $f15, $sp, 408
+    fst.d $f16, $sp, 416
+    fst.d $f17, $sp, 424
+    fst.d $f18, $sp, 432
+    fst.d $f19, $sp, 440
+    fst.d $f20, $sp, 448
+    fst.d $f21, $sp, 456
+    fst.d $f22, $sp, 464
+    fst.d $f23, $sp, 472
+    fst.d $f24, $sp, 480
+    fst.d $f25, $sp, 488
+    fst.d $f26, $sp, 496
+    fst.d $f27, $sp, 504
+    fst.d $f28, $sp, 512
+    fst.d $f29, $sp, 520
+    fst.d $f30, $sp, 528
+    fst.d $f31, $sp, 536
+    movfcsr2gr $t0, $fcsr0
+    st.d $t0, $sp, 544
+    movcf2gr $t0, $fcc0
+    movcf2gr $t1, $fcc1
+    slli.d $t1, $t1, 1
+    or $t0, $t0, $t1
+    movcf2gr $t1, $fcc2
+    slli.d $t1, $t1, 2
+    or $t0, $t0, $t1
+    movcf2gr $t1, $fcc3
+    slli.d $t1, $t1, 3
+    or $t0, $t0, $t1
+    movcf2gr $t1, $fcc4
+    slli.d $t1, $t1, 4
+    or $t0, $t0, $t1
+    movcf2gr $t1, $fcc5
+    slli.d $t1, $t1, 5
+    or $t0, $t0, $t1
+    movcf2gr $t1, $fcc6
+    slli.d $t1, $t1, 6
+    or $t0, $t0, $t1
+    movcf2gr $t1, $fcc7
+    slli.d $t1, $t1, 7
+    or $t0, $t0, $t1
+    st.d $t0, $sp, 552
+
     move $a0, $sp
     bl loongarch64_trap_dispatch
 
@@ -169,6 +237,59 @@ trap_entry:
     csrwr $t0, 0x6
     ld.d $t0, $sp, 264
     csrwr $t0, 0x1
+
+    /* The float state back, before the integer registers overwrite `$t0`
+       and `$t1`. */
+    fld.d $f0, $sp, 288
+    fld.d $f1, $sp, 296
+    fld.d $f2, $sp, 304
+    fld.d $f3, $sp, 312
+    fld.d $f4, $sp, 320
+    fld.d $f5, $sp, 328
+    fld.d $f6, $sp, 336
+    fld.d $f7, $sp, 344
+    fld.d $f8, $sp, 352
+    fld.d $f9, $sp, 360
+    fld.d $f10, $sp, 368
+    fld.d $f11, $sp, 376
+    fld.d $f12, $sp, 384
+    fld.d $f13, $sp, 392
+    fld.d $f14, $sp, 400
+    fld.d $f15, $sp, 408
+    fld.d $f16, $sp, 416
+    fld.d $f17, $sp, 424
+    fld.d $f18, $sp, 432
+    fld.d $f19, $sp, 440
+    fld.d $f20, $sp, 448
+    fld.d $f21, $sp, 456
+    fld.d $f22, $sp, 464
+    fld.d $f23, $sp, 472
+    fld.d $f24, $sp, 480
+    fld.d $f25, $sp, 488
+    fld.d $f26, $sp, 496
+    fld.d $f27, $sp, 504
+    fld.d $f28, $sp, 512
+    fld.d $f29, $sp, 520
+    fld.d $f30, $sp, 528
+    fld.d $f31, $sp, 536
+    ld.d $t0, $sp, 544
+    movgr2fcsr $fcsr0, $t0
+    ld.d $t0, $sp, 552
+    movgr2cf $fcc0, $t0
+    srli.d $t1, $t0, 1
+    movgr2cf $fcc1, $t1
+    srli.d $t1, $t0, 2
+    movgr2cf $fcc2, $t1
+    srli.d $t1, $t0, 3
+    movgr2cf $fcc3, $t1
+    srli.d $t1, $t0, 4
+    movgr2cf $fcc4, $t1
+    srli.d $t1, $t0, 5
+    movgr2cf $fcc5, $t1
+    srli.d $t1, $t0, 6
+    movgr2cf $fcc6, $t1
+    srli.d $t1, $t0, 7
+    movgr2cf $fcc7, $t1
 
     ld.d $r1, $sp, 8
     ld.d $r2, $sp, 16

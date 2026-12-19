@@ -65,7 +65,43 @@ pub fn is_user_range(address: usize, length: usize) -> bool {
     let Some(end) = address.checked_add(length) else {
         return false;
     };
-    address >= USER_BASE && end <= USER_LIMIT
+    (address >= USER_BASE && end <= USER_LIMIT) || is_low_user_range(address, length)
+}
+
+/// The low range a program linked at a fixed address may be mapped in.
+///
+/// The contest's static programs are `ET_EXEC` files linked where the Linux
+/// toolchain puts them: `0x10000` on riscv64 and `0x1_2000_0000` on
+/// loongarch64.  An `ET_EXEC` file has no relocations, so it cannot be moved
+/// into the user window; it runs where it was linked or not at all.  Those
+/// addresses are inside root entry 0, the kernel's identity map, so a space
+/// that maps one gives itself a private copy of the tables on the path to it
+/// (`AddressSpace::map_page_with`) and keeps sharing every table below that
+/// path.
+///
+/// The range is per machine because what the identity map holds there is,
+/// so the machine answers it: `arch::LOW_USER`.
+pub const LOW_USER: core::ops::Range<usize> = arch::LOW_USER;
+// `checked_sub` rather than `<=`: on a machine with an empty range the
+// comparison is against zero, which clippy refuses as always true.
+const _: () = assert!(
+    USER_BASE.checked_sub(LOW_USER.end).is_some(),
+    "the low range ends below the window"
+);
+
+/// Whether the whole of `address..address + length` is in [`LOW_USER`].
+///
+/// A zero-length range at a low address is not admitted: it names no page,
+/// and admitting it would make the low range's start a valid pointer for any
+/// program, including one that never mapped there.
+pub fn is_low_user_range(address: usize, length: usize) -> bool {
+    let Some(end) = address.checked_add(length) else {
+        return false;
+    };
+    // Through a local: on a machine whose range is empty, comparing with the
+    // constant's zero bounds is a comparison clippy refuses as always true.
+    let low = LOW_USER;
+    length > 0 && address >= low.start && end <= low.end
 }
 
 /// Whether every page `address` through `address + length` touches is one the
@@ -145,6 +181,25 @@ pub fn user_range(address: usize, length: usize, write: bool) -> bool {
         };
         if allowed {
             return true;
+        }
+        // Pages an `mprotect` opened are mapped by their first touch, and a
+        // call that names one is that touch as much as a fault is.
+        let page = paging::PAGE_SIZE;
+        let cpu = crate::per_cpu::current_slot();
+        let mut at = address & !(page - 1);
+        let mut filled = false;
+        // A refused pointer to a whole window is a program's error, not a
+        // range to walk a page at a time; a stack's worth is the most a
+        // first touch names.
+        while at < address + length && length <= 1 << 24 {
+            filled |= crate::scheduler::fill_granted_current(cpu, at);
+            at += page;
+        }
+        if filled {
+            let guard = TABLES.lock();
+            if table::range_allowed(&guard, root, address, length, write) {
+                return true;
+            }
         }
         // The window test passed and the walk refused, which is the case this
         // function was added for: an address a program could have mapped and
@@ -590,7 +645,6 @@ pub(crate) use table::permissions_of;
 #[cfg(target_os = "none")]
 pub use space::AddressSpace;
 #[cfg(target_os = "none")]
-pub use space::MAX_FORK_PAGES;
 #[cfg(target_os = "none")]
 pub use space::MAX_IMAGE_FRAMES;
 pub use space::MAX_OWNED_FRAMES;
@@ -976,6 +1030,32 @@ mod tests {
     }
 
     const PAGE: usize = paging::PAGE_SIZE;
+
+    /// glibc reserves twice an arena and unmaps the misaligned ends: what is
+    /// left is the middle, and a cut through the middle leaves two ranges.
+    #[test]
+    fn an_unmap_cuts_a_reservation() {
+        use super::space::cut_ranges;
+        use super::space::in_reserved;
+
+        let whole = [(16 * PAGE, 32 * PAGE)];
+        assert_eq!(
+            cut_ranges(&whole, 16 * PAGE, 4 * PAGE),
+            [(20 * PAGE, 28 * PAGE)]
+        );
+        assert_eq!(
+            cut_ranges(&whole, 40 * PAGE, 8 * PAGE),
+            [(16 * PAGE, 24 * PAGE)]
+        );
+        assert_eq!(
+            cut_ranges(&whole, 20 * PAGE, 2 * PAGE),
+            [(16 * PAGE, 4 * PAGE), (22 * PAGE, 26 * PAGE)]
+        );
+        assert!(cut_ranges(&whole, 0, 64 * PAGE).is_empty());
+        assert_eq!(cut_ranges(&whole, 64 * PAGE, PAGE), whole);
+        assert!(in_reserved(&whole, 16 * PAGE) && in_reserved(&whole, 47 * PAGE));
+        assert!(!in_reserved(&whole, 48 * PAGE) && !in_reserved(&whole, 15 * PAGE));
+    }
 
     /// With nothing in the way a reservation goes just below the cursor, and
     /// the next one just below that.

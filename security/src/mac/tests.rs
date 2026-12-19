@@ -213,6 +213,9 @@ fn object_type_for_path_classifies_layout() {
     assert_eq!(object_type_for_path("/data"), MAC_TYPE_USER);
     assert_eq!(object_type_for_path("/dev/tty"), MAC_TYPE_DEVICE);
     assert_eq!(object_type_for_path("/tmp/f"), MAC_TYPE_TMP);
+    // Shared memory is scratch space beside the devices, not one of them.
+    assert_eq!(object_type_for_path("/dev/shm/ltp_x"), MAC_TYPE_TMP);
+    assert_eq!(object_type_for_path("/dev/shmem"), MAC_TYPE_DEVICE);
     assert_eq!(object_type_for_path("/misc/other"), MAC_TYPE_UNLABELED);
     // A path that merely shares a prefix must not match.
     assert_eq!(object_type_for_path("/systematic"), MAC_TYPE_UNLABELED);

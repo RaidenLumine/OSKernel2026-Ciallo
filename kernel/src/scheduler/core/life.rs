@@ -19,6 +19,15 @@ use crate::scheduler::task::Task;
 #[cfg(target_os = "none")]
 use arch::Context;
 
+/// How many pages a Linux program's stack is given when it starts: 512 KiB.
+#[cfg(target_os = "none")]
+const LINUX_STACK_PAGES: usize = 128;
+
+/// How far below the top of a Linux program's window its interpreter is
+/// loaded: room for the interpreter itself, which is a few hundred KiB.
+#[cfg(target_os = "none")]
+const INTERPRETER_SPAN: usize = 64 * 1024 * 1024;
+
 impl Scheduler {
     /// Fork the running task.
     ///
@@ -113,6 +122,7 @@ impl Scheduler {
 
         let mut child = Task::new("child", 0, 0, child_space);
         child.identify(pid, parent_pid);
+        child.lineage = self.lineage_for_child(parent_pid, pid);
         // A forked child runs the image its parent runs, so its path is the
         // parent's: the one it was built from is the one the program will
         // ask about.
@@ -129,6 +139,7 @@ impl Scheduler {
         // one number space or the other, and a fork that reset it would make
         // a Linux parent's child read its calls with the native table.
         child.abi_mode = template.abi_mode;
+        child.linux_signals = template.linux_signals.inherited();
         child.current_dir = template.current_dir;
         child.current_dir_len = template.current_dir_len;
         child.process_name = template.process_name;
@@ -141,6 +152,9 @@ impl Scheduler {
         // whose `GetUid` is a different answer from the process that made it.
         child.inherit_identity((parent_identity.0, parent_identity.1));
         child.inherit_affinity(parent_identity.2);
+        // A fork keeps its parent's policy, as `SCHED_RESET_ON_FORK` unset
+        // does.
+        child.realtime = template.realtime;
         // The context, not a fresh one: the child resumes at the instruction
         // after its parent's `fork`, on the stack page the two now share.
         *child.context_mut() = parent_context;
@@ -250,6 +264,7 @@ impl Scheduler {
         path: &str,
         arguments: &str,
         mode: abi::AbiMode,
+        start: Option<&crate::process::linux_start::LinuxStart>,
     ) -> Result<crate::scheduler::BuiltImage, abi::Error> {
         // Resolve a relative image against the caller's directory before the
         // namespace sees it.  The contest programs exec siblings by bare name
@@ -299,7 +314,25 @@ impl Scheduler {
         // makes its segments mappable, and applying its relative fixups to the
         // bytes here makes those pointers name the same program; a native
         // program keeps the loader's fixed-base answer unchanged.
-        let image = match if mode == abi::AbiMode::Linux {
+        // A dynamically linked Linux program names its interpreter, which
+        // is loaded beside it and started instead; the program's own
+        // relocations are the interpreter's to apply.
+        let interpreter = if mode == abi::AbiMode::Linux {
+            crate::loader::interpreter_path(&bytes).map(alloc::string::String::from)
+        } else {
+            None
+        };
+        let image = match if mode == abi::AbiMode::Linux
+            && crate::loader::is_fixed_executable(&bytes)
+        {
+            // An `ET_EXEC` program has no relocations and runs where it was
+            // linked; see `address_space::LOW_USER`.  So does one with an
+            // interpreter: musl's dynamic tests are `ET_EXEC`, and its loader
+            // calls their code by the addresses they were linked at.
+            crate::loader::load_fixed(&bytes, arch::ELF_MACHINE)
+        } else if interpreter.is_some() {
+            crate::loader::load_dynamic(&bytes, arch::ELF_MACHINE, crate::process::program_base(1))
+        } else if mode == abi::AbiMode::Linux {
             crate::loader::load_relocated(
                 &mut bytes,
                 arch::ELF_MACHINE,
@@ -344,129 +377,46 @@ impl Scheduler {
         // also covers what a program acquires at run time.  Sizing this by the
         // latter made it 32 KiB of kernel stack, which is a fault three frames
         // below `USER_BASE` rather than a refusal.
-        let mut mapped: [Option<(usize, usize, paging::Permissions)>;
-            crate::address_space::MAX_IMAGE_FRAMES] =
-            [None; crate::address_space::MAX_IMAGE_FRAMES];
-        for segment in image.segments() {
-            for plan in crate::loader::pages(segment) {
-                let permissions = paging::Permissions {
-                    writable: segment.writable,
-                    executable: segment.executable,
-                    user: true,
-                    cache: paging::Cache::Normal,
-                };
-                let existing = mapped
-                    .iter_mut()
-                    .find(|slot| matches!(slot, Some((va, _, _)) if *va == plan.virtual_address));
-                if let Some(slot) = existing
-                    && let Some((_, frame, perms)) = slot
-                {
-                    // The page is shared: this segment's bytes join the frame
-                    // it already has, and its permissions have to be computed
-                    // from **both** segments rather than from one union.
-                    //
-                    // What was here was `|=` on each bit, which is exactly the
-                    // pair `loader::checked` refuses arrived at from two
-                    // segments that are each legal: a read-write data segment
-                    // ending in a page a read-execute text segment starts in
-                    // produced read-write-**execute**.  W^X is a rule about the
-                    // page a program gets, not about the segment a file
-                    // describes, and a page that two segments share has to
-                    // satisfy both restrictions.
-                    //
-                    // The honest answer is a refusal.  The loader's own rule
-                    // is that a segment both writable and executable is not
-                    // loaded, and the page a shared frame produces is the same
-                    // state; a page that must be writable for one segment and
-                    // executable for another cannot be given to a program
-                    // without breaking that rule.  Intersecting the writable
-                    // bits would make the page read-only for the data segment
-                    // that needs to write it, which is a different bug with a
-                    // fault as its symptom; refusing names the image's shape
-                    // as the problem, which is what it is.
-                    perms.writable |= permissions.writable;
-                    perms.executable |= permissions.executable;
-                    if perms.writable && perms.executable {
-                        // SAFETY: this space was built by the call chain above
-                        // and no instruction since could have installed it,
-                        // which is `release`'s contract.
-                        unsafe { space.release() };
-                        // The page two legal segments share would be writable
-                        // and executable, and that is the image's shape rather
-                        // than the pool's state, so it is refused as one.
-                        return Err(abi::Error::InvalidArgument);
-                    }
-                    if plan.copy_len > 0 {
-                        // SAFETY: both ranges are in bounds, the loader
-                        // checked the file range, and the frame is a whole
-                        // page whose offset the plan names.
-                        unsafe {
-                            core::ptr::copy_nonoverlapping(
-                                bytes[plan.file_offset..].as_ptr(),
-                                (*frame as *mut u8).add(plan.frame_offset),
-                                plan.copy_len,
-                            );
-                        }
-                    }
-                    // SAFETY: the address passed the loader's window check,
-                    // and the frame is this space's own.
-                    let mapped_again =
-                        unsafe { space.map_page_with(plan.virtual_address, *frame, *perms) };
-                    if !mapped_again {
-                        // SAFETY: this space was built by the call chain above
-                        // and no instruction since could have installed it,
-                        // which is `release`'s contract.
-                        unsafe { space.release() };
-                        return Err(abi::Error::OutOfMemory);
-                    }
-                    continue;
-                }
-                // SAFETY: the frame comes from the pool.
-                let Some(frame) = crate::address_space::allocate_image_frame() else {
-                    // SAFETY: this space was built by the call chain above and
-                    // no instruction since could have installed it.
+        //
+        // A heap list now: the contest's static programs are megabytes, and a
+        // slot per page on the kernel stack was the same fault again.
+        if let Err(error) = Self::map_image(&mut space, &image, &bytes) {
+            // SAFETY: this space was built by the call chain above and no
+            // instruction since could have installed it, which is
+            // `release`'s contract.
+            unsafe { space.release() };
+            return Err(error);
+        }
+        let mut dynamic = None;
+        if let Some(interpreter) = interpreter.as_deref() {
+            match Self::load_interpreter(&mut space, interpreter, path) {
+                Ok(found) => dynamic = Some(found),
+                Err(error) => {
+                    arch::serial::write_str("protofire: no interpreter ");
+                    arch::serial::write_str(interpreter);
+                    arch::serial::write_str(" for ");
+                    arch::serial::write_str(path);
+                    arch::serial::write_str("\n");
+                    // SAFETY: as above; the space was never installed.
                     unsafe { space.release() };
-                    return Err(abi::Error::OutOfMemory);
-                };
-                if !space.own(frame) {
-                    // SAFETY: this space was built by the call chain above and
-                    // no instruction since could have installed it, which is
-                    // `release`'s contract.
-                    unsafe { space.release() };
-                    return Err(abi::Error::OutOfMemory);
+                    return Err(error);
                 }
-                if plan.copy_len > 0 {
-                    // SAFETY: both ranges are in bounds, the loader checked
-                    // the file range, and the frame is a whole page whose
-                    // offset the plan names.
-                    unsafe {
-                        core::ptr::copy_nonoverlapping(
-                            bytes[plan.file_offset..].as_ptr(),
-                            (frame as *mut u8).add(plan.frame_offset),
-                            plan.copy_len,
-                        );
-                    }
-                }
-                // SAFETY: the address passed the loader's window check, and
-                // the frame is this space's own.
-                let mapped_now =
-                    unsafe { space.map_page_with(plan.virtual_address, frame, permissions) };
-                if !mapped_now {
-                    // SAFETY: this space was built by the call chain above and
-                    // no instruction since could have installed it, which is
-                    // `release`'s contract.
-                    unsafe { space.release() };
-                    return Err(abi::Error::OutOfMemory);
-                }
-                let Some(slot) = mapped.iter_mut().find(|slot| slot.is_none()) else {
-                    // SAFETY: this space was built by the call chain above and
-                    // no instruction since could have installed it, which is
-                    // `release`'s contract.
-                    unsafe { space.release() };
-                    return Err(abi::Error::OutOfMemory);
-                };
-                *slot = Some((plan.virtual_address, frame, permissions));
             }
+        }
+
+        if mode == abi::AbiMode::Linux {
+            let default_start;
+            let start = match start {
+                Some(start) => start,
+                None => {
+                    default_start =
+                        crate::process::linux_start::LinuxStart::with_arguments(alloc::vec![
+                            alloc::string::String::from(path)
+                        ]);
+                    &default_start
+                }
+            };
+            return Self::finish_linux_image(space, &image, path, start, dynamic);
         }
 
         // The stack, one page past the image's own end: the loader's layout is
@@ -543,32 +493,6 @@ impl Scheduler {
         // re-exec itself reads.
         let stack_top = stack_page + paging::PAGE_SIZE;
         let block_top = stack_top - crate::process::EXEC_BLOCK_BYTES;
-        if mode == abi::AbiMode::Linux {
-            // A Linux contest program's `_start` is `mv a0, sp; tail
-            // __start_main`, and `__start_main` reads `argc = p[0]` and
-            // `argv = p+1`.  So the first word is a count and the second a
-            // pointer to the first argument string, not the native block's
-            // path pointer.  No auxv is written: the contest's static libc
-            // never reads one, and a partial auxv a future libc might trust
-            // would be worse than none.
-            // SAFETY: the frame is this space's own stack, zeroed by the pool
-            // and not yet run; the block is `EXEC_BLOCK_BYTES` at its top and
-            // the path is far shorter than that block.
-            unsafe {
-                let block = (stack_frame + paging::PAGE_SIZE - crate::process::EXEC_BLOCK_BYTES)
-                    as *mut u64;
-                let argv0_at = block_top + crate::process::EXEC_PATH_OFFSET;
-                block.write(1); // argc: one argument, the program's name
-                block.add(1).write(argv0_at as u64); // argv[0]
-                block.add(2).write(0); // end of argv
-                let bytes = (block.cast::<u8>()).add(crate::process::EXEC_PATH_OFFSET);
-                for (index, byte) in path.as_bytes().iter().enumerate() {
-                    bytes.add(index).write(*byte);
-                }
-                bytes.add(path.len()).write(0);
-            }
-            return Ok((space, image.entry, block_top));
-        }
         // SAFETY: the frame is the new space's own stack, zeroed by the pool
         // and not yet run; the block is `EXEC_BLOCK_BYTES` at its top and the
         // path, arguments and environment are far shorter than the block.
@@ -622,6 +546,333 @@ impl Scheduler {
         Ok((space, image.entry, block_top))
     }
 
+    /// Map a loaded image's segments into `space`, copying their bytes.
+    ///
+    /// The caller releases the space on an error: everything mapped so far
+    /// is the space's own, so the release takes it all back.
+    #[cfg(target_os = "none")]
+    fn map_image(
+        space: &mut crate::address_space::AddressSpace,
+        image: &crate::loader::Image,
+        bytes: &[u8],
+    ) -> Result<(), abi::Error> {
+        let mut mapped: alloc::vec::Vec<(usize, usize, paging::Permissions)> =
+            alloc::vec::Vec::new();
+        for segment in image.segments() {
+            for plan in crate::loader::pages(segment) {
+                let permissions = paging::Permissions {
+                    writable: segment.writable,
+                    executable: segment.executable,
+                    user: true,
+                    cache: paging::Cache::Normal,
+                };
+                let existing = mapped
+                    .iter_mut()
+                    .find(|(va, _, _)| *va == plan.virtual_address);
+                if let Some((_, frame, perms)) = existing {
+                    // The page is shared: this segment's bytes join the frame
+                    // it already has, and its permissions have to be computed
+                    // from **both** segments rather than from one union.
+                    //
+                    // What was here was `|=` on each bit, which is exactly the
+                    // pair `loader::checked` refuses arrived at from two
+                    // segments that are each legal: a read-write data segment
+                    // ending in a page a read-execute text segment starts in
+                    // produced read-write-**execute**.  W^X is a rule about the
+                    // page a program gets, not about the segment a file
+                    // describes, and a page that two segments share has to
+                    // satisfy both restrictions.
+                    //
+                    // The honest answer is a refusal.  The loader's own rule
+                    // is that a segment both writable and executable is not
+                    // loaded, and the page a shared frame produces is the same
+                    // state; a page that must be writable for one segment and
+                    // executable for another cannot be given to a program
+                    // without breaking that rule.  Intersecting the writable
+                    // bits would make the page read-only for the data segment
+                    // that needs to write it, which is a different bug with a
+                    // fault as its symptom; refusing names the image's shape
+                    // as the problem, which is what it is.
+                    perms.writable |= permissions.writable;
+                    perms.executable |= permissions.executable;
+                    if perms.writable && perms.executable {
+                        // The page two legal segments share would be writable
+                        // and executable, and that is the image's shape rather
+                        // than the pool's state, so it is refused as one.
+                        return Err(abi::Error::InvalidArgument);
+                    }
+                    if plan.copy_len > 0 {
+                        // SAFETY: both ranges are in bounds, the loader
+                        // checked the file range, and the frame is a whole
+                        // page whose offset the plan names.
+                        unsafe {
+                            core::ptr::copy_nonoverlapping(
+                                bytes[plan.file_offset..].as_ptr(),
+                                (*frame as *mut u8).add(plan.frame_offset),
+                                plan.copy_len,
+                            );
+                        }
+                    }
+                    // SAFETY: the address passed the loader's window check,
+                    // and the frame is this space's own.
+                    let mapped_again =
+                        unsafe { space.map_page_with(plan.virtual_address, *frame, *perms) };
+                    if !mapped_again {
+                        return Err(abi::Error::OutOfMemory);
+                    }
+                    continue;
+                }
+                // SAFETY: the frame comes from the pool.
+                let Some(frame) = crate::address_space::allocate_image_frame() else {
+                    return Err(abi::Error::OutOfMemory);
+                };
+                if !space.own(frame) {
+                    return Err(abi::Error::OutOfMemory);
+                }
+                if plan.copy_len > 0 {
+                    // SAFETY: both ranges are in bounds, the loader checked
+                    // the file range, and the frame is a whole page whose
+                    // offset the plan names.
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(
+                            bytes[plan.file_offset..].as_ptr(),
+                            (frame as *mut u8).add(plan.frame_offset),
+                            plan.copy_len,
+                        );
+                    }
+                }
+                // SAFETY: the address passed the loader's window check, and
+                // the frame is this space's own.
+                let mapped_now =
+                    unsafe { space.map_page_with(plan.virtual_address, frame, permissions) };
+                if !mapped_now {
+                    return Err(abi::Error::OutOfMemory);
+                }
+                mapped.push((plan.virtual_address, frame, permissions));
+            }
+        }
+        Ok(())
+    }
+
+    /// Load the interpreter a dynamic program names, answering its entry and
+    /// the base it was moved to.
+    ///
+    /// The name is the program's toolchain's: `/lib/ld-linux-*.so.1` for
+    /// glibc and `/lib/ld-musl-*.so.1` for musl.  The contest disk keeps each
+    /// libc's files under its own directory instead, `/glibc/lib` beside
+    /// `/glibc`'s programs and `/musl/lib` beside `/musl`'s, where musl's
+    /// interpreter is its `libc.so`.  So the path as named is tried first,
+    /// then the same file name in the `lib` beside the program's top
+    /// directory, then, for musl, that directory's `libc.so`.
+    ///
+    /// The interpreter goes [`INTERPRETER_SPAN`] below the window's top: the
+    /// break grows up from the program and the mapping cursor down from the
+    /// top, and both step over pages already mapped.
+    #[cfg(target_os = "none")]
+    fn load_interpreter(
+        space: &mut crate::address_space::AddressSpace,
+        interpreter: &str,
+        program: &str,
+    ) -> Result<(usize, usize), abi::Error> {
+        let name = interpreter.rsplit('/').next().unwrap_or(interpreter);
+        let mut candidates = alloc::vec![alloc::string::String::from(interpreter)];
+        let mut parts = program.trim_start_matches('/').split('/');
+        if let (Some(root), Some(_)) = (parts.next(), parts.next()) {
+            candidates.push(alloc::format!("/{root}/lib/{name}"));
+            if name.starts_with("ld-musl") {
+                candidates.push(alloc::format!("/{root}/lib/libc.so"));
+            }
+        }
+        let window_end = crate::process::program_base(1) + crate::address_space::USER_WINDOW;
+        let base = window_end - INTERPRETER_SPAN;
+        let mut last = abi::Error::NotFound;
+        for candidate in &candidates {
+            let bytes = match crate::syscall::read_file(
+                candidate,
+                security::mac::MAC_TYPE_SYSTEM,
+                crate::loader::MAX_IMAGE_BYTES,
+            ) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    last = error;
+                    continue;
+                }
+            };
+            let image =
+                crate::loader::load_dynamic(&bytes, arch::ELF_MACHINE, base).map_err(|error| {
+                    arch::serial::write_str("protofire: refused interpreter ");
+                    arch::serial::write_str(candidate);
+                    arch::serial::write_str(", ");
+                    arch::serial::write_str(error.as_str());
+                    arch::serial::write_str("\n");
+                    abi::Error::InvalidArgument
+                })?;
+            if image.image_top().is_none_or(|top| top > window_end) {
+                return Err(abi::Error::InvalidArgument);
+            }
+            Self::map_image(space, &image, &bytes)?;
+            arch::serial::write_str("protofire: loaded interpreter ");
+            arch::serial::write_str(candidate);
+            arch::serial::write_str(", entry ");
+            arch::serial::write_hex(image.entry as u64);
+            arch::serial::write_str("\n");
+            return Ok((image.entry, base));
+        }
+        Err(last)
+    }
+
+    /// Give a loaded Linux image its stack and its start block.
+    ///
+    /// The stack is [`LINUX_STACK_PAGES`] pages, mapped now rather than on
+    /// fault, with a guard page below it: busybox's shell and the libc tests
+    /// recurse further than the single page the basic programs fitted in.  An
+    /// image in the user window keeps its stack just above its end, as before.
+    /// An image linked low (`address_space::LOW_USER`) puts its stack at the
+    /// bottom of the window instead, because its own end is below the window
+    /// and the break and the mapping cursor are positions inside it.
+    ///
+    /// The top of the stack is the block [`stack_block`] lays out: `argc`,
+    /// `argv`, `envp` and the auxiliary vector, which is what a Linux `_start`
+    /// reads.  The answer's last word is that block's address, the stack
+    /// pointer the program starts with.
+    ///
+    /// [`stack_block`]: crate::process::linux_start::stack_block
+    #[cfg(target_os = "none")]
+    fn finish_linux_image(
+        mut space: crate::address_space::AddressSpace,
+        image: &crate::loader::Image,
+        path: &str,
+        start: &crate::process::linux_start::LinuxStart,
+        dynamic: Option<(usize, usize)>,
+    ) -> Result<crate::scheduler::BuiltImage, abi::Error> {
+        use crate::process::linux_start;
+        let page = paging::PAGE_SIZE;
+        let window_base = crate::process::program_base(1);
+        let window_end = window_base + crate::address_space::USER_WINDOW;
+        let Some(image_top) = image.image_top() else {
+            // SAFETY: built by the caller's chain and never installed.
+            unsafe { space.release() };
+            return Err(abi::Error::OutOfMemory);
+        };
+        let stack_base = if image_top <= crate::address_space::USER_BASE {
+            window_base + page
+        } else {
+            image_top.next_multiple_of(page) + page
+        };
+        let stack_top = stack_base + LINUX_STACK_PAGES * page;
+        if stack_top + page > window_end {
+            // SAFETY: as above.
+            unsafe { space.release() };
+            return Err(abi::Error::OutOfMemory);
+        }
+        let mut frames = alloc::vec::Vec::with_capacity(LINUX_STACK_PAGES);
+        for index in 0..LINUX_STACK_PAGES {
+            let Some(frame) = crate::address_space::allocate_image_frame() else {
+                // SAFETY: as above.
+                unsafe { space.release() };
+                return Err(abi::Error::OutOfMemory);
+            };
+            // SAFETY: a fresh frame mapped once, at a page of this space's
+            // window nothing else has taken.
+            let mapped = space.own(frame)
+                && unsafe {
+                    space.map_page_with(
+                        stack_base + index * page,
+                        frame,
+                        paging::Permissions {
+                            writable: true,
+                            executable: false,
+                            user: true,
+                            cache: paging::Cache::Normal,
+                        },
+                    )
+                };
+            if !mapped {
+                // SAFETY: as above.
+                unsafe { space.release() };
+                return Err(abi::Error::OutOfMemory);
+            }
+            frames.push(frame);
+        }
+        // The page a signal handler returns into: `rt_sigreturn`, read and
+        // execute only, at the top of the window.
+        let trampoline = crate::process::linux_signals::trampoline_address();
+        let Some(code_frame) = crate::address_space::allocate_image_frame() else {
+            // SAFETY: as above.
+            unsafe { space.release() };
+            return Err(abi::Error::OutOfMemory);
+        };
+        for (index, word) in crate::process::linux_signals::trampoline_code()
+            .iter()
+            .enumerate()
+        {
+            // SAFETY: a fresh, zeroed frame of the pool, written before it is
+            // mapped anywhere; the offsets are inside its first bytes.
+            unsafe { (code_frame as *mut u32).add(index).write(*word) };
+        }
+        // SAFETY: the frame is this space's own from here, and the page is
+        // the window's last, which nothing has mapped.
+        let mapped = space.own(code_frame)
+            && unsafe {
+                space.map_page_with(
+                    trampoline,
+                    code_frame,
+                    paging::Permissions {
+                        writable: false,
+                        executable: true,
+                        user: true,
+                        cache: paging::Cache::Normal,
+                    },
+                )
+            };
+        if !mapped {
+            // SAFETY: as above.
+            unsafe { space.release() };
+            return Err(abi::Error::OutOfMemory);
+        }
+        space.set_window(window_base, window_end);
+        space.set_brk(stack_top + page);
+
+        let mut auxiliary = linux_start::auxiliary(
+            image.entry,
+            image.program_headers,
+            image.program_header_count,
+            page,
+            100,
+        );
+        // A dynamic program starts in its interpreter, which finds itself
+        // through `AT_BASE` and the program through `AT_PHDR` and `AT_ENTRY`.
+        if let Some((_, base)) = dynamic
+            && let Some(slot) = auxiliary
+                .iter_mut()
+                .find(|(key, _)| *key == linux_start::AT_BASE)
+        {
+            slot.1 = base;
+        }
+        let mut random = [0u8; 16];
+        if crate::random::fill(&mut random).is_err() {
+            // An unseeded boot still gives sixteen bytes; they are a stack
+            // guard's seed, not a key, and the address differs per program.
+            random = ((stack_top as u128) << 64 | image.entry as u128).to_le_bytes();
+        }
+        let (sp, block) = linux_start::stack_block(stack_top, start, path, &auxiliary, random);
+        if block.len() > LINUX_STACK_PAGES * page / 2 {
+            // Arguments that fill half the stack leave the program nothing to
+            // run on; `E2BIG` is Linux's answer and `InvalidArgument` ours.
+            // SAFETY: as above.
+            unsafe { space.release() };
+            return Err(abi::Error::InvalidArgument);
+        }
+        for (offset, byte) in block.iter().enumerate() {
+            let address = sp + offset;
+            let frame = frames[(address - stack_base) / page];
+            // SAFETY: the frame is this space's own stack page, zeroed by the
+            // pool and not yet run, and the offset is inside it.
+            unsafe { (frame as *mut u8).add(address % page).write(*byte) };
+        }
+        Ok((space, dynamic.map_or(image.entry, |(entry, _)| entry), sp))
+    }
+
     /// Start a new task running the program at `path`, and answer its pid.
     ///
     /// This is `spawn`: a **new** task, a **new** pid, the caller as its
@@ -658,6 +909,7 @@ impl Scheduler {
 
         let mut child = Task::new("child", entry, block_top, space);
         child.identify(pid, parent_pid);
+        child.lineage = self.lineage_for_child(parent_pid, pid);
         child.set_image_path(path);
         child.set_arguments(arguments);
         // The task carries the ABI its image's stack was built for: the two
@@ -700,6 +952,53 @@ impl Scheduler {
         argument: usize,
         stack_top: usize,
     ) -> Option<u32> {
+        let (mut thread, tid) = self.thread_of_current(cpu, entry, stack_top)?;
+        // The argument, in the register the machine's call convention puts the
+        // first one in.  `arch::set_argument` is the same call the signal
+        // delivery path makes, so a thread entry reads its argument exactly
+        // where a signal handler reads the signal number.
+        arch::set_argument(thread.context_mut(), 0, argument);
+        self.admit_task(thread);
+        Some(tid)
+    }
+
+    /// Start a Linux thread: `clone` with `CLONE_VM | CLONE_THREAD`.
+    ///
+    /// Linux's thread is the fork's shape without the copy: the new task
+    /// resumes after the call with its parent's registers, answering zero,
+    /// on the stack the caller passed and, with `CLONE_SETTLS`, with the
+    /// thread pointer the caller passed.  The space is the process's, reached
+    /// through the pid as a native thread's is.
+    #[cfg(target_os = "none")]
+    pub fn spawn_linux_thread(
+        &mut self,
+        cpu: usize,
+        frame: &Context,
+        stack: usize,
+        tls: Option<usize>,
+        clear_tid: usize,
+    ) -> Option<u32> {
+        let (mut thread, tid) = self.thread_of_current(cpu, 0, 0)?;
+        thread.clear_tid = clear_tid;
+        *thread.context_mut() = *frame;
+        arch::set_stack_pointer(thread.context_mut(), stack);
+        arch::set_return_value(thread.context_mut(), 0);
+        if let Some(tls) = tls {
+            arch::set_thread_pointer(thread.context_mut(), tls);
+        }
+        self.admit_task(thread);
+        Some(tid)
+    }
+
+    /// A new thread task of the running task's process, not yet admitted,
+    /// and its id: everything a thread inherits from the task that made it.
+    #[cfg(target_os = "none")]
+    fn thread_of_current(
+        &mut self,
+        cpu: usize,
+        entry: usize,
+        stack_top: usize,
+    ) -> Option<(Task, u32)> {
         let caller = self.running.get(cpu).copied().flatten()?;
         let (pid, parent) = {
             let task = self.tasks.get(caller)?;
@@ -716,8 +1015,10 @@ impl Scheduler {
         // half-copied thread behind.
         let template = self.tasks.get(caller)?;
         let abi_mode = template.abi_mode;
+        let signals = template.linux_signals.inherited();
         let identity = (template.user_id, template.group_id);
         let affinity = template.cpu_affinity;
+        let realtime = template.realtime;
         let path = (template.image_path, template.image_path_len);
         let arguments = (template.arguments, template.arguments_len);
         let directory = (template.current_dir, template.current_dir_len);
@@ -728,13 +1029,10 @@ impl Scheduler {
         let mut thread = Task::new_without_space("thread", entry, stack_top);
         thread.name_thread(tid, pid, parent);
         thread.abi_mode = abi_mode;
-        // The argument, in the register the machine's call convention puts the
-        // first one in.  `arch::set_argument` is the same call the signal
-        // delivery path makes, so a thread entry reads its argument exactly
-        // where a signal handler reads the signal number.
-        arch::set_argument(thread.context_mut(), 0, argument);
+        thread.linux_signals = signals;
         thread.inherit_identity(identity);
         thread.inherit_affinity(affinity);
+        thread.realtime = realtime;
         thread.image_path = path.0;
         thread.image_path_len = path.1;
         thread.arguments = arguments.0;
@@ -743,8 +1041,7 @@ impl Scheduler {
         thread.current_dir_len = directory.1;
         thread.process_name = name.0;
         thread.process_name_len = name.1;
-        self.admit_task(thread);
-        Some(tid)
+        Some((thread, tid))
     }
 
     /// Whether the running task may replace its process's image.
@@ -904,5 +1201,21 @@ impl Scheduler {
             self.spaces_reaped += 1;
         }
         self.spaces_reaped
+    }
+}
+
+impl Scheduler {
+    /// The lineage a new process `pid` of `parent_pid` joins: its own when
+    /// its parent is the lineage source, otherwise its parent's.
+    #[cfg_attr(not(target_os = "none"), allow(dead_code))]
+    fn lineage_for_child(&self, parent_pid: u32, pid: u32) -> u32 {
+        let source = crate::scheduler::lineage_source();
+        if source != 0 && parent_pid == source {
+            return pid;
+        }
+        self.tasks
+            .iter()
+            .find(|task| task.pid() == parent_pid)
+            .map_or(0, |task| task.lineage)
     }
 }

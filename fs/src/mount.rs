@@ -371,6 +371,15 @@ impl MountTable {
     /// to keep per caller, and a caller that abandoned a listing would leave
     /// one behind.
     pub fn read_dir(&self, path: &str, index: usize) -> Result<DirectoryEntry> {
+        self.list_dir(path)?
+            .into_iter()
+            .nth(index)
+            .ok_or(Error::NotFound)
+    }
+
+    /// The whole listing [`Self::read_dir`] indexes into, for a caller that
+    /// keeps its own cursor and would otherwise pay one listing per entry.
+    pub fn list_dir(&self, path: &str) -> Result<Vec<DirectoryEntry>> {
         let path = normalize_path(path, "/")?;
         let mounts = self.mounts.lock();
 
@@ -381,29 +390,18 @@ impl MountTable {
         let mut names: BTreeSet<String> = BTreeSet::new();
         let mut entries: Vec<DirectoryEntry> = Vec::new();
         let (filesystem, relative) = self.resolve_locked(&mounts, &path)?;
-        let mut at = 0;
         // Every index in the ABI starts the walk again, so there is no cursor
         // to keep, and the whole listing is read before it is answered: a
         // directory that named its entries in storage order made `ls` print
         // them in that order, which is not the order a person reads.  The
         // answer is the name order, which is also what the previous tree's
         // `ls` printed.
-        loop {
-            match filesystem.read_dir(&relative, at) {
-                Ok(entry) => {
-                    if names.insert(entry.name.clone()) {
-                        entries.push(entry);
-                    }
-                    at += 1;
-                }
-                // The end of the listing, which is how the ABI says so.
-                Err(Error::NotFound) => break,
-                // Anything else is the path's own answer and is passed on:
-                // a listing of a **file** is `InvalidArgument`, not "the
-                // directory ended".  Swallowing it here answered `NotFound`
-                // for a path that exists, which is a lie about which of the
-                // two the caller got wrong.
-                Err(other) => return Err(other),
+        //
+        // An error is the path's own answer and is passed on: a listing of a
+        // **file** is `InvalidArgument`, not "the directory ended".
+        for entry in filesystem.read_dir_all(&relative)? {
+            if names.insert(entry.name.clone()) {
+                entries.push(entry);
             }
         }
 
@@ -425,7 +423,7 @@ impl MountTable {
         }
 
         entries.sort_by(|a, b| a.name.cmp(&b.name));
-        entries.into_iter().nth(index).ok_or(Error::NotFound)
+        Ok(entries)
     }
 
     /// The filesystem that answers for `path`, in a table the caller already

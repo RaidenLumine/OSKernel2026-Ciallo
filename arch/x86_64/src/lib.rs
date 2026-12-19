@@ -22,6 +22,7 @@ pub mod context;
 pub mod gdt;
 pub mod idt;
 pub mod interrupts;
+pub mod linux;
 pub mod paging;
 pub mod pic;
 pub mod port;
@@ -89,8 +90,20 @@ pub use context::set_argument;
 pub use context::set_resume_address;
 pub use context::set_return_value;
 pub use context::set_stack_pointer;
+pub use context::set_thread_pointer;
 pub use context::stack_pointer;
 pub use context::starting_context;
+pub use linux::CLONE_CHILD_TID_ARGUMENT;
+pub use linux::CLONE_TLS_ARGUMENT;
+pub use linux::CPUINFO;
+pub use linux::HIDDEN_IDENTITY_2MIB_SLOTS;
+pub use linux::HIDDEN_IDENTITY_GIB_SLOTS;
+pub use linux::LOW_USER;
+pub use linux::read_signal_context;
+pub use linux::restore_program_registers;
+pub use linux::set_link_register;
+pub use linux::signal_trampoline;
+pub use linux::write_signal_context;
 
 /// Enter ring 3: bare metal only, because a host has no ring 3 to enter.
 #[cfg(target_os = "none")]

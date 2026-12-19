@@ -11,14 +11,14 @@
 //! descriptions of one layout, so the offsets are asserted here against
 //! `offset_of!` instead of being trusted.
 //!
-//! ## The machine does not save the FPU, and neither does this frame
+//! ## The frame carries the float state
 //!
-//! `sstatus.FS` is left off from the entry onward, so a float instruction
-//! faults rather than silently corrupting state, the same answer x86_64's
-//! frame gives for SSE.  aarch64's frame saves its vector registers because
-//! that machine's compiler provably emits them for `memcpy`; this one's does
-//! not, and a frame that saved registers nothing in this tree uses would be
-//! two hundred bytes of ceremony per trap.
+//! `sstatus.FS` is Initial from the entry onward and every trap saves `f0`..
+//! `f31` and `fcsr`.  It used to be off, with the frame two hundred bytes
+//! shorter, while this tree's own programs were the only ones; the contest's
+//! glibc saves the float registers in `setjmp` before `main`, and lua and
+//! the libc tests compute in them.  A context is a frame, so a switch between
+//! tasks swaps their float state with their integer state.
 //!
 //! ## One entry, one cause
 //!
@@ -58,7 +58,12 @@ pub const SSTATUS_SUM: u64 = 1 << 18;
 /// The state a program is entered in: interrupts enabled on the first trap
 /// back, and the supervisor's own user-page permission carried across the
 /// `sret`.
-pub const USER_SSTATUS: u64 = SSTATUS_SPIE | SSTATUS_SUM;
+pub const USER_SSTATUS: u64 = SSTATUS_SPIE | SSTATUS_SUM | SSTATUS_FS_INITIAL;
+
+/// `sstatus` bits 13..14, `FS`, at Initial: the float unit is usable and its
+/// registers hold their starting values.  A program starts with the unit on,
+/// because a libc's start code saves the float registers before `main`.
+pub const SSTATUS_FS_INITIAL: u64 = 1 << 13;
 
 /// The supervisor software interrupt: the one line this machine raises
 /// itself, by setting `sip`'s own bit.
@@ -110,6 +115,12 @@ pub struct ExceptionFrame {
     pub scause: u64,
     /// `stval`: the address a faulting access named, or zero for a call.
     pub stval: u64,
+    /// `f0`..`f31`, as the program left them.
+    pub floats: [u64; 32],
+    /// `fcsr`: the rounding mode and the accrued exception flags.
+    pub fcsr: u64,
+    /// Padding that keeps the frame a multiple of the stack's 16 bytes.
+    pub reserved: u64,
 }
 
 /// What a supervisor call's handler answers.
@@ -155,7 +166,9 @@ const _: () = assert!(core::mem::offset_of!(ExceptionFrame, sepc) == 256);
 const _: () = assert!(core::mem::offset_of!(ExceptionFrame, sstatus) == 264);
 const _: () = assert!(core::mem::offset_of!(ExceptionFrame, scause) == 272);
 const _: () = assert!(core::mem::offset_of!(ExceptionFrame, stval) == 280);
-const _: () = assert!(core::mem::size_of::<ExceptionFrame>() == 288);
+const _: () = assert!(core::mem::offset_of!(ExceptionFrame, floats) == 288);
+const _: () = assert!(core::mem::offset_of!(ExceptionFrame, fcsr) == 544);
+const _: () = assert!(core::mem::size_of::<ExceptionFrame>() == 560);
 const _: () = assert!(core::mem::align_of::<ExceptionFrame>() == 8);
 
 // The register indices the call ABI names, so the frame's array is read
@@ -766,6 +779,9 @@ pub fn starting_context(entry: usize, stack_top: usize) -> Context {
         sstatus: USER_SSTATUS,
         scause: 0,
         stval: 0,
+        floats: [0; 32],
+        fcsr: 0,
+        reserved: 0,
     }
 }
 
@@ -818,6 +834,16 @@ pub fn set_return_value(context: &mut Context, value: usize) {
 pub fn set_stack_pointer(context: &mut Context, value: usize) {
     context.registers[STACK_POINTER_REGISTER] = value as u64;
 }
+
+/// Give a context the thread pointer a `clone` with `CLONE_SETTLS` names.
+///
+/// `tp` is `x4`, which the libc reads its thread's control block through.
+pub fn set_thread_pointer(context: &mut Context, value: usize) {
+    context.registers[THREAD_POINTER_REGISTER] = value as u64;
+}
+
+/// `x4`, the psABI's `tp`.
+const THREAD_POINTER_REGISTER: usize = 4;
 
 /// Put `value` in the register argument `index` travels in.
 ///

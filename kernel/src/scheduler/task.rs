@@ -355,6 +355,35 @@ pub struct Task {
     /// task's own CPU is the only writer while the task runs, the same
     /// single-writer rule the suspend's restore slot keeps.
     pub(crate) wait_until: Option<u64>,
+    /// The status a fatal signal from another process ended this task with.
+    ///
+    /// The sender cannot end a task that is not its own CPU's: it sets this
+    /// and wakes the task from whatever wait it was in, and the task ends
+    /// itself at its next call or the next tick that interrupts it.
+    #[cfg_attr(not(target_os = "none"), allow(dead_code))]
+    pub(crate) kill_status: Option<usize>,
+    /// The pid of the lineage this process belongs to, or zero for none.
+    ///
+    /// A child of the [`super::lineage_source`] process starts a lineage of
+    /// its own pid, and every other child inherits its parent's.  Unlike the
+    /// parent link it survives the parent: a process that forks and exits
+    /// leaves children whose parent is reaped, and a kill that walked parent
+    /// links lost them.  See [`super::kill_tree`].
+    #[cfg_attr(not(target_os = "none"), allow(dead_code))]
+    pub(crate) lineage: u32,
+    /// Linux's `clear_child_tid`: the word a thread's exit zeroes and wakes,
+    /// which is what `pthread_join` waits on.  Zero is none.
+    #[cfg_attr(not(target_os = "none"), allow(dead_code))]
+    pub(crate) clear_tid: usize,
+    /// A Linux task's actions, pending and blocked signals and alarm.
+    #[cfg_attr(not(target_os = "none"), allow(dead_code))]
+    pub(crate) linux_signals: super::linux_signal::SignalState,
+    /// Linux's real-time scheduling: the policy (`SCHED_FIFO` 1 or
+    /// `SCHED_RR` 2) and its priority, 1 to 99.  `(0, 0)` is the ordinary
+    /// policy every task starts in.  `next_runnable` places a runnable task
+    /// with a priority ahead of every task without one, which is the whole of
+    /// what a latency test such as cyclictest measures under load.
+    pub(crate) realtime: (u8, u8),
     /// The path this task's image was built from, as bytes.
     ///
     /// Written once, when the space is built, and read by `ImagePath`.  It is
@@ -694,6 +723,11 @@ impl Task {
             signal_mask: 0,
             suspend_restore: None,
             wait_until: None,
+            kill_status: None,
+            lineage: 0,
+            clear_tid: 0,
+            linux_signals: super::linux_signal::SignalState::default(),
+            realtime: (0, 0),
             #[cfg(target_os = "none")]
             image_path: [0; CURRENT_DIR_MAX],
             #[cfg(target_os = "none")]
@@ -771,6 +805,11 @@ impl Task {
             signal_mask: 0,
             suspend_restore: None,
             wait_until: None,
+            kill_status: None,
+            lineage: 0,
+            clear_tid: 0,
+            linux_signals: super::linux_signal::SignalState::default(),
+            realtime: (0, 0),
             #[cfg(target_os = "none")]
             image_path: [0; CURRENT_DIR_MAX],
             #[cfg(target_os = "none")]

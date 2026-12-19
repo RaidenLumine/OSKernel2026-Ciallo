@@ -14,6 +14,7 @@
 //! the array, directories another tool made may have either, and an inode
 //! keeps the model it was made with.
 
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec;
@@ -38,6 +39,10 @@ use super::journal::JournalWriter;
 use super::journal::replay_ext4_journal;
 use super::types::*;
 
+/// The most blocks one file read asks the device for at once: 256 KiB at the
+/// usual block size, which bounds the buffer a run allocates.
+const MAX_READ_RUN: usize = 64;
+
 /// The volume's internal state, shared between the [`super::Ext4Volume`] and
 /// every node it hands out.
 pub(super) struct Ext4Fs {
@@ -58,6 +63,31 @@ pub(super) struct Ext4Fs {
     /// `check_and_repair` reports.
     pub(super) journal_replayed: bool,
     pub(super) profiler: crate::profiler::FsProfiler,
+    /// The names of the directories path walks have read, by inode.
+    dir_names: Mutex<DirNames>,
+}
+
+/// How many directories [`DirNames`] keeps before it starts over.
+const DIR_NAMES_KEPT: usize = 32;
+
+/// Each directory a path walk read, as a map from name to inode.
+///
+/// A walk used to read the whole directory at every component and search it
+/// from the start.  The contest disk's `ltp/testcases/bin` holds 8472 names
+/// in about 280 KiB of blocks, a little more than the block cache, so each
+/// `stat` of a file there read the directory from the device again: busybox
+/// `du` over `/musl` took 565 seconds on LoongArch, and every one of LTP's
+/// programs is looked up in that directory.
+///
+/// A directory's names change only through `write_dir_block`, which every
+/// add, remove, rename and new block goes through, and an inode number
+/// names another directory only after `free_inode`; both forget the inode.
+/// The generation is the race: a walk that read a directory while a writer
+/// forgot it does not store what it read.
+#[derive(Default)]
+struct DirNames {
+    generation: u64,
+    dirs: BTreeMap<u32, BTreeMap<String, u32>>,
 }
 
 impl Ext4Fs {
@@ -110,6 +140,7 @@ impl Ext4Fs {
             journal_writer,
             journal_replayed,
             profiler: crate::profiler::FsProfiler::default(),
+            dir_names: Mutex::new(DirNames::default()),
         })
     }
 
@@ -490,14 +521,10 @@ impl Ext4Fs {
         // read from zero.
         let blocks_to_visit = (remaining + block_off).div_ceil(block_size as usize);
 
-        for rel_block in 0..blocks_to_visit {
-            if remaining == 0 {
-                break;
-            }
+        let mut rel_block = 0;
+        while rel_block < blocks_to_visit && remaining > 0 {
             let abs_block = start_block + rel_block;
             let copy_start = if rel_block == 0 { block_off } else { 0 };
-            let copy_end = (copy_start + remaining).min(block_size as usize);
-            let copy_len = copy_end - copy_start;
 
             // An unmapped block is a hole in a sparse file, and its bytes
             // read as zero.  The caller's buffer is zeroed by construction,
@@ -505,14 +532,38 @@ impl Ext4Fs {
             // the read here, which would report a short read for every byte
             // after the hole.  A program image with a hole in the middle of
             // its data was read only up to the hole and refused as truncated.
-            if let Some(phys_block) = self.map_inode_block(inode, abs_block)? {
-                let mut block_buf = vec![0_u8; block_size as usize];
-                self.read_block(phys_block, &mut block_buf)?;
-                buffer[bytes_read..bytes_read + copy_len]
-                    .copy_from_slice(&block_buf[copy_start..copy_start + copy_len]);
+            let Some(phys_block) = self.map_inode_block(inode, abs_block)? else {
+                let copy_len = (block_size as usize - copy_start).min(remaining);
+                bytes_read += copy_len;
+                remaining -= copy_len;
+                rel_block += 1;
+                continue;
+            };
+
+            // The blocks after it that sit next to it on the disk are one
+            // request: an exec reads its whole image, and a block at a time
+            // through the cache made a megabyte a second.
+            let mut run = 1;
+            while run < MAX_READ_RUN
+                && rel_block + run < blocks_to_visit
+                && self.map_inode_block(inode, abs_block + run)? == Some(phys_block + run as u64)
+            {
+                run += 1;
             }
+            let span = run * block_size as usize;
+            let copy_len = (span - copy_start).min(remaining);
+            let mut data = vec![0_u8; span];
+            if run == 1 {
+                self.read_block(phys_block, &mut data)?;
+            } else {
+                self.cache
+                    .read_direct(self.block_to_lba(phys_block), &mut data)?;
+            }
+            buffer[bytes_read..bytes_read + copy_len]
+                .copy_from_slice(&data[copy_start..copy_start + copy_len]);
             bytes_read += copy_len;
             remaining -= copy_len;
+            rel_block += run;
         }
 
         Ok(bytes_read)
@@ -853,6 +904,7 @@ impl Ext4Fs {
     /// back, and keep the group's directory count honest.
     pub(super) fn free_inode(&self, ino: u32) -> Result<()> {
         self.check_writable()?;
+        self.forget_dir_names(ino);
         // The inode is still on disk, so the group's directory count can be
         // kept honest from the mode it still carries.
         let directory = self.read_inode(ino)?.mode & EXT4_S_IFMT == EXT4_S_IFDIR;
@@ -1327,10 +1379,58 @@ impl Ext4Fs {
         block: u64,
         buf: &mut [u8],
     ) -> Result<()> {
+        self.forget_dir_names(ino);
         if let Some(seed) = self.sb.checksum_seed {
             checksum::seal_dir_block(checksum::inode_seed(seed, ino, inode.generation), buf);
         }
         self.write_block(block, buf)
+    }
+
+    /// Drop what [`DirNames`] holds for `ino`, whose names are changing or
+    /// whose number is being given back.
+    fn forget_dir_names(&self, ino: u32) {
+        let mut names = self.dir_names.lock();
+        names.generation = names.generation.wrapping_add(1);
+        names.dirs.remove(&ino);
+    }
+
+    /// The inode `name` names in directory `dir_ino`, through [`DirNames`].
+    ///
+    /// The first of two entries with one name wins, which is what the linear
+    /// search this replaces answered.
+    fn find_dir_name(
+        &self,
+        dir_ino: u32,
+        dir_inode: &Ext4Inode,
+        name: &str,
+    ) -> Result<Option<u32>> {
+        if dir_inode.has_casefold() {
+            let entries = self.read_dir_entries(dir_inode)?;
+            return Ok(entries
+                .iter()
+                .find(|e| eq_unicode_insensitive(e.name.as_str(), name))
+                .map(|e| e.inode));
+        }
+        let generation = {
+            let names = self.dir_names.lock();
+            if let Some(dir) = names.dirs.get(&dir_ino) {
+                return Ok(dir.get(name).copied());
+            }
+            names.generation
+        };
+        let mut dir = BTreeMap::new();
+        for entry in self.read_dir_entries(dir_inode)? {
+            dir.entry(entry.name).or_insert(entry.inode);
+        }
+        let found = dir.get(name).copied();
+        let mut names = self.dir_names.lock();
+        if names.generation == generation {
+            if names.dirs.len() >= DIR_NAMES_KEPT {
+                names.dirs.clear();
+            }
+            names.dirs.insert(dir_ino, dir);
+        }
+        Ok(found)
     }
 
     /// Append a block to a directory and write `buf` as its contents.
@@ -1511,17 +1611,8 @@ impl Ext4Fs {
             if dir_inode.kind() != NodeKind::Directory {
                 return Err(Error::NotFound);
             }
-            let entries = self.read_dir_entries(&dir_inode)?;
-            let found = if dir_inode.has_casefold() {
-                entries
-                    .iter()
-                    .find(|e| eq_unicode_insensitive(e.name.as_str(), component))
-            } else {
-                entries.iter().find(|e| e.name.as_str() == *component)
-            };
-            let entry_ino = match found {
-                Some(entry) => entry.inode,
-                None => return Err(Error::NotFound),
+            let Some(entry_ino) = self.find_dir_name(current_ino, &dir_inode, component)? else {
+                return Err(Error::NotFound);
             };
 
             let entry_inode = self.read_inode(entry_ino)?;

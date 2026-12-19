@@ -20,7 +20,7 @@ use arch::CallFrame;
 use arch::CallOutcome;
 
 /// The native dispatcher's shape, handed in by `serve_inner`.
-type NativeServe = fn(CallFrame, &mut arch::Context) -> CallOutcome;
+pub(super) type NativeServe = fn(CallFrame, &mut arch::Context) -> CallOutcome;
 
 /// The largest stdout write answered in one call.
 ///
@@ -42,13 +42,27 @@ pub(crate) fn serve_linux(
     // contest program's `printf` writes a real buffer to fd 1, so this answer
     // reads the buffer through the task's validated window and sends the bytes
     // to the serial console, which is where the runner reads scores.
-    if number == abi::linux::WRITE
-        && super::stdout_alias::is_stdout(
-            crate::scheduler::current_pid().unwrap_or(0),
-            call.arguments[0],
-        )
+    #[cfg(target_os = "none")]
     {
-        return write_stdout(call);
+        // A task another process killed ends at its first call.
+        if let Some(outcome) = crate::scheduler::end_if_killed(frame) {
+            return outcome;
+        }
+        if number == abi::linux::WRITE
+            && super::linux_calls::is_console(
+                crate::scheduler::current_pid().unwrap_or(0),
+                call.arguments[0],
+            )
+        {
+            return write_stdout(call);
+        }
+        let pid = crate::scheduler::current_pid().unwrap_or(0);
+        if let Some(outcome) = super::linux_socket::serve(&call, frame, native, pid) {
+            return outcome;
+        }
+        if let Some(outcome) = super::linux_calls::serve(call, frame, native) {
+            return outcome;
+        }
     }
 
     // `clone` with a child stack is a thread, which this tree does not serve;
@@ -78,7 +92,27 @@ pub(crate) fn serve_linux(
         abi::linux::WAIT4 => return serve_wait4(call, frame, native),
         abi::linux::DUP2 => return serve_dup2(call, frame, native),
         abi::linux::CLOSE => return serve_close(call, frame, native),
+        abi::linux::UTIMENSAT => return serve_utimensat(call),
+        // A file still open is removed at its last close; see
+        // `syscall::table::defer_unlink_if_open`.  Not a directory
+        // (`AT_REMOVEDIR`), and only against the working directory
+        // (`AT_FDCWD`), which is how `unlink` and `remove` arrive.
+        abi::linux::UNLINKAT
+            if call.arguments[2] & 0x200 == 0
+                && call.arguments[0] as i32 == -100
+                && linux_path(call.arguments[1])
+                    .is_some_and(|path| crate::syscall::table::defer_unlink_if_open(&path)) =>
+        {
+            super::linux_modes::forget(inode_for(call.arguments[0], Some(call.arguments[1])));
+            return CallOutcome::Return(0);
+        }
+        // The root always exists; `mkdir -p /var/tmp` makes `/` first and
+        // reads `EEXIST` as done.
+        abi::linux::MKDIRAT if linux_path(call.arguments[1]).is_some_and(|path| path == "/") => {
+            return linux_error(abi::linux::EEXIST);
+        }
         abi::linux::BRK => return serve_brk(call, frame, native),
+        abi::linux::EXECVE => return serve_execve(call, frame),
         _ => {}
     }
 
@@ -86,8 +120,74 @@ pub(crate) fn serve_linux(
         return linux_error(abi::linux::ENOSYS);
     };
 
+    // The name a create or a remove acts on, numbered before the call: a
+    // create's mode is kept only for a file the call made, so whether the
+    // name existed is the question, and it has to be asked first.
+    let named = match number {
+        abi::linux::OPENAT if call.arguments[2] & 0x40 != 0 => {
+            let inode = inode_for(call.arguments[0], Some(call.arguments[1]));
+            let existed = resolved_name(call.arguments[0], Some(call.arguments[1]))
+                .is_some_and(|name| crate::syscall::table::path_exists(&name));
+            (!existed).then_some(inode)
+        }
+        abi::linux::MKDIRAT | abi::linux::UNLINKAT => {
+            Some(inode_for(call.arguments[0], Some(call.arguments[1])))
+        }
+        _ => None,
+    };
     let translated = reshape(number, native_number, call);
+    if number == abi::linux::NANOSLEEP {
+        // The sleep saves this frame as the one the program wakes in, so
+        // its answer goes in first: zero.  Left alone, the program woke
+        // with its request pointer in `a0`, which `clock_nanosleep` reads
+        // as an error.
+        arch::set_return_value(frame, 0);
+        #[cfg(target_os = "none")]
+        let _ = crate::scheduler::with_linux_signals(|state| state.interrupt_at = call.resume);
+    }
     let outcome = native(translated, frame);
+    if let Some(inode) = named
+        && let CallOutcome::Return(status) = outcome
+        && !abi::syscall::is_error_status(status)
+    {
+        let pid = crate::scheduler::current_pid().unwrap_or(0);
+        match number {
+            abi::linux::OPENAT => super::linux_modes::created(inode, call.arguments[3] as u32, pid),
+            abi::linux::MKDIRAT => {
+                super::linux_modes::created(inode, call.arguments[2] as u32 & 0o1777, pid)
+            }
+            _ => super::linux_modes::forget(inode),
+        }
+    }
+    // A pipe whose readers are gone answers a write with zero bytes; Linux
+    // answers `EPIPE`, and a writer that read zero as progress (`cat` does)
+    // would retry forever.
+    if number == abi::linux::WRITE
+        && call.arguments[2] != 0
+        && matches!(outcome, CallOutcome::Return(0))
+    {
+        return linux_error(abi::linux::EPIPE);
+    }
+    if number == abi::linux::OPENAT
+        && let CallOutcome::Return(fd) = outcome
+        && !abi::syscall::is_error_status(fd)
+    {
+        reset_directory_cursor(crate::scheduler::current_pid().unwrap_or(0), fd);
+        // `O_APPEND` and `O_TRUNC`, which the native open has no flags for;
+        // a shell's `>>` and `>`.  Truncation needs write access, as Linux's.
+        let flags = call.arguments[2];
+        if flags & 0x400 != 0 {
+            crate::syscall::table::set_append(fd, crate::scheduler::current_pid());
+        }
+        if flags & 0x200 != 0 && flags & 0b11 != 0 {
+            let truncate = CallFrame {
+                number: SyscallNumber::SetLength as usize,
+                arguments: [fd, 0, 0, 0, 0, 0],
+                resume: call.resume,
+            };
+            let _ = native(truncate, frame);
+        }
+    }
     if number == abi::linux::NANOSLEEP {
         // Native `Sleep` answers the wake-up counter, which the gate logs;
         // Linux `nanosleep` answers zero on success.  A program that checks
@@ -109,7 +209,7 @@ pub(crate) fn serve_linux(
 /// `usize::MAX`) becomes a Linux negative errno; a success passes unchanged.
 /// `Exit` carries no value and passes through, so a translated `exit` still
 /// ends the program.
-fn translate_outcome(outcome: CallOutcome) -> CallOutcome {
+pub(super) fn translate_outcome(outcome: CallOutcome) -> CallOutcome {
     match outcome {
         CallOutcome::Return(value) => {
             if abi::syscall::is_error_status(value) {
@@ -127,8 +227,12 @@ fn translate_outcome(outcome: CallOutcome) -> CallOutcome {
 }
 
 /// A Linux negative errno as the status word a program reads in `a0`.
-fn linux_error(errno: usize) -> CallOutcome {
-    CallOutcome::Return(usize::MAX.wrapping_sub(errno))
+pub(super) fn linux_error(errno: usize) -> CallOutcome {
+    // `-errno` in two's complement.  This was `usize::MAX - errno`, which is
+    // `-errno - 1`: every error a Linux program saw was the next errno up,
+    // `ENOSYS` read as `ECHRNG`, which no basic test inspected and every
+    // libc's `strerror` and busybox's checks do.
+    CallOutcome::Return(0usize.wrapping_sub(errno))
 }
 
 /// Reshape one translated call's arguments from the Linux layout to native.
@@ -158,15 +262,27 @@ fn reshape(number: usize, native_number: SyscallNumber, call: CallFrame) -> Call
         SyscallNumber::Mmap => {
             // Linux `mmap` has six words; native anonymous mmap has four and
             // requires the file descriptor and offset words to be zero.
-            [a[0], a[1], a[2], a[3], 0, 0]
+            //
+            // The native flags are anonymous-and-private only, and it refuses
+            // any other bit.  A libc asks for more: glibc's thread stacks
+            // carry `MAP_STACK` and `MAP_NORESERVE`, which change nothing
+            // here, and a shared anonymous mapping is private memory to a
+            // kernel that keeps no shared kind.  Write-and-execute, which the
+            // native mapper refuses, loses its execute bit.
+            let flags = abi::memory::MAP_ANONYMOUS | abi::memory::MAP_PRIVATE;
+            let mut protection = a[2] & abi::memory::PROT_KNOWN;
+            if protection & abi::memory::PROT_WRITE != 0 {
+                protection &= !abi::memory::PROT_EXEC;
+            }
+            [a[0], a[1], protection, flags, 0, 0]
         }
         SyscallNumber::Sleep => {
-            // The contest libc's `nanosleep` is handed a `TimeVal`, not a
-            // POSIX `timespec`: its second word is already microseconds, so
-            // dividing it by 1000 again would turn a one-second sleep into a
-            // one-millisecond one.  A pointer this kernel cannot read is
+            // A `timespec`: seconds and nanoseconds.  This read the second
+            // word as microseconds once, for the basic tests' `TimeVal`,
+            // whose second word is always zero there; musl's `usleep(10000)`
+            // then slept ten seconds.  A pointer this kernel cannot read is
             // answered with zero, a zero-length sleep rather than a fault.
-            let micros = read_timeval_micros(a[0]).unwrap_or(0);
+            let micros = read_timespec_micros(a[0]).unwrap_or(0);
             [micros, 0, 0, 0, 0, 0]
         }
         SyscallNumber::StatFd => {
@@ -261,11 +377,8 @@ fn translate_open_flags(linux: usize) -> usize {
     native
 }
 
-/// Read the contest libc's `TimeVal { sec, usec }` as microseconds.
-///
-/// This is not a POSIX `timespec`: the contest headers define the second word
-/// as microseconds, and both `nanosleep` and `gettimeofday` use this shape.
-fn read_timeval_micros(pointer: usize) -> Option<usize> {
+/// Read a `timespec { tv_sec, tv_nsec }` as whole microseconds.
+pub(super) fn read_timespec_micros(pointer: usize) -> Option<usize> {
     if pointer == 0 || !crate::address_space::user_range(pointer, 16, false) {
         return None;
     }
@@ -273,7 +386,7 @@ fn read_timeval_micros(pointer: usize) -> Option<usize> {
     // user-reachable pages of this task, and the 16-byte read stays in them.
     let words = unsafe { core::slice::from_raw_parts(pointer as *const usize, 2) };
     let seconds = words[0] as u64;
-    let usec = words[1] as u64;
+    let usec = (words[1] as u64) / 1000;
     seconds
         .checked_mul(1_000_000)
         .and_then(|value| value.checked_add(usec))
@@ -379,8 +492,36 @@ fn write_stdout(call: CallFrame) -> CallOutcome {
 /// and answers `ENOSYS` honestly rather than pretending a half thread.
 fn clone(call: CallFrame, frame: &mut arch::Context, native: NativeServe) -> CallOutcome {
     let a = call.arguments;
-    match super::clone_request::classify(a[0], a[1], a[2], a[3], a[4]) {
+    // The two machines disagree on the order of the last two; the machine
+    // says which is which.
+    let (tls, ctid) = (
+        a[arch::CLONE_TLS_ARGUMENT],
+        a[arch::CLONE_CHILD_TID_ARGUMENT],
+    );
+    match super::clone_request::classify(a[0], a[1], a[2], tls, ctid) {
         super::clone_request::CloneRequest::Unsupported => linux_error(abi::linux::ENOSYS),
+        #[cfg(not(target_os = "none"))]
+        super::clone_request::CloneRequest::Thread(_) => linux_error(abi::linux::ENOSYS),
+        #[cfg(target_os = "none")]
+        super::clone_request::CloneRequest::Thread(thread) => {
+            let Some(tid) = crate::scheduler::spawn_linux_thread(
+                frame,
+                thread.stack,
+                thread.tls,
+                thread.clear_tid.unwrap_or(0),
+            ) else {
+                return linux_error(abi::linux::EAGAIN);
+            };
+            // The id, where the flags asked for it: the space is shared, so
+            // the parent's write is the thread's too.
+            for slot in [thread.parent_tid, thread.child_tid].into_iter().flatten() {
+                if crate::address_space::user_range(slot, 4, true) {
+                    // SAFETY: four writable bytes of this process, checked.
+                    unsafe { core::ptr::write_volatile(slot as *mut u32, tid) };
+                }
+            }
+            CallOutcome::Return(tid as usize)
+        }
         super::clone_request::CloneRequest::Fork => {
             let fork = CallFrame {
                 number: SyscallNumber::Fork as usize,
@@ -393,6 +534,7 @@ fn clone(call: CallFrame, frame: &mut arch::Context, native: NativeServe) -> Cal
                 && !abi::syscall::is_error_status(pid)
             {
                 super::stdout_alias::inherit(parent, pid as u32);
+                super::linux_modes::inherit(parent, pid as u32);
             }
             outcome
         }
@@ -405,7 +547,9 @@ fn clone(call: CallFrame, frame: &mut arch::Context, native: NativeServe) -> Cal
             }
             match crate::scheduler::fork_current(frame, Some(stack)) {
                 Some(pid) => {
-                    super::stdout_alias::inherit(crate::scheduler::current_pid().unwrap_or(0), pid);
+                    let parent = crate::scheduler::current_pid().unwrap_or(0);
+                    super::stdout_alias::inherit(parent, pid);
+                    super::linux_modes::inherit(parent, pid);
                     CallOutcome::Return(pid as usize)
                 }
                 None => linux_error(abi::linux::ENOMEM),
@@ -420,14 +564,31 @@ fn clone(call: CallFrame, frame: &mut arch::Context, native: NativeServe) -> Cal
 /// layer rather than a device behind fd 1, so a new number pointing at stdout
 /// has to be recorded here too or the program's write reaches a placeholder
 /// with nothing to write to.
+///
+/// Number 24 is `dup3` in the generic table riscv64 and loongarch64 share,
+/// which has no `dup2`: the libc's `dup2` is `dup3(old, new, 0)`.  So the
+/// third word is `dup3`'s flags, and `O_CLOEXEC` there marks the copy.
 fn serve_dup2(call: CallFrame, frame: &mut arch::Context, native: NativeServe) -> CallOutcome {
+    const O_CLOEXEC: usize = 0o2_000_000;
     let pid = crate::scheduler::current_pid().unwrap_or(0);
     let source = call.arguments[0];
     let target = call.arguments[1];
+    let close_on_exec = call.arguments[2] & O_CLOEXEC != 0;
     // Clear the trailing words the libc never set, the same reshape the
     // generic path applies: native `Dup2` refuses a call with stale a3..a5.
     let translated = reshape(abi::linux::DUP2, SyscallNumber::Dup2, call);
     let outcome = translate_outcome(native(translated, frame));
+    if close_on_exec
+        && let CallOutcome::Return(fd) = outcome
+        && !abi::syscall::is_error_status(fd)
+    {
+        let mark = CallFrame {
+            number: SyscallNumber::Fcntl as usize,
+            arguments: [fd, abi::fs::F_SETFD, abi::fs::FD_CLOEXEC, 0, 0, 0],
+            resume: call.resume,
+        };
+        let _ = native(mark, frame);
+    }
     if let CallOutcome::Return(value) = outcome
         && !abi::syscall::is_error_status(value)
         && super::stdout_alias::is_stdout(pid, source)
@@ -443,8 +604,14 @@ fn serve_close(call: CallFrame, frame: &mut arch::Context, native: NativeServe) 
     let number = call.arguments[0];
     // Native `Close` insists a1..a5 are zero, but the libc's `__syscall1`
     // writes only a0; apply the same tail clearing the generic path does.
+    #[cfg(target_os = "none")]
+    let socket = super::linux_socket::closing(pid, number);
     let translated = reshape(abi::linux::CLOSE, SyscallNumber::Close, call);
     let outcome = translate_outcome(native(translated, frame));
+    #[cfg(target_os = "none")]
+    super::linux_socket::closed(socket);
+    crate::syscall::table::sweep_unlinked();
+    reset_directory_cursor(pid, number);
     if let CallOutcome::Return(value) = outcome
         && !abi::syscall::is_error_status(value)
         && number != 1
@@ -547,7 +714,9 @@ fn serve_uname(call: CallFrame) -> CallOutcome {
     const FIELDS: [&[u8]; 6] = [
         b"Linux",
         b"protofire",
-        b"1.0",
+        // A release glibc accepts: its static start refuses a kernel older
+        // than the one it was configured for ("FATAL: kernel too old").
+        b"6.1.0",
         b"#1",
         arch::MACHINE_NAME,
         b"",
@@ -594,7 +763,7 @@ fn serve_times(call: CallFrame) -> CallOutcome {
 ///
 /// One byte at a time, so a path ending near a page boundary never needs a
 /// second page admitted just to satisfy a fixed-size read.
-fn read_user_cstr(address: usize, out: &mut [u8]) -> Option<usize> {
+pub(super) fn read_user_cstr(address: usize, out: &mut [u8]) -> Option<usize> {
     for (index, slot) in out.iter_mut().enumerate() {
         let at = address.wrapping_add(index);
         if !crate::address_space::user_range(at, 1, false) {
@@ -610,8 +779,176 @@ fn read_user_cstr(address: usize, out: &mut [u8]) -> Option<usize> {
     None
 }
 
+/// The strings a null-terminated array of user pointers names, as `execve`
+/// passes `argv` and `envp`.
+///
+/// A null array is an empty list, which is what Linux accepts for `envp`.
+/// `None` for a pointer or a string the caller does not own, or a list past
+/// [`MAX_EXEC_STRINGS`] entries.
+fn read_user_strings(array: usize) -> Option<alloc::vec::Vec<alloc::string::String>> {
+    let mut strings = alloc::vec::Vec::new();
+    if array == 0 {
+        return Some(strings);
+    }
+    let mut bytes = alloc::vec![0u8; MAX_EXEC_STRING];
+    for index in 0..MAX_EXEC_STRINGS {
+        let slot = array.checked_add(index * core::mem::size_of::<usize>())?;
+        if !crate::address_space::user_range(slot, core::mem::size_of::<usize>(), false) {
+            return None;
+        }
+        // SAFETY: one readable word at `slot`, checked immediately above.
+        let pointer = unsafe { core::ptr::read_unaligned(slot as *const usize) };
+        if pointer == 0 {
+            return Some(strings);
+        }
+        let length = read_user_cstr(pointer, &mut bytes)?;
+        strings.push(alloc::string::String::from_utf8_lossy(&bytes[..length]).into_owned());
+    }
+    None
+}
+
+/// How many `argv` or `envp` entries one `execve` may pass.
+const MAX_EXEC_STRINGS: usize = 1024;
+/// The longest single `argv` or `envp` string one `execve` may pass.
+const MAX_EXEC_STRING: usize = 4096;
+
+/// Answer Linux `execve(path, argv, envp)`.
+///
+/// The native exec takes one argument string, so a translated call lost
+/// `argv` and `envp` and every program started with only its own name.  This
+/// reads both arrays out of the caller's memory and starts the new image with
+/// them on its stack, which is how busybox learns which applet it is and
+/// what that applet was asked to do.
+fn serve_execve(call: CallFrame, frame: &mut arch::Context) -> CallOutcome {
+    let mut bytes = [0u8; abi::fs::MOUNT_PATH_MAX];
+    let Some(length) = read_user_cstr(call.arguments[0], &mut bytes) else {
+        return linux_error(abi::linux::EFAULT);
+    };
+    let Ok(path) = core::str::from_utf8(&bytes[..length]) else {
+        return linux_error(abi::linux::ENOENT);
+    };
+    if path.is_empty() {
+        return linux_error(abi::linux::ENOENT);
+    }
+    let (Some(argv), Some(envp)) = (
+        read_user_strings(call.arguments[1]),
+        read_user_strings(call.arguments[2]),
+    ) else {
+        return linux_error(abi::linux::EFAULT);
+    };
+    // busybox's shell runs a script it cannot exec by exec'ing itself as
+    // `/proc/self/exe`; this kernel has no such link, so the name is the
+    // running image's own path.
+    // The path made absolute against the working directory: it becomes the
+    // image path `/proc/self/exe` answers, and glibc's start asserts that
+    // the link it reads there begins with `/`.
+    let base = crate::scheduler::current_dir()
+        .and_then(|dir| alloc::string::String::from_utf8(dir).ok())
+        .unwrap_or_else(|| alloc::string::String::from("/"));
+    let Ok(absolute) = fs::path::normalize_path(path, &base) else {
+        return linux_error(abi::linux::ENOENT);
+    };
+    let path = absolute.as_str();
+    let own_image;
+    let path = if path == "/proc/self/exe" {
+        let Some(image) = crate::scheduler::current_image_path()
+            .and_then(|bytes| alloc::string::String::from_utf8(bytes).ok())
+        else {
+            return linux_error(abi::linux::ENOENT);
+        };
+        own_image = image;
+        own_image.as_str()
+    } else {
+        path
+    };
+    let mut start = super::linux_start::LinuxStart { argv, envp };
+    let mut result = crate::scheduler::exec_linux(frame, path, &start);
+    // Not an image: a script.  Its `#!` line names the interpreter, as on
+    // Linux; a text file without one runs under the shell, which is what a
+    // shell does on `ENOEXEC` and what the LoongArch busybox does not.
+    if result == Err(abi::Error::InvalidArgument)
+        && let Some((interpreter, argv)) = script_start(path, &start.argv)
+    {
+        start.argv = argv;
+        result = crate::scheduler::exec_linux(frame, &interpreter, &start);
+    }
+    match result {
+        Ok(_) => CallOutcome::Return(0),
+        // The loader's refusal: not an image this kernel maps.  `ENOEXEC`
+        // is the answer a shell turns into running the file as a script.
+        Err(abi::Error::InvalidArgument) => linux_error(abi::linux::ENOEXEC),
+        Err(error) => linux_error(abi::linux::errno(error)),
+    }
+}
+
+/// The interpreter and arguments that run the script at `path`, or `None`
+/// for a file that is no script: an empty one, or one with a zero byte in
+/// its first line.
+fn script_start(
+    path: &str,
+    argv: &[alloc::string::String],
+) -> Option<(
+    alloc::string::String,
+    alloc::vec::Vec<alloc::string::String>,
+)> {
+    let mut head = [0u8; 256];
+    let length =
+        crate::syscall::table::read_head(path, security::mac::MAC_TYPE_SYSTEM, &mut head).ok()?;
+    let (mut interpreter, argument) = parse_script_head(&head[..length])?;
+    let mut new_argv = alloc::vec::Vec::with_capacity(argv.len() + 2);
+    new_argv.push(interpreter.clone());
+    // A script with no `#!` runs under the caller's own busybox when the
+    // caller is one, as ash runs it under itself: the musl groups' scripts
+    // then stay under the musl busybox rather than `/bin/sh`'s.
+    if argument.is_none()
+        && interpreter == "/bin/sh"
+        && let Some(image) = crate::scheduler::current_image_path()
+            .and_then(|bytes| alloc::string::String::from_utf8(bytes).ok())
+            .filter(|image| image.ends_with("/busybox"))
+    {
+        interpreter = image;
+    }
+    new_argv.extend(argument);
+    new_argv.push(alloc::string::String::from(path));
+    new_argv.extend(argv.iter().skip(1).cloned());
+    Some((interpreter, new_argv))
+}
+
+/// The interpreter a script's first line names, and its one argument.
+///
+/// `#!/bin/sh -e` is `("/bin/sh", Some("-e"))`.  A first line with no `#!`
+/// is a shell script: `("/bin/sh", None)`.  `None` for no first line, or
+/// one with a zero byte, which is a binary rather than a script.
+#[cfg_attr(not(target_os = "none"), allow(dead_code))]
+fn parse_script_head(
+    head: &[u8],
+) -> Option<(alloc::string::String, Option<alloc::string::String>)> {
+    const SHELL: &str = "/bin/sh";
+    let line = head.split(|byte| *byte == b'\n').next()?;
+    if head.is_empty() || line.contains(&0) {
+        return None;
+    }
+    let Some(rest) = line.strip_prefix(b"#!") else {
+        return Some((alloc::string::String::from(SHELL), None));
+    };
+    let text = core::str::from_utf8(rest).ok()?.trim();
+    let (interpreter, argument) = match text.split_once([' ', '\t']) {
+        Some((interpreter, argument)) => (interpreter, Some(argument.trim())),
+        None => (text, None),
+    };
+    if interpreter.is_empty() {
+        return None;
+    }
+    Some((
+        alloc::string::String::from(interpreter),
+        argument
+            .filter(|argument| !argument.is_empty())
+            .map(alloc::string::String::from),
+    ))
+}
+
 /// Resolve a Linux path against this task's current directory.
-fn linux_path(address: usize) -> Option<alloc::string::String> {
+pub(super) fn linux_path(address: usize) -> Option<alloc::string::String> {
     let mut bytes = [0u8; abi::fs::MOUNT_PATH_MAX];
     let length = read_user_cstr(address, &mut bytes)?;
     let text = core::str::from_utf8(&bytes[..length]).ok()?;
@@ -643,12 +980,9 @@ fn serve_chdir(call: CallFrame, frame: &mut arch::Context, native: NativeServe) 
     translate_outcome(native(native_call, frame))
 }
 
-/// Answer Linux `gettimeofday(tv, tz)`.
-///
-/// The native clock call writes `{ seconds, nanoseconds }` into a buffer named
-/// in `a1` with its length in `a2`; the contest libc reads `{ sec, usec }` from
-/// the pointer in `a0`.  Both are two machine words, so the call can be handed
-/// straight through and the sub-second word converted afterwards.
+/// Answer Linux `gettimeofday(tv, tz)`: the wall clock, which
+/// `settimeofday` and `clock_settime` move, as `{ sec, usec }` at `a0`.  The
+/// time zone is not written; Linux leaves it to the C library too.
 fn serve_gettimeofday(
     call: CallFrame,
     frame: &mut arch::Context,
@@ -659,27 +993,18 @@ fn serve_gettimeofday(
     if !crate::address_space::user_range(buffer, TIMEVAL_BYTES, true) {
         return linux_error(abi::linux::EFAULT);
     }
-    let native_call = CallFrame {
-        number: SyscallNumber::GetTimeOfDay as usize,
-        arguments: [0, buffer, TIMEVAL_BYTES, 0, 0, 0],
-        resume: call.resume,
+    let _ = (frame, native);
+    let Some(now) = crate::time::wall_clock_ns() else {
+        return linux_error(abi::linux::ENOSYS);
     };
-    match native(native_call, frame) {
-        CallOutcome::Return(status) if !abi::syscall::is_error_status(status) => {
-            // SAFETY: the whole 16 bytes were admitted writable above and the
-            // native clock call has just initialised both words.
-            let nanoseconds = unsafe { core::ptr::read_volatile((buffer + 8) as *const usize) };
-            // SAFETY: the same admitted word, now written back in microseconds.
-            unsafe {
-                core::ptr::write_volatile(
-                    (buffer + 8) as *mut usize,
-                    nanoseconds.min(999_999_999) / 1_000,
-                )
-            };
-            CallOutcome::Return(0)
-        }
-        other => translate_outcome(other),
+    let seconds = (now / 1_000_000_000) as usize;
+    let microseconds = (now % 1_000_000_000 / 1_000) as usize;
+    // SAFETY: the whole 16 bytes were admitted writable above.
+    unsafe {
+        core::ptr::write_volatile(buffer as *mut usize, seconds);
+        core::ptr::write_volatile((buffer + 8) as *mut usize, microseconds);
     }
+    CallOutcome::Return(0)
 }
 
 /// Answer Linux `wait4(pid, wstatus, options, rusage)`.
@@ -719,7 +1044,18 @@ fn serve_wait4(call: CallFrame, frame: &mut arch::Context, _native: NativeServe)
                 // Linux packs the exit code into bits 8..15 of wstatus; the
                 // scheduler answers the plain exit code the program passed to
                 // `exit`.  `wait` points at NULL and skips the bounce.
-                let encoded = ((status & 0xff) << 8) as u32;
+                // A child a signal ended reports the signal in the low bits,
+                // which is what `WIFSIGNALED` and `WTERMSIG` read.
+                let encoded = if status & crate::scheduler::linux_signal::SIGNALED != 0 {
+                    // A signal whose default action is a core dump reports
+                    // one, `WCOREDUMP`'s bit: the process ended the way a dump
+                    // ends it, and a program that raised `SIGABRT` checks.
+                    let signal = (status & 0x7f) as u32;
+                    let dumps = matches!(signal, 3..=8 | 11 | 24 | 25 | 31);
+                    signal | if dumps { 0x80 } else { 0 }
+                } else {
+                    ((status & 0xff) << 8) as u32
+                };
                 // SAFETY: the pointer was validated writable above, and the
                 // four-byte slot of a contest `int` is naturally aligned.
                 unsafe {
@@ -728,6 +1064,12 @@ fn serve_wait4(call: CallFrame, frame: &mut arch::Context, _native: NativeServe)
             }
             CallOutcome::Return(pid as usize)
         }
+        // `WNOHANG` with every child still running: zero, at once.  The
+        // scheduler parked nothing, so a switch here would leave the caller
+        // runnable on a frame nobody saved, and each time it ran again it
+        // re-entered this same call: ash's job check after `&` spun so until
+        // the background job ended.
+        Some(crate::scheduler::LinuxChildWait::NotYet) if no_hang => CallOutcome::Return(0),
         // A parked wait has already saved and rewound the frame.  The caller
         // must return the switch's outcome, not a syscall answer, or the waiter
         // resumes past its call with a value the wait never produced.
@@ -746,73 +1088,116 @@ fn serve_wait4(call: CallFrame, frame: &mut arch::Context, _native: NativeServe)
     }
 }
 
+/// Where each open directory's listing has got to, by `(pid, fd)`: the
+/// listing, read whole at the first `getdents64`, and how much of it has
+/// been answered.
+///
+/// Linux's `getdents64` continues where the last call ended and answers zero
+/// at the end, which is what every `readdir` loop waits for.  The native
+/// listing is indexed instead, and each index re-reads the directory, so a
+/// cursor over native indices made `du` over the contest disk's 8472-entry
+/// `ltp/testcases/bin` quadratic.  The entry is dropped when the number is
+/// opened or closed.
+static DIRECTORY_CURSORS: spin::Mutex<DirectoryCursors> =
+    spin::Mutex::new(alloc::collections::BTreeMap::new());
+
+/// Each open directory's listing and the index the next read starts at, by
+/// `(pid, fd)`.
+type DirectoryCursors = alloc::collections::BTreeMap<
+    (u32, usize),
+    (alloc::sync::Arc<alloc::vec::Vec<fs::DirectoryEntry>>, usize),
+>;
+
+/// Forget the listing position of `fd`, which was just opened or closed.
+fn reset_directory_cursor(pid: u32, fd: usize) {
+    DIRECTORY_CURSORS.lock().remove(&(pid, fd));
+}
+
 /// Answer Linux `getdents64(fd, buf, count)`.
 ///
-/// The native `ReadDirFd` writes one [`abi::fs::DirectoryEntryRecord`]: four
-/// machine words (kind, size, name offset, name length) followed by the name,
-/// into the caller's buffer.  Linux programs read a `struct linux_dirent64`
-/// instead: `d_ino`, `d_off`, a u16 record length, a u8 type, then the name at
-/// byte 19.  One directory entry is enough for the contest point, which reads
-/// only the first name; translate that record in place so `d_name` lands where
-/// the program looks for it.
-fn serve_getdents(call: CallFrame, frame: &mut arch::Context, native: NativeServe) -> CallOutcome {
+/// Packed `struct linux_dirent64` records: `d_ino`, `d_off`, a u16 record
+/// length, a u8 type, then the name at byte 19, each record 8-byte aligned.
+/// As many as fit, from where the last call stopped.
+#[cfg(target_os = "none")]
+fn serve_getdents(
+    call: CallFrame,
+    _frame: &mut arch::Context,
+    _native: NativeServe,
+) -> CallOutcome {
     const LINUX_DIRENT_HEADER: usize = 19;
-    const NATIVE_HEADER: usize = abi::fs::DIRECTORY_ENTRY_RECORD_SIZE;
     const DT_DIR: u8 = 4;
     const DT_REG: u8 = 8;
     const DT_UNKNOWN: u8 = 0;
 
-    // Ask the native handler for the first entry into the caller's buffer.
-    // Its shape is (fd, index, buf, count); index 0 is the first entry.
-    let a = call.arguments;
-    let native_call = CallFrame {
-        number: SyscallNumber::ReadDirFd as usize,
-        arguments: [a[0], 0, a[1], a[2], 0, 0],
-        resume: call.resume,
-    };
-    match native(native_call, frame) {
-        CallOutcome::Return(status) if !abi::syscall::is_error_status(status) => {
-            let buffer = a[1];
-            // SAFETY: the native handler has just written a full native record
-            // into this buffer, so the four header words and the name are
-            // initialised and inside the range the handler was admitted.
-            let (kind, size, name_offset, name_len) = unsafe {
-                (
-                    core::ptr::read_volatile(buffer as *const usize),
-                    core::ptr::read_volatile((buffer + 8) as *const usize),
-                    core::ptr::read_volatile((buffer + 16) as *const usize),
-                    core::ptr::read_volatile((buffer + 24) as *const usize),
-                )
+    let [fd, buffer, count, ..] = call.arguments;
+    let pid = crate::scheduler::current_pid().unwrap_or(0);
+    let existing = DIRECTORY_CURSORS.lock().get(&(pid, fd)).cloned();
+    let (listing, mut index) = match existing {
+        Some(state) => state,
+        None => {
+            let Some(path) = crate::syscall::table::path_of(fd, Some(pid)) else {
+                return linux_error(abi::linux::EBADF);
             };
-            let record_len = LINUX_DIRENT_HEADER + name_len + 1; // NUL terminator
-            if record_len > a[2] || name_offset != NATIVE_HEADER {
+            let Some(namespace) = crate::syscall::table::mounted_table() else {
+                return linux_error(abi::linux::ENOENT);
+            };
+            match namespace.list_dir(&path) {
+                Ok(entries) => (alloc::sync::Arc::new(entries), 0),
+                Err(abi::Error::InvalidArgument) => return linux_error(20), // ENOTDIR
+                Err(error) => return linux_error(abi::linux::errno(error)),
+            }
+        }
+    };
+    if !crate::address_space::user_range(buffer, count, true) {
+        return linux_error(abi::linux::EFAULT);
+    }
+    let mut written = 0usize;
+    while let Some(entry) = listing.get(index) {
+        let name = entry.name.as_bytes();
+        let record_len = (LINUX_DIRENT_HEADER + name.len() + 1).next_multiple_of(8);
+        if written + record_len > count {
+            if written == 0 {
                 return linux_error(abi::linux::EINVAL);
             }
-            let d_type = match kind {
-                abi::fs::FILE_KIND_DIRECTORY => DT_DIR,
-                abi::fs::FILE_KIND_FILE => DT_REG,
-                _ => DT_UNKNOWN,
-            };
-            // SAFETY: the whole native record was admitted writable; the Linux
-            // record is no larger (19 < 32 header) and the name copy stays in
-            // the caller's count.
-            unsafe {
-                core::ptr::write_bytes(buffer as *mut u8, 0, record_len);
-                // d_ino: use the entry's size word as a stable stand-in; this
-                // kernel does not expose inode numbers.
-                core::ptr::write(buffer as *mut usize, size.max(1));
-                core::ptr::write((buffer + 16) as *mut u16, record_len as u16);
-                core::ptr::write((buffer + 18) as *mut u8, d_type);
-                core::ptr::copy_nonoverlapping(
-                    (buffer + NATIVE_HEADER) as *const u8,
-                    (buffer + LINUX_DIRENT_HEADER) as *mut u8,
-                    name_len,
-                );
-            }
-            CallOutcome::Return(record_len)
+            break;
         }
-        other => translate_outcome(other),
+        let d_type = match entry.kind {
+            fs::NodeKind::Directory => DT_DIR,
+            fs::NodeKind::File => DT_REG,
+            _ => DT_UNKNOWN,
+        };
+        let at = buffer + written;
+        // SAFETY: `written + record_len <= count`, and the whole `count`
+        // bytes from `buffer` were admitted as this task's writable memory.
+        unsafe {
+            core::ptr::write_bytes(at as *mut u8, 0, record_len);
+            // d_ino: this kernel exposes no inode numbers, and a zero would
+            // read as a deleted entry, so the position stands in.
+            core::ptr::write_unaligned(at as *mut u64, index as u64 + 1);
+            core::ptr::write_unaligned((at + 8) as *mut u64, index as u64 + 1);
+            core::ptr::write_unaligned((at + 16) as *mut u16, record_len as u16);
+            core::ptr::write((at + 18) as *mut u8, d_type);
+            core::ptr::copy_nonoverlapping(
+                name.as_ptr(),
+                (at + LINUX_DIRENT_HEADER) as *mut u8,
+                name.len(),
+            );
+        }
+        written += record_len;
+        index += 1;
     }
+    DIRECTORY_CURSORS.lock().insert((pid, fd), (listing, index));
+    CallOutcome::Return(written)
+}
+
+/// A host has no descriptor table to list through.
+#[cfg(not(target_os = "none"))]
+fn serve_getdents(
+    _call: CallFrame,
+    _frame: &mut arch::Context,
+    _native: NativeServe,
+) -> CallOutcome {
+    linux_error(abi::linux::ENOSYS)
 }
 
 /// Answer Linux `mount(source, target, fstype, flags, data)`.
@@ -823,15 +1208,29 @@ fn serve_getdents(call: CallFrame, frame: &mut arch::Context, native: NativeServ
 /// tmpfs as the backing the kernel can really provide; the source and type
 /// words are read only to check that the pointers are valid.
 fn serve_mount(call: CallFrame) -> CallOutcome {
+    // `MS_REMOUNT`, `MS_BIND`, `MS_MOVE` and the propagation flags change
+    // a mount that exists rather than make one.
+    const CHANGES_EXISTING: usize =
+        0x20 | 0x1000 | 0x2000 | 0x4_0000 | 0x8_0000 | 0x10_0000 | 0x2_0000;
     let mut ignored = [0u8; abi::fs::MOUNT_PATH_MAX];
-    if read_user_cstr(call.arguments[0], &mut ignored).is_none()
-        || read_user_cstr(call.arguments[2], &mut ignored).is_none()
-    {
+    // A null source or type is what tmpfs, a remount and a bind pass.
+    let readable =
+        |pointer: usize, words: &mut [u8]| pointer == 0 || read_user_cstr(pointer, words).is_some();
+    if !readable(call.arguments[0], &mut ignored) || !readable(call.arguments[2], &mut ignored) {
         return linux_error(abi::linux::EFAULT);
     }
     let Some(target) = linux_path(call.arguments[1]) else {
         return linux_error(abi::linux::EFAULT);
     };
+    if call.arguments[3] & CHANGES_EXISTING != 0 {
+        // Every mount here is already read-write and private; replacing it
+        // with a fresh tmpfs would throw away what it holds.
+        return match crate::syscall::table::path_is_directory(&target) {
+            Some(true) => CallOutcome::Return(0),
+            Some(false) => linux_error(abi::linux::ENOTDIR),
+            None => linux_error(abi::linux::ENOENT),
+        };
+    }
     match crate::syscall::table::mount_tmpfs(&target) {
         Some(_) => CallOutcome::Return(0),
         None => linux_error(abi::linux::ENOENT),
@@ -874,7 +1273,44 @@ fn serve_stat(
     if !crate::address_space::user_range(buffer, LINUX_STAT_BYTES, true) {
         return linux_error(abi::linux::EFAULT);
     }
-    let native_call = if anchored {
+    let inode = inode_for(a[0], anchored.then_some(a[1]));
+    // `fstatat(fd, "", buf, AT_EMPTY_PATH)` is glibc's `fstat`: the empty
+    // path names the descriptor itself.
+    let names_descriptor = anchored
+        && a[3] & abi::linux::AT_EMPTY_PATH != 0
+        && crate::address_space::user_range(a[1], 1, false)
+        // SAFETY: the byte was admitted readable in this task's window.
+        && unsafe { core::ptr::read_volatile(a[1] as *const u8) } == 0;
+    // `/dev/null` is a placeholder descriptor here, with no node to stat:
+    // it answers as the character device it stands for, 1:3.
+    #[cfg(target_os = "none")]
+    let null = if anchored && !names_descriptor {
+        super::linux_calls::names_null(a[1])
+    } else {
+        super::linux_calls::is_null(crate::scheduler::current_pid().unwrap_or(0), a[0])
+    };
+    #[cfg(not(target_os = "none"))]
+    let null = false;
+    if null {
+        // SAFETY: the whole record was admitted writable above.
+        unsafe {
+            core::ptr::write_bytes(buffer as *mut u8, 0, LINUX_STAT_BYTES);
+            core::ptr::write(buffer as *mut u64, 5);
+            core::ptr::write((buffer + 8) as *mut u64, inode);
+            core::ptr::write((buffer + ST_MODE_OFFSET) as *mut u32, 0o020_666);
+            core::ptr::write((buffer + 20) as *mut u32, 1);
+            core::ptr::write((buffer + 32) as *mut u64, (1 << 8) | 3);
+            core::ptr::write((buffer + ST_BLKSIZE_OFFSET) as *mut u32, 4096);
+        }
+        return CallOutcome::Return(0);
+    }
+    let native_call = if names_descriptor {
+        CallFrame {
+            number: SyscallNumber::StatFd as usize,
+            arguments: [a[0], buffer, NATIVE_STAT_BYTES, 0, 0, 0],
+            resume: call.resume,
+        }
+    } else if anchored {
         CallFrame {
             number: SyscallNumber::StatAt as usize,
             arguments: [a[0], a[1], buffer, NATIVE_STAT_BYTES, 0, 0],
@@ -904,12 +1340,18 @@ fn serve_stat(
             // kernel does not account blocks, links or times for files.
             unsafe {
                 core::ptr::write_bytes(buffer as *mut u8, 0, LINUX_STAT_BYTES);
-                let mode: u32 = if kind == abi::fs::FILE_KIND_DIRECTORY {
-                    0o040_755
-                } else {
-                    0o100_644
-                };
-                core::ptr::write((buffer + ST_MODE_OFFSET) as *mut u32, mode);
+                // st_dev and st_ino: one device, and a number per path.
+                core::ptr::write(buffer as *mut u64, 1);
+                core::ptr::write((buffer + 8) as *mut u64, inode);
+                // The bits and owner a program set, or `0755` and root's:
+                // a shell's `which` and `test -x` ask for the execute bits.
+                let attributes = super::linux_modes::attributes(inode);
+                core::ptr::write(
+                    (buffer + ST_MODE_OFFSET) as *mut u32,
+                    linux_mode(kind, attributes),
+                );
+                core::ptr::write((buffer + 24) as *mut u32, attributes.uid);
+                core::ptr::write((buffer + 28) as *mut u32, attributes.gid);
                 core::ptr::write((buffer + 20) as *mut u32, 1); // st_nlink
                 core::ptr::write((buffer + ST_SIZE_OFFSET) as *mut usize, size);
                 core::ptr::write((buffer + ST_BLKSIZE_OFFSET) as *mut u32, 4096);
@@ -917,11 +1359,213 @@ fn serve_stat(
                     (buffer + ST_BLOCKS_OFFSET) as *mut usize,
                     size.div_ceil(512),
                 );
+                // st_atim, st_mtim and st_ctim, the last as the second.
+                if let Some([access, modify]) = file_times(inode) {
+                    for (offset, (seconds, nanoseconds)) in
+                        [(72, access), (88, modify), (104, modify)]
+                    {
+                        core::ptr::write((buffer + offset) as *mut i64, seconds);
+                        core::ptr::write((buffer + offset + 8) as *mut u64, u64::from(nanoseconds));
+                    }
+                }
             }
             CallOutcome::Return(0)
         }
         other => translate_outcome(other),
     }
+}
+
+/// The inode number a stat answers for the file `descriptor` names, or the
+/// path at `path` under it.
+///
+/// This kernel keeps no inode numbers it can hand out, and zero for every
+/// file made a dynamic linker take each library it opened for the program
+/// it had already loaded: glibc's `ld.so` compares `(st_dev, st_ino)` to
+/// find a file it has mapped once.  A hash of the absolute path is a number
+/// that differs between files and stays put for one.
+pub(super) fn inode_for(descriptor: usize, path: Option<usize>) -> u64 {
+    // FNV-1a, never zero.
+    let hash = resolved_name(descriptor, path).map_or(0, |name| {
+        name.bytes().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        })
+    });
+    hash.max(1)
+}
+
+/// The absolute path the file `descriptor` names, or the path at `path`
+/// under it.
+fn resolved_name(descriptor: usize, path: Option<usize>) -> Option<alloc::string::String> {
+    const AT_FDCWD: usize = -100isize as usize;
+    let pid = crate::scheduler::current_pid().unwrap_or(0);
+    match path {
+        None => crate::syscall::table::path_of(descriptor, Some(pid)),
+        Some(address) => {
+            let mut bytes = [0u8; abi::fs::MOUNT_PATH_MAX];
+            let text = read_user_cstr(address, &mut bytes)
+                .and_then(|length| core::str::from_utf8(&bytes[..length]).ok());
+            match text {
+                // `AT_EMPTY_PATH`: the descriptor's own file.
+                Some("") => crate::syscall::table::path_of(descriptor, Some(pid)),
+                Some(text) if !text.starts_with('/') && descriptor != AT_FDCWD => {
+                    crate::syscall::table::path_of(descriptor, Some(pid))
+                        .and_then(|base| fs::path::normalize_path(text, &base).ok())
+                }
+                Some(_) => linux_path(address),
+                None => None,
+            }
+        }
+    }
+}
+
+/// The access and modification times programs set with `utimensat`, by
+/// inode, each as seconds and nanoseconds.
+///
+/// The filesystems here keep no times, so a file nobody set reads as the
+/// epoch; one a program set reads back what it set, which is what `touch`
+/// and libc-test's `utime` check.
+static FILE_TIMES: spin::Mutex<alloc::collections::BTreeMap<u64, [(i64, u32); 2]>> =
+    spin::Mutex::new(alloc::collections::BTreeMap::new());
+
+/// The times set for `inode`, if any were.
+fn file_times(inode: u64) -> Option<[(i64, u32); 2]> {
+    FILE_TIMES.lock().get(&inode).copied()
+}
+
+/// Answer Linux `utimensat(dirfd, path, times, flags)`; a null `path` is
+/// `futimens` on `dirfd`.
+fn serve_utimensat(call: CallFrame) -> CallOutcome {
+    const UTIME_NOW: u64 = (1 << 30) - 1;
+    const UTIME_OMIT: u64 = (1 << 30) - 2;
+    let [descriptor, path, times, ..] = call.arguments;
+    if times != 0 && !crate::address_space::user_range(times, 32, false) {
+        return linux_error(abi::linux::EFAULT);
+    }
+    // `touch` sets the times first and creates the file only on `ENOENT`.
+    // A missing path under a file is `ENOTDIR`, which is what libc-test's
+    // `utime` asks of `/dev/null/invalid`.
+    if path != 0 {
+        let name = resolved_name(descriptor, Some(path));
+        if !name
+            .as_deref()
+            .is_some_and(crate::syscall::table::path_exists)
+        {
+            return linux_error(missing_error(name.as_deref()));
+        }
+    }
+    let inode = inode_for(descriptor, (path != 0).then_some(path));
+    let now =
+        crate::time::now(0).map_or((0, 0), |now| (now.seconds as i64, now.nanoseconds as u32));
+    let mut table = FILE_TIMES.lock();
+    let entry = table.entry(inode).or_insert([(0, 0); 2]);
+    for (index, slot) in entry.iter_mut().enumerate() {
+        if times == 0 {
+            *slot = now;
+            continue;
+        }
+        // SAFETY: both timespecs were admitted readable above.
+        let (seconds, nanoseconds) = unsafe {
+            (
+                core::ptr::read_unaligned((times + index * 16) as *const i64),
+                core::ptr::read_unaligned((times + index * 16 + 8) as *const u64),
+            )
+        };
+        *slot = match nanoseconds {
+            UTIME_OMIT => continue,
+            UTIME_NOW => now,
+            _ => (seconds, nanoseconds as u32),
+        };
+    }
+    CallOutcome::Return(0)
+}
+
+/// The errno for a name that does not exist: `ENOTDIR` when a component
+/// before the last is a file, `ENOENT` otherwise.
+fn missing_error(name: Option<&str>) -> usize {
+    let under_a_file = name.is_some_and(|name| {
+        name.match_indices('/').skip(1).any(|(end, _)| {
+            let prefix = &name[..end];
+            prefix == "/dev/null" || crate::syscall::table::path_is_directory(prefix) == Some(false)
+        })
+    });
+    if under_a_file {
+        abi::linux::ENOTDIR
+    } else {
+        abi::linux::ENOENT
+    }
+}
+
+/// The existing file a mode or owner call names, as its absolute path and
+/// whether it is a directory, or the errno that call answers.
+///
+/// `path` is `None` for the descriptor forms (`fchmod`, `fchown`), where a
+/// descriptor that names nothing is `EBADF`.
+fn named_file(
+    descriptor: usize,
+    path: Option<usize>,
+) -> Result<(alloc::string::String, bool), usize> {
+    if let Some(address) = path
+        && !crate::address_space::user_range(address, 1, false)
+    {
+        return Err(abi::linux::EFAULT);
+    }
+    let name = resolved_name(descriptor, path);
+    let Some(name) = name else {
+        return Err(if path.is_none() {
+            abi::linux::EBADF
+        } else {
+            abi::linux::ENOENT
+        });
+    };
+    match crate::syscall::table::path_is_directory(&name) {
+        Some(directory) => Ok((name, directory)),
+        None => Err(missing_error(Some(&name))),
+    }
+}
+
+/// Linux `fchmodat(dirfd, path, mode, flags)`; a `None` path is
+/// `fchmod(fd, mode)`.
+pub(super) fn serve_chmod(descriptor: usize, path: Option<usize>, mode: usize) -> CallOutcome {
+    match named_file(descriptor, path) {
+        Ok(_) => {
+            super::linux_modes::change_mode(inode_for(descriptor, path), mode as u32);
+            CallOutcome::Return(0)
+        }
+        Err(errno) => linux_error(errno),
+    }
+}
+
+/// Linux `fchownat(dirfd, path, uid, gid, flags)`; a `None` path is
+/// `fchown(fd, uid, gid)`.  The flags only say whether a link at `path` is
+/// followed, and the owner kept here is the name's either way.
+pub(super) fn serve_chown(
+    descriptor: usize,
+    path: Option<usize>,
+    uid: usize,
+    gid: usize,
+) -> CallOutcome {
+    match named_file(descriptor, path) {
+        Ok((_, directory)) => {
+            super::linux_modes::change_owner(
+                inode_for(descriptor, path),
+                uid as u32,
+                gid as u32,
+                directory,
+            );
+            CallOutcome::Return(0)
+        }
+        Err(errno) => linux_error(errno),
+    }
+}
+
+/// The Linux `st_mode` for a native kind and the bits kept for the file.
+fn linux_mode(kind: usize, attributes: super::linux_modes::Attributes) -> u32 {
+    let format = match kind {
+        abi::fs::FILE_KIND_DIRECTORY => 0o040_000,
+        abi::fs::FILE_KIND_SYMLINK => 0o120_000,
+        _ => 0o100_000,
+    };
+    format | attributes.bits
 }
 
 /// The length of Linux `struct statx`.
@@ -931,21 +1575,33 @@ const STATX_BYTES: usize = 256;
 ///
 /// `stx_mask` names only the fields filled here, so a caller can tell a zero
 /// time from a time this kernel does not record.
-fn statx_record(kind: usize, size: usize) -> [u8; STATX_BYTES] {
-    // STATX_TYPE | STATX_MODE | STATX_NLINK | STATX_SIZE | STATX_BLOCKS.
-    const FILLED: u32 = 0x1 | 0x2 | 0x4 | 0x200 | 0x400;
-    let mode: u16 = if kind == abi::fs::FILE_KIND_DIRECTORY {
-        0o040_755
-    } else {
-        0o100_644
-    };
+fn statx_record(kind: usize, size: usize, inode: u64) -> [u8; STATX_BYTES] {
+    // STATX_TYPE | STATX_MODE | STATX_NLINK | STATX_UID | STATX_GID |
+    // STATX_INO | STATX_SIZE | STATX_BLOCKS.
+    const FILLED: u32 = 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x100 | 0x200 | 0x400;
+    let attributes = super::linux_modes::attributes(inode);
+    let mode = linux_mode(kind, attributes) as u16;
     let mut record = [0u8; STATX_BYTES];
+    record[20..24].copy_from_slice(&attributes.uid.to_le_bytes());
+    record[24..28].copy_from_slice(&attributes.gid.to_le_bytes());
     record[0..4].copy_from_slice(&FILLED.to_le_bytes());
     record[4..8].copy_from_slice(&4096u32.to_le_bytes()); // stx_blksize
     record[16..20].copy_from_slice(&1u32.to_le_bytes()); // stx_nlink
     record[28..30].copy_from_slice(&mode.to_le_bytes());
+    record[32..40].copy_from_slice(&inode.to_le_bytes());
     record[40..48].copy_from_slice(&(size as u64).to_le_bytes());
+    // stx_dev_major, beside the one device every stat names.
+    record[136..140].copy_from_slice(&1u32.to_le_bytes());
     record[48..56].copy_from_slice(&(size.div_ceil(512) as u64).to_le_bytes());
+    // stx_atime, stx_ctime and stx_mtime, with STATX_ATIME | STATX_CTIME |
+    // STATX_MTIME, where a program set them.
+    if let Some([access, modify]) = file_times(inode) {
+        for (offset, (seconds, nanoseconds)) in [(64, access), (96, modify), (112, modify)] {
+            record[offset..offset + 8].copy_from_slice(&seconds.to_le_bytes());
+            record[offset + 8..offset + 12].copy_from_slice(&nanoseconds.to_le_bytes());
+        }
+        record[0..4].copy_from_slice(&(FILLED | 0x20 | 0x40 | 0x80).to_le_bytes());
+    }
     record
 }
 
@@ -966,6 +1622,29 @@ fn serve_statx(call: CallFrame, frame: &mut arch::Context, native: NativeServe) 
     }
     // SAFETY: the byte was admitted readable in this task's window above.
     let empty = unsafe { core::ptr::read_volatile(path as *const u8) } == 0;
+    let inode = inode_for(descriptor, Some(path));
+    // `/dev/null` has no node: it answers as the character device 1:3, as
+    // `serve_stat` does.  loongarch64's libcs reach `stat` through here.
+    #[cfg(target_os = "none")]
+    let null = if empty {
+        super::linux_calls::is_null(crate::scheduler::current_pid().unwrap_or(0), descriptor)
+    } else {
+        super::linux_calls::names_null(path)
+    };
+    #[cfg(not(target_os = "none"))]
+    let null = false;
+    if null {
+        let mut record = statx_record(abi::fs::FILE_KIND_FILE, 0, inode);
+        // STATX_TYPE | STATX_MODE | STATX_NLINK | STATX_INO.
+        record[0..4].copy_from_slice(&0x107u32.to_le_bytes());
+        record[28..30].copy_from_slice(&0o020_666u16.to_le_bytes());
+        // stx_rdev_major and stx_rdev_minor.
+        record[128..132].copy_from_slice(&1u32.to_le_bytes());
+        record[132..136].copy_from_slice(&3u32.to_le_bytes());
+        // SAFETY: the whole record was admitted writable above.
+        unsafe { core::ptr::copy_nonoverlapping(record.as_ptr(), buffer as *mut u8, STATX_BYTES) };
+        return CallOutcome::Return(0);
+    }
     let (number, arguments) = if empty {
         if flags & abi::linux::AT_EMPTY_PATH == 0 {
             return linux_error(abi::linux::ENOENT);
@@ -993,7 +1672,7 @@ fn serve_statx(call: CallFrame, frame: &mut arch::Context, native: NativeServe) 
             unsafe {
                 let kind = core::ptr::read_unaligned(buffer as *const usize);
                 let size = core::ptr::read_unaligned((buffer + 8) as *const usize);
-                let record = statx_record(kind, size);
+                let record = statx_record(kind, size, inode);
                 core::ptr::copy_nonoverlapping(record.as_ptr(), buffer as *mut u8, STATX_BYTES);
             }
             CallOutcome::Return(0)
@@ -1010,50 +1689,197 @@ fn serve_statx(call: CallFrame, frame: &mut arch::Context, native: NativeServe) 
 /// permission checks and its data path, and answers a Linux program with a
 /// readable mapping of the bytes it asked for.
 fn serve_mmap(call: CallFrame, frame: &mut arch::Context, native: NativeServe) -> CallOutcome {
-    const MAP_ANONYMOUS: usize = 0x20;
-    const MAP_PRIVATE: usize = 0x02;
-    const NO_FD: usize = usize::MAX;
+    const MAP_FIXED: usize = 0x10;
+    const MAP_SHARED: usize = 0x01;
+    use abi::memory::MAP_ANONYMOUS;
+    use abi::memory::MAP_PRIVATE;
+    use abi::memory::PROT_EXEC;
+    use abi::memory::PROT_READ;
+    use abi::memory::PROT_WRITE;
 
-    let a = call.arguments;
-    let anonymous = a[3] & MAP_ANONYMOUS != 0 || a[4] == NO_FD;
-    if anonymous {
-        let translated = reshape(abi::linux::MMAP, SyscallNumber::Mmap, call);
-        return translate_outcome(native(translated, frame));
-    }
-    // A file mapping asks for a fresh range; a fixed hint needs the file's
-    // pages placed at an address the kernel does not choose, which is a
-    // different operation from the one the native mapper provides.
-    if a[0] != 0 || a[1] == 0 {
+    let [hint, length, protection, flags, descriptor, offset] = call.arguments;
+    if length == 0 {
         return linux_error(abi::linux::EINVAL);
     }
-    let mapping = CallFrame {
-        number: SyscallNumber::Mmap as usize,
-        arguments: [0, a[1], a[2], MAP_ANONYMOUS | MAP_PRIVATE, 0, 0],
-        resume: call.resume,
-    };
-    match native(mapping, frame) {
-        CallOutcome::Return(address) if !abi::syscall::is_error_status(address) => {
-            let read = CallFrame {
-                number: SyscallNumber::Read as usize,
-                arguments: [a[4], a[5], address, a[1], 0, 0],
-                resume: call.resume,
-            };
-            match native(read, frame) {
-                CallOutcome::Return(count) if !abi::syscall::is_error_status(count) => {
-                    CallOutcome::Return(address)
-                }
-                other => {
-                    let unmap = CallFrame {
-                        number: SyscallNumber::Munmap as usize,
-                        arguments: [address, a[1], 0, 0, 0, 0],
-                        resume: call.resume,
-                    };
-                    let _ = native(unmap, frame);
-                    translate_outcome(other)
-                }
+    // `-1` as an `int` or as a word: either is "no file".
+    let anonymous = flags & MAP_ANONYMOUS != 0 || descriptor as u32 == u32::MAX;
+    let writable = protection & PROT_WRITE != 0;
+    let executable = protection & PROT_EXEC != 0;
+    // An anonymous `PROT_NONE` range is a reservation: no frames, and the
+    // `mprotect` that follows maps what it opens.  glibc reserves this way
+    // for every thread's stack and every thread arena's heap.
+    #[cfg(target_os = "none")]
+    if anonymous && protection == 0 {
+        return match crate::scheduler::reserve_current(
+            crate::per_cpu::current_slot(),
+            hint,
+            length,
+            flags & MAP_FIXED != 0 && hint != 0,
+        ) {
+            Some(base) => CallOutcome::Return(base),
+            None => linux_error(abi::linux::ENOMEM),
+        };
+    }
+    // A shared mapping is a private shared-memory region of its own, so a
+    // forked child and its parent keep seeing one another's writes: LTP's
+    // test library counts results in such a page.  A space whose attach
+    // record is full gets the private mapping below instead.
+    #[cfg(target_os = "none")]
+    if flags & 0x03 == MAP_SHARED
+        && flags & MAP_FIXED == 0
+        && let Some(base) =
+            map_shared_region(length, writable || !anonymous, executable && !writable)
+    {
+        if !anonymous {
+            fill_from_file(call, frame, native, base, length);
+        }
+        return CallOutcome::Return(base);
+    }
+    // A file's bytes are written into the pages after they are mapped, so
+    // they start writable and lose what the caller did not ask for after.
+    let fill_writable = writable || !anonymous || protection == 0;
+    let fill_executable = executable && !fill_writable;
+
+    // The pages.  `MAP_FIXED` names the address and replaces what is there,
+    // which the native call cannot express: its hint is advice, and it is
+    // refused over pages already mapped.  Everything else is the native call.
+    let base = if flags & MAP_FIXED != 0 && hint != 0 {
+        #[cfg(target_os = "none")]
+        {
+            match crate::scheduler::map_fixed_current(
+                crate::per_cpu::current_slot(),
+                hint,
+                length,
+                fill_writable,
+                fill_executable,
+            ) {
+                Some(base) => base,
+                None => return linux_error(abi::linux::ENOMEM),
             }
         }
-        other => translate_outcome(other),
+        #[cfg(not(target_os = "none"))]
+        {
+            return linux_error(abi::linux::ENOSYS);
+        }
+    } else {
+        let mut native_protection = PROT_READ;
+        if fill_writable {
+            native_protection |= PROT_WRITE;
+        }
+        if fill_executable {
+            native_protection |= PROT_EXEC;
+        }
+        let mapping = CallFrame {
+            number: SyscallNumber::Mmap as usize,
+            arguments: [
+                hint,
+                length,
+                native_protection,
+                MAP_ANONYMOUS | MAP_PRIVATE,
+                0,
+                0,
+            ],
+            resume: call.resume,
+        };
+        match native(mapping, frame) {
+            CallOutcome::Return(address) if !abi::syscall::is_error_status(address) => address,
+            other => return translate_outcome(other),
+        }
+    };
+    if anonymous {
+        return CallOutcome::Return(base);
+    }
+
+    // A file mapping is a private copy of the file's bytes from `offset`,
+    // read through the native `Read` so the file's own checks apply; past
+    // the end of the file the pages stay zero, as Linux's do.
+    // A read may answer less than it was asked for; the loop ends at the
+    // file's end or the mapping's.
+    let mut filled = 0;
+    while filled < length {
+        let read = CallFrame {
+            number: SyscallNumber::Read as usize,
+            arguments: [
+                descriptor,
+                offset + filled,
+                base + filled,
+                length - filled,
+                0,
+                0,
+            ],
+            resume: call.resume,
+        };
+        match native(read, frame) {
+            CallOutcome::Return(0) => break,
+            CallOutcome::Return(count) if !abi::syscall::is_error_status(count) => filled += count,
+            other => {
+                let unmap = CallFrame {
+                    number: SyscallNumber::Munmap as usize,
+                    arguments: [base, length, 0, 0, 0, 0],
+                    resume: call.resume,
+                };
+                let _ = native(unmap, frame);
+                return translate_outcome(other);
+            }
+        }
+    }
+    #[cfg(target_os = "none")]
+    if !writable || executable {
+        let _ = crate::scheduler::protect_current(
+            crate::per_cpu::current_slot(),
+            base,
+            length,
+            writable,
+            executable,
+        );
+    }
+    CallOutcome::Return(base)
+}
+
+/// Map a new shared region of `length` bytes into the running process.
+///
+/// The region is marked for removal at once, so the last unmap or exit that
+/// drops it gives its frames back.  `None` when there was no room for it.
+#[cfg(target_os = "none")]
+fn map_shared_region(length: usize, writable: bool, executable: bool) -> Option<usize> {
+    let identifier = crate::shm::target::next_private();
+    crate::shm::target::create(identifier, length)?;
+    let attached = crate::shm::target::attach(identifier, writable, executable).ok();
+    let _ = crate::shm::target::mark(identifier);
+    attached
+}
+
+/// Copy a file's bytes from the call's offset into a shared mapping, up to
+/// the file's end or the mapping's; what is past the end stays zero.
+#[cfg(target_os = "none")]
+fn fill_from_file(
+    call: CallFrame,
+    frame: &mut arch::Context,
+    native: NativeServe,
+    base: usize,
+    length: usize,
+) {
+    let [_, _, _, _, descriptor, offset] = call.arguments;
+    let mut filled = 0;
+    while filled < length {
+        let read = CallFrame {
+            number: SyscallNumber::Read as usize,
+            arguments: [
+                descriptor,
+                offset + filled,
+                base + filled,
+                length - filled,
+                0,
+                0,
+            ],
+            resume: call.resume,
+        };
+        match native(read, frame) {
+            CallOutcome::Return(count) if count != 0 && !abi::syscall::is_error_status(count) => {
+                filled += count
+            }
+            _ => break,
+        }
     }
 }
 
@@ -1063,6 +1889,11 @@ fn serve_mmap(call: CallFrame, frame: &mut arch::Context, native: NativeServe) -
 /// plain zero on success and a negative errno on failure.  Translate the
 /// success word, leaving the error path to the shared decoder.
 fn serve_munmap(call: CallFrame, frame: &mut arch::Context, native: NativeServe) -> CallOutcome {
+    // A shared mapping goes whole, as the region it is.
+    #[cfg(target_os = "none")]
+    if crate::shm::target::detach(call.arguments[0]) {
+        return CallOutcome::Return(0);
+    }
     let native_call = CallFrame {
         number: SyscallNumber::Munmap as usize,
         arguments: [call.arguments[0], call.arguments[1], 0, 0, 0, 0],
@@ -1082,6 +1913,27 @@ use syscall::SyscallNumber;
 mod tests {
     use super::*;
 
+    /// A script's first line names its interpreter and at most one argument;
+    /// a text file without `#!` runs under the shell, and a binary not at all.
+    #[test]
+    fn a_script_head_names_its_interpreter() {
+        let own = |text: &str| alloc::string::String::from(text);
+        assert_eq!(
+            parse_script_head(b"#!/bin/busybox sh\n\necho"),
+            Some((own("/bin/busybox"), Some(own("sh"))))
+        );
+        assert_eq!(
+            parse_script_head(b"#! /bin/sh\n"),
+            Some((own("/bin/sh"), None))
+        );
+        assert_eq!(
+            parse_script_head(b"./runtest.exe -w entry"),
+            Some((own("/bin/sh"), None))
+        );
+        assert_eq!(parse_script_head(b"\x7fELF\x02\x01\x01\x00"), None);
+        assert_eq!(parse_script_head(b""), None);
+    }
+
     /// A native error word becomes its Linux errno, encoded the way a Linux
     /// program decodes a negative return.
     #[test]
@@ -1089,7 +1941,9 @@ mod tests {
         match translate_outcome(CallOutcome::Return(abi::syscall::encode_error(
             abi::Error::NotFound,
         ))) {
-            CallOutcome::Return(value) => assert_eq!(value, usize::MAX - abi::linux::ENOENT),
+            CallOutcome::Return(value) => {
+                assert_eq!(value, 0usize.wrapping_sub(abi::linux::ENOENT))
+            }
             _ => panic!("an error came back as an exit"),
         }
     }
@@ -1105,13 +1959,14 @@ mod tests {
     /// The offsets a loongarch64 libc reads its `fstat` answer from.
     #[test]
     fn a_statx_record_has_the_linux_layout() {
-        let file = statx_record(abi::fs::FILE_KIND_DIRECTORY + 1, 1025);
-        assert_eq!(file[0..4], 0x607u32.to_le_bytes());
+        let file = statx_record(abi::fs::FILE_KIND_DIRECTORY + 1, 1025, 77);
+        assert_eq!(file[0..4], 0x71fu32.to_le_bytes());
+        assert_eq!(file[32..40], 77u64.to_le_bytes());
         assert_eq!(file[16..20], 1u32.to_le_bytes());
-        assert_eq!(file[28..30], 0o100_644u16.to_le_bytes());
+        assert_eq!(file[28..30], 0o100_755u16.to_le_bytes());
         assert_eq!(file[40..48], 1025u64.to_le_bytes());
         assert_eq!(file[48..56], 3u64.to_le_bytes());
-        let directory = statx_record(abi::fs::FILE_KIND_DIRECTORY, 0);
+        let directory = statx_record(abi::fs::FILE_KIND_DIRECTORY, 0, 1);
         assert_eq!(directory[28..30], 0o040_755u16.to_le_bytes());
     }
 

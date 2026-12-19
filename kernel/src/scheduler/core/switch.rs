@@ -167,6 +167,15 @@ impl Scheduler {
                 // still wakes waiters; what it does not do is answer a
                 // question about a process.
                 let main_thread = task.tid == task.pid;
+                // Nobody waits for a thread: Linux reaps one at its exit, and
+                // `wait4` here matches only a process's first thread.  Marked
+                // reported, its slot is free for the next task; unmarked,
+                // every thread a program ever made stayed in the table, and
+                // each tick and switch walked them all.  libc-bench's thread
+                // benchmarks slowed to a thread every tenth of a second.
+                if !main_thread {
+                    task.status_reported = true;
+                }
                 if main_thread {
                     self.exited += 1;
                     if let Some(status) = status {
@@ -479,6 +488,29 @@ impl Scheduler {
             .filter(|index| *index < self.tasks.len());
         let start = held.map(|index| index + 1).unwrap_or(0);
 
+        // A runnable task with a real-time priority goes ahead of every task
+        // without one, the highest priority first and the rotation between
+        // equals.  Placement is not asked: a real-time task waits for no
+        // warmer CPU, which is the point of the priority.
+        let mut chosen: Option<(u8, usize)> = None;
+        for offset in 0..self.tasks.len() {
+            let candidate = (start + offset) % self.tasks.len();
+            let task = &self.tasks[candidate];
+            let priority = task.realtime.1;
+            if priority == 0
+                || chosen.is_some_and(|(best, _)| best >= priority)
+                || task.state != State::Runnable
+                || self.is_running_elsewhere(cpu, candidate)
+                || !Self::may_run_on(task, cpu)
+            {
+                continue;
+            }
+            chosen = Some((priority, candidate));
+        }
+        if let Some((_, candidate)) = chosen {
+            return Some(candidate);
+        }
+
         // Two scans of the same rotation, and the difference between them is
         // the whole placement rule.
         //
@@ -642,6 +674,38 @@ mod tests {
 
         let chosen = scheduler.next_runnable(0).expect("the task is runnable");
         assert_eq!(chosen, 0, "an idle CPU refused the only runnable task");
+    }
+
+    /// A runnable real-time task goes ahead of the rotation, the higher
+    /// priority first, and a blocked one does not hold the CPU.
+    #[test]
+    fn a_real_time_task_goes_first() {
+        let mut scheduler = Scheduler::new();
+        scheduler.add(Task::without_space("ordinary"));
+        scheduler.add(Task::without_space("low"));
+        scheduler.add(Task::without_space("high"));
+        scheduler.tasks[1].realtime = (1, 10);
+        scheduler.tasks[2].realtime = (1, 99);
+        scheduler.assign(0, usize::MAX);
+        assert_eq!(
+            scheduler.next_runnable(0),
+            Some(2),
+            "the higher priority waited"
+        );
+
+        scheduler.tasks[2].state = crate::scheduler::task::State::Blocked;
+        assert_eq!(
+            scheduler.next_runnable(0),
+            Some(1),
+            "a blocked task was chosen"
+        );
+
+        scheduler.tasks[1].state = crate::scheduler::task::State::Blocked;
+        assert_eq!(
+            scheduler.next_runnable(0),
+            Some(0),
+            "the rotation lost its task"
+        );
     }
 
     /// A placement that took a task back is recorded, and a steal is not.

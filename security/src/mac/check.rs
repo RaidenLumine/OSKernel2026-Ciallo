@@ -44,6 +44,10 @@ pub fn object_type_for_path(normalized: &str) -> MacType {
         MAC_TYPE_APPS
     } else if path_is_exact_or_child_of(normalized, "/data") {
         MAC_TYPE_USER
+    } else if path_is_exact_or_child_of(normalized, "/dev/shm") {
+        // POSIX shared memory is a scratch tmpfs, not a device: programs
+        // create and remove files in it as they do under `/tmp`.
+        MAC_TYPE_TMP
     } else if path_is_exact_or_child_of(normalized, "/dev") {
         MAC_TYPE_DEVICE
     } else if path_is_exact_or_child_of(normalized, "/tmp") {

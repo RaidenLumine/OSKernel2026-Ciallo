@@ -8,16 +8,18 @@
 //! is armed by the code that is about to enter a program, which is the last
 //! moment a tick is wanted rather than a tax.
 
-/// How long a time slice is, in microseconds.
+/// How long a time slice is, in microseconds: a millisecond, Linux's
+/// `HZ=1000`.
 ///
-/// A hundred microseconds at about a gigahertz is a hundred thousand ticks,
-/// which is long enough that a program gets work done between ticks and short
-/// enough that three programs interleave visibly in a log even under an
-/// emulator whose trap cost dwarfs the work.  The number is set by that
-/// measurement and not by a scheduler weighing anything, because this kernel
-/// has no load to weigh.
+/// It was a hundred microseconds, chosen so that three programs interleaved
+/// visibly in a log.  Under QEMU a tick (the firmware call that re-arms the
+/// timer, the sleepers' scan, the switch) costs about as much as that, so a
+/// loaded machine spent most of its time on its own clock: lmbench measured
+/// a `getppid` at 208 microseconds, and 12 with this slice.  A sleep still
+/// ends at the tick after its deadline, so a millisecond is also the
+/// granularity a `nanosleep` gets.
 #[cfg(target_os = "none")]
-pub const TIME_SLICE_US: u64 = 100;
+pub const TIME_SLICE_US: u64 = 1000;
 
 /// How many times the timer has fired.
 pub static TIMER_TICKS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);

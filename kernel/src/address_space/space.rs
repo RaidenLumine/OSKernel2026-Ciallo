@@ -56,9 +56,9 @@ pub const USER_BASE: usize = 0x80_0000_0000;
 
 /// The most frames one loaded image may occupy, plus its stack.
 ///
-/// The loader's budget, not the space's: `MAX_IMAGE_BYTES` is a quarter of the
-/// boot disk and admits a 64-page image, and one slot past the pages is the
-/// stack the exec path adds.  It is derived rather than written down because
+/// The loader's budget, not the space's: `MAX_IMAGE_BYTES` admits a
+/// 4096-page image, and one slot past the pages is the stack the exec path
+/// adds.  It is derived rather than written down because
 /// the two have to agree and they did not once, a legal 64 KiB program was
 /// refused by a bound whose own documentation described a smaller thing.
 ///
@@ -74,11 +74,11 @@ pub const MAX_IMAGE_FRAMES: usize = crate::loader::MAX_IMAGE_BYTES / paging::PAG
 /// bounding the total by what an image may weigh would have refused a program
 /// a heap the moment its image was large.
 ///
-/// 4096 pages is 16 MiB per process, which is a bound this kernel states
-/// rather than one it discovers: the free pool on the smallest machine is
-/// 64 MiB, so four processes may each hold a sixteenth of it and the boot's
-/// own test still has room.
-pub const MAX_OWNED_FRAMES: usize = 4096;
+/// 65536 pages is 256 MiB per process, a bound this kernel states rather
+/// than one it discovers.  The contest machine has 1 GiB, and one static
+/// test program is up to 8.4 MiB of image before its heap; the boot's own
+/// smaller machines refuse a page the pool lacks before this bound is near.
+pub const MAX_OWNED_FRAMES: usize = 65536;
 
 /// A program's address space: a root of its own, sharing the kernel's entry 0.
 ///
@@ -124,6 +124,38 @@ pub struct AddressSpace {
     /// Zero means "no reservation has been made", which is resolved against
     /// the window's end on the first one.
     map_cursor: usize,
+    /// Ranges a program reserved with no access, `(base, length)`, page
+    /// aligned: Linux `mmap` with `PROT_NONE`.
+    ///
+    /// Nothing is mapped there and no frame is spent: glibc reserves twice
+    /// its 64 MiB arena for every thread's heap and makes pages usable one
+    /// `mprotect` at a time, and frames behind the whole reservation would
+    /// cost more memory than the machine has.  A reserved page counts as
+    /// taken wherever placement asks, so no other mapping lands in it, and
+    /// [`Self::grant_reserved`] opens pages for a later `mprotect`.
+    reserved: alloc::vec::Vec<(usize, usize)>,
+    /// Reserved ranges a later `mprotect` opened, `(base, length, writable,
+    /// executable)`: a page in one is mapped by the first touch, from a fault
+    /// or from a call that names it, not by the `mprotect`.
+    ///
+    /// glibc makes every thread's 8 MiB stack this way, a `PROT_NONE` map and
+    /// one `mprotect` over all of it.  Frames behind the whole stack at the
+    /// `mprotect` ran the machine out of memory after a few dozen threads,
+    /// and `pthread_create` failed: libc-bench's thread benchmarks then
+    /// joined a thread that did not exist and waited for ever.  Only a page
+    /// that is still reserved is filled, so a range `munmap` took back is not
+    /// answered from here even before [`Self::forget_reserved`] cuts it.
+    granted: alloc::vec::Vec<(usize, usize, bool, bool)>,
+    /// Ranges `munmap` freed above the cursor, `(base, length)`: where a
+    /// reservation goes once the window below the cursor is spent.
+    ///
+    /// The cursor comes back up only over the freed pages right above it.
+    /// glibc keeps a few thread stacks cached and frees the rest, so the
+    /// freed ones sit between live ones; libc-bench's thread benchmarks
+    /// walked the cursor through the whole window that way, holding a few
+    /// stacks, and the next `mmap` was refused.  A hole is a hint: it is
+    /// checked page by page before it is used.
+    holes: alloc::vec::Vec<(usize, usize)>,
     /// This program's window, as the exec path placed it: the lowest address a
     /// mapping may take, and one past the highest.
     ///
@@ -151,6 +183,17 @@ pub struct AddressSpace {
     /// pool until it has.  Only the scheduler knows whether there is such a
     /// thread, so the frames wait here for it to take them.
     retired: alloc::vec::Vec<usize>,
+    /// The tables this space copied to map below [`USER_BASE`]: each one's
+    /// frame, whether it is a leaf table, and the first address it covers.
+    ///
+    /// Empty for a space whose pages all live in the user window, which is
+    /// every space but a program linked at a fixed low address.  Such a
+    /// program's path through root entry 0 is private: every table on it is a
+    /// copy of the kernel's, with the kernel's entries carried over, so the
+    /// identity map still answers everywhere the program did not map.  The
+    /// tables off that path are still the kernel's and are never freed here.
+    /// See [`super::LOW_USER`].
+    low_tables: alloc::vec::Vec<(usize, bool, usize)>,
 }
 
 /// How many shared regions one space may have mapped at once.
@@ -192,7 +235,7 @@ impl AddressSpace {
         // address below 512 GiB translates identically in both spaces.
         program_root.set_entry(0, tables.root.entry(0));
 
-        Some(AddressSpace {
+        let mut space = AddressSpace {
             root,
             // Depth zero.  Not `with_capacity`: allocating 520 bytes here
             // would be a heap allocation for every space, at the one moment
@@ -200,10 +243,60 @@ impl AddressSpace {
             frames: alloc::vec::Vec::new(),
             brk: 0,
             map_cursor: 0,
+            reserved: alloc::vec::Vec::new(),
+            granted: alloc::vec::Vec::new(),
+            holes: alloc::vec::Vec::new(),
             window: (0, 0),
             attaches: [const { None }; MAX_SHARED_ATTACHES],
             retired: alloc::vec::Vec::new(),
-        })
+            low_tables: alloc::vec::Vec::new(),
+        };
+        if !space.hide_identity_ram(tables) {
+            for (frame, _, _) in &space.low_tables {
+                let _ = tables.frames.deallocate(*frame as *mut u8, 1);
+            }
+            let _ = tables.frames.deallocate(root as *mut u8, 1);
+            return None;
+        }
+        Some(space)
+    }
+
+    /// Take the identity map's RAM out of a program's view, where the machine
+    /// says a program must not see it: [`arch::HIDDEN_IDENTITY_GIB_SLOTS`]
+    /// says why on the machine that does.
+    ///
+    /// The two tables on the path to address zero become this space's copies,
+    /// as a low mapping makes them, and the named slots in the copies are
+    /// cleared.  A machine that names no slots keeps sharing the kernel's
+    /// tables and this allocates nothing.
+    fn hide_identity_ram(&mut self, tables: &mut Tables) -> bool {
+        let high = arch::HIDDEN_IDENTITY_GIB_SLOTS;
+        let low = arch::HIDDEN_IDENTITY_2MIB_SLOTS;
+        if high.is_empty() && low.is_empty() {
+            return true;
+        }
+        // SAFETY: `self.root` is the root frame `new` just filled.
+        let root = unsafe { &*(self.root as *const PageTable) };
+        let Some(second) = self.private_table(tables, root, Level::Root, Level::Root, 0, false)
+        else {
+            return false;
+        };
+        // SAFETY: a table this space just made.
+        let second_table = unsafe { &*(second as *const PageTable) };
+        let Some(third) =
+            self.private_table(tables, second_table, Level::Second, Level::Root, 0, false)
+        else {
+            return false;
+        };
+        // SAFETY: as above, one level down.
+        let third_table = unsafe { &*(third as *const PageTable) };
+        for slot in high {
+            second_table.set_entry(slot, 0);
+        }
+        for slot in low {
+            third_table.set_entry(slot, 0);
+        }
+        true
     }
 
     /// The root table's address, which is what `TTBR0_EL1` takes.
@@ -264,11 +357,17 @@ impl AddressSpace {
         physical: usize,
         permissions: Permissions,
     ) -> bool {
-        if virtual_address < USER_BASE || !virtual_address.is_multiple_of(GRANULE) {
+        if !virtual_address.is_multiple_of(GRANULE) || !permissions.user {
             return false;
         }
-        if !permissions.user {
-            return false;
+        if virtual_address < USER_BASE {
+            if !super::is_low_user_range(virtual_address, GRANULE) {
+                return false;
+            }
+            let mut guard = TABLES.lock();
+            // SAFETY: the caller's contract, unchanged: an aligned address in
+            // the low range this space may take, and a live frame.
+            return unsafe { self.map_low(&mut guard, virtual_address, physical, permissions) };
         }
         let mut guard = TABLES.lock();
         let tables = &mut *guard;
@@ -312,6 +411,154 @@ impl AddressSpace {
         true
     }
 
+    /// Map one page below [`USER_BASE`], copying the kernel's tables on the
+    /// way down.
+    ///
+    /// Root entry 0 and the two tables under it on this address's path are
+    /// made private the first time this space maps there: each copy holds the
+    /// kernel's entries, so every other address still translates exactly as
+    /// it does in the kernel's own root.  Only the leaf entry this call writes
+    /// differs, and it carries the user bit, which no identity entry does.
+    ///
+    /// # Safety
+    ///
+    /// `virtual_address` is page-aligned and inside [`super::LOW_USER`], and
+    /// `physical` is a live frame.  The space is not installed on any CPU, or
+    /// the caller flushes every CPU that runs it.
+    unsafe fn map_low(
+        &mut self,
+        tables: &mut Tables,
+        virtual_address: usize,
+        physical: usize,
+        permissions: Permissions,
+    ) -> bool {
+        // SAFETY: `self.root` is this space's live root frame.
+        let root = unsafe { &*(self.root as *const PageTable) };
+        // The encoding level per slot is the one `map_page_with` and
+        // `walk_or_create` use for the same slots in the user window.
+        let Some(second) = self.private_table(
+            tables,
+            root,
+            Level::Root,
+            Level::Root,
+            virtual_address,
+            false,
+        ) else {
+            return false;
+        };
+        // SAFETY: a table this space just made or found among its own copies.
+        let second_table = unsafe { &*(second as *const PageTable) };
+        let Some(third) = self.private_table(
+            tables,
+            second_table,
+            Level::Second,
+            Level::Root,
+            virtual_address,
+            false,
+        ) else {
+            return false;
+        };
+        // SAFETY: as above, one level down.
+        let third_table = unsafe { &*(third as *const PageTable) };
+        let Some(leaf) = self.private_table(
+            tables,
+            third_table,
+            Level::Third,
+            Level::Third,
+            virtual_address,
+            true,
+        ) else {
+            return false;
+        };
+        // SAFETY: as above, the table whose entries are pages.
+        let leaf_table = unsafe { &*(leaf as *const PageTable) };
+        leaf_table.set_entry(
+            index(Level::Leaf, virtual_address),
+            encode(Entry::page(physical, permissions), Level::Leaf),
+        );
+        arch::flush_translation();
+        true
+    }
+
+    /// The private table under `parent`'s slot for `virtual_address`, made by
+    /// copying the kernel's table there when this space has none yet.
+    ///
+    /// `level` is the parent's level, which is how its slot is decoded, and
+    /// `encode_level` is how the new entry is written.  A block entry in the
+    /// slot is refused: the identity map is built of 4 KiB pages, so a block
+    /// there would be a mapping this walk does not understand.
+    fn private_table(
+        &mut self,
+        tables: &mut Tables,
+        parent: &PageTable,
+        level: Level,
+        encode_level: Level,
+        virtual_address: usize,
+        leaf_table: bool,
+    ) -> Option<usize> {
+        let slot = index(level, virtual_address);
+        let word = parent.entry(slot);
+        let source = if word == 0 {
+            None
+        } else {
+            let entry = arch::paging::decode(word, level);
+            if !entry.present || entry.is_leaf {
+                return None;
+            }
+            if self.low_tables.iter().any(|table| table.0 == entry.address) {
+                return Some(entry.address);
+            }
+            Some(entry.address)
+        };
+        let frame = tables.frames.allocate(1)?;
+        if frame.is_null() {
+            return None;
+        }
+        let created = frame as usize;
+        if let Some(source) = source {
+            // SAFETY: `source` is a table the kernel's walk reached, and
+            // `created` is a whole page the pool just handed out; both are
+            // exactly one `PageTable`.
+            let (from, to) = unsafe {
+                (
+                    &*(source as *const PageTable),
+                    &*(created as *const PageTable),
+                )
+            };
+            for entry in 0..paging::ENTRIES_PER_TABLE {
+                to.set_entry(entry, from.entry(entry));
+            }
+        }
+        let base = virtual_address & !((1usize << level.shift()) - 1);
+        self.low_tables.push((created, leaf_table, base));
+        parent.set_entry(slot, encode(Entry::user_table(created), encode_level));
+        Some(created)
+    }
+
+    /// The pages this space maps below [`USER_BASE`], as `(address, entry)`.
+    ///
+    /// Only user entries are answered: a private leaf table also carries the
+    /// kernel's identity entries it was copied from, and those are not the
+    /// program's.
+    fn low_pages(&self) -> impl Iterator<Item = (usize, Entry)> + '_ {
+        self.low_tables
+            .iter()
+            .filter(|table| table.1)
+            .flat_map(|&(frame, _, base)| {
+                // SAFETY: a leaf table this space made and has not freed.
+                let table = unsafe { &*(frame as *const PageTable) };
+                (0..paging::ENTRIES_PER_TABLE).filter_map(move |slot| {
+                    let word = table.entry(slot);
+                    if word == 0 {
+                        return None;
+                    }
+                    let entry = arch::paging::decode(word, Level::Leaf);
+                    (entry.present && entry.is_leaf && entry.permissions.user)
+                        .then_some((base + slot * GRANULE, entry))
+                })
+            })
+    }
+
     /// Remove the mapping at `virtual_address`, answering the frame it named.
     ///
     /// `None` when nothing was mapped there, which is not an error: a program
@@ -343,7 +590,11 @@ impl AddressSpace {
     /// frame that was returned, and with it the decision about when it may be
     /// freed, which is not before every CPU that could reach it has flushed.
     pub unsafe fn unmap_page(&mut self, virtual_address: usize) -> Option<usize> {
-        if virtual_address < USER_BASE || !virtual_address.is_multiple_of(GRANULE) {
+        if !virtual_address.is_multiple_of(GRANULE) {
+            return None;
+        }
+        let low = virtual_address < USER_BASE;
+        if low && !super::is_low_user_range(virtual_address, GRANULE) {
             return None;
         }
         let mut guard = TABLES.lock();
@@ -377,6 +628,11 @@ impl AddressSpace {
             }
             let entry = arch::paging::decode(word, level);
             if level == Level::Leaf {
+                if low && !entry.permissions.user {
+                    // An identity entry the private table was copied with:
+                    // the kernel's page, not one this space mapped.
+                    return None;
+                }
                 // The write the whole function exists for.  `encode` answers
                 // zero for a non-present entry on all three machines, which is
                 // how "clear this" is spelled without a machine-specific word.
@@ -511,8 +767,9 @@ impl AddressSpace {
         }
         let guard = TABLES.lock();
         let root = self.root;
+        let reserved = &self.reserved;
         self.map_cursor = raised(self.map_cursor, self.window.1, |page| {
-            super::table::is_mapped(&guard, root, page)
+            super::table::is_mapped(&guard, root, page) || in_reserved(reserved, page)
         });
     }
 
@@ -754,8 +1011,187 @@ impl AddressSpace {
                 self.retired.push(frame);
             }
         }
+        self.forget_reserved(base, pages * paging::PAGE_SIZE);
+        self.note_hole(base, pages * paging::PAGE_SIZE);
         self.raise_cursor();
         taken
+    }
+
+    /// Remember a freed range as a place for a later reservation, joined
+    /// with a hole it touches.  The list is bounded: past its length the
+    /// oldest hole is forgotten, which costs only a refusal the cursor alone
+    /// would have made too.
+    fn note_hole(&mut self, base: usize, length: usize) {
+        const MAX_HOLES: usize = 64;
+        if length == 0 {
+            return;
+        }
+        let (mut start, mut end) = (base, base + length);
+        self.holes.retain(|&(at, size)| {
+            if at <= end && start <= at + size {
+                start = start.min(at);
+                end = end.max(at + size);
+                false
+            } else {
+                true
+            }
+        });
+        if self.holes.len() >= MAX_HOLES {
+            self.holes.remove(0);
+        }
+        self.holes.push((start, end - start));
+    }
+
+    /// Reserve `length` bytes with no access and no frames, answering the
+    /// base: `fixed` takes exactly `hint`, which the caller has unmapped,
+    /// and otherwise the range is placed as [`Self::reserve`] places one.
+    pub fn reserve_unbacked(&mut self, hint: usize, length: usize, fixed: bool) -> Option<usize> {
+        let length = length.checked_add(paging::PAGE_SIZE - 1)? & !(paging::PAGE_SIZE - 1);
+        let base = if fixed {
+            hint
+        } else {
+            self.reserve(hint, length)?
+        };
+        if length == 0 || !base.is_multiple_of(paging::PAGE_SIZE) {
+            return None;
+        }
+        self.reserved.push((base, length));
+        Some(base)
+    }
+
+    /// Drop `[base, base + length)` from the reserved ranges, splitting a
+    /// range it cuts through.
+    fn forget_reserved(&mut self, base: usize, length: usize) {
+        if self.reserved.is_empty() || length == 0 {
+            return;
+        }
+        self.reserved = cut_ranges(&self.reserved, base, length);
+        self.granted = cut_granted(&self.granted, base, length);
+    }
+
+    /// Open the reserved pages of a range for access, answering whether it
+    /// could: what `mprotect` does to a range a `PROT_NONE` reservation
+    /// holds.
+    ///
+    /// No frame is spent here: the range is recorded with its permissions,
+    /// and [`Self::fill_granted`] maps each page when it is first touched.
+    /// A range that holds no reserved page records nothing.  A range joining
+    /// the one before it with the same permissions extends that one, so
+    /// glibc growing a heap one `mprotect` at a time keeps one record.
+    #[cfg(target_os = "none")]
+    pub fn grant_reserved(
+        &mut self,
+        base: usize,
+        length: usize,
+        writable: bool,
+        executable: bool,
+    ) -> bool {
+        let page = paging::PAGE_SIZE;
+        let start = base & !(page - 1);
+        let Some(end) = base
+            .checked_add(length)
+            .and_then(|end| end.checked_next_multiple_of(page))
+        else {
+            return false;
+        };
+        if end <= start
+            || !self
+                .reserved
+                .iter()
+                .any(|&(at, size)| at < end && start < at + size)
+        {
+            return true;
+        }
+        self.granted = cut_granted(&self.granted, start, end - start);
+        if let Some(last) = self
+            .granted
+            .iter_mut()
+            .find(|(at, size, w, x)| at + size == start && *w == writable && *x == executable)
+        {
+            last.1 += end - start;
+        } else {
+            self.granted
+                .push((start, end - start, writable, executable));
+        }
+        true
+    }
+
+    /// Map the page holding `address` if a granted reservation covers it and
+    /// nothing is mapped there yet, answering whether it did.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::map_anonymous`]: the page is this space's, and the map
+    /// flushes the translation the fault may have cached.
+    #[cfg(target_os = "none")]
+    pub unsafe fn fill_granted(&mut self, address: usize) -> bool {
+        let page = address & !(paging::PAGE_SIZE - 1);
+        if !in_reserved(&self.reserved, page) || super::table::frame_at(self.root, page).is_some() {
+            return false;
+        }
+        let Some(&(_, _, writable, executable)) = self
+            .granted
+            .iter()
+            .find(|&&(at, size, _, _)| (at..at + size).contains(&page))
+        else {
+            return false;
+        };
+        // SAFETY: the page is reserved and unmapped, which is what
+        // `map_anonymous` requires, and the caller's contract covers the rest.
+        unsafe { self.map_anonymous(page, paging::PAGE_SIZE, writable, executable) }
+    }
+
+    /// Narrow the permissions of the pages mapped in a range, answering how
+    /// many it rewrote.
+    ///
+    /// Linux `mprotect`, and the last step of a file mapping that was filled
+    /// writable.  It only ever **takes away** write: a page this space shares
+    /// copy-on-write with a fork is read-only until its fault copies it, and
+    /// making it writable here would let the two processes write one frame.
+    /// Execute is granted only to a page that is not writable, the W^X rule
+    /// every other path keeps.  Unmapped pages in the range are skipped.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::unmap_range`]: the range's pages are this space's.
+    #[cfg(target_os = "none")]
+    pub unsafe fn protect_range(
+        &mut self,
+        base: usize,
+        length: usize,
+        writable: bool,
+        executable: bool,
+    ) -> usize {
+        let pages = length.div_ceil(paging::PAGE_SIZE);
+        let mut changed = 0usize;
+        for index in 0..pages {
+            let address = base + index * paging::PAGE_SIZE;
+            let Some(Some(current)) = super::table::permissions_of(self.root, address) else {
+                continue;
+            };
+            let Some((frame, _)) = super::table::frame_at(self.root, address) else {
+                continue;
+            };
+            if !current.user {
+                continue;
+            }
+            let write = current.writable && writable;
+            let permissions = Permissions {
+                writable: write,
+                executable: executable && !write,
+                user: true,
+                cache: current.cache,
+            };
+            if permissions == current {
+                continue;
+            }
+            // SAFETY: the page is mapped in this space and stays mapped at
+            // the same frame; only its leaf's permission bits change.
+            if unsafe { self.map_page_with(address, frame, permissions) } {
+                changed += 1;
+            }
+        }
+        changed
     }
 
     /// Record a frame this space owns, so freeing the space frees its share.
@@ -860,11 +1296,28 @@ impl AddressSpace {
         // floor has to be the first page at or above the logical break.
         let brk_floor = self.brk.checked_add(paging::PAGE_SIZE - 1)? & !(paging::PAGE_SIZE - 1);
         let guard = TABLES.lock();
-        let (start, cursor) = place(hint, length, floor.max(brk_floor), cursor, |page| {
-            super::table::is_mapped(&guard, self.root, page)
+        let taken = |page| {
+            super::table::is_mapped(&guard, self.root, page) || in_reserved(&self.reserved, page)
+        };
+        if let Some((start, cursor)) = place(hint, length, floor.max(brk_floor), cursor, taken) {
+            drop(guard);
+            self.map_cursor = cursor;
+            return Some(start);
+        }
+        // Below the cursor is spent: the top of a freed hole that is big
+        // enough, checked, and the cursor stays where it is.
+        let start = self.holes.iter().rev().find_map(|&(at, size)| {
+            let start = (at + size).checked_sub(length)?;
+            (size >= length
+                && start >= cursor
+                && super::every_page(start, length, |page| {
+                    !super::table::is_mapped(&guard, self.root, page)
+                        && !in_reserved(&self.reserved, page)
+                }))
+            .then_some(start)
         })?;
         drop(guard);
-        self.map_cursor = cursor;
+        self.holes = cut_ranges(&self.holes, start, length);
         Some(start)
     }
 
@@ -928,6 +1381,7 @@ impl AddressSpace {
             let guard = TABLES.lock();
             let clear = super::every_page(map_from, map_to - map_from, |page_addr| {
                 !super::table::is_mapped(&guard, self.root, page_addr)
+                    && !in_reserved(&self.reserved, page_addr)
             });
             if !clear {
                 return None;
@@ -998,6 +1452,9 @@ impl AddressSpace {
     /// walks only tables that exist, an absent second level is a window with
     /// nothing in it.
     fn maps(&self, frame: usize) -> bool {
+        if self.low_pages().any(|(_, entry)| entry.address == frame) {
+            return true;
+        }
         // SAFETY: `self.root` is this space's live root table.
         let root = unsafe { &*(self.root as *const PageTable) };
         for root_index in index(Level::Root, USER_BASE)..paging::ENTRIES_PER_TABLE {
@@ -1112,6 +1569,11 @@ impl AddressSpace {
             // built, and the root is a frame this space owns; the caller
             // promises none of them is installed.
             unsafe { free_user_walk(tables, self.root) };
+            // The low tables are this space's copies; the kernel's tables
+            // they point into are not walked, so they are freed by record.
+            for (frame, _, _) in &self.low_tables {
+                let _ = tables.frames.deallocate(*frame as *mut u8, 1);
+            }
             let _ = tables.frames.deallocate(self.root as *mut u8, 1);
         }
         // The physical references are gone.  The region's logical attachment
@@ -1121,6 +1583,65 @@ impl AddressSpace {
             crate::shm::target::release_space_attach(identifier);
         }
     }
+}
+
+/// `ranges` with `[base, base + length)` taken out of each.
+#[cfg_attr(not(target_os = "none"), allow(dead_code))]
+pub(crate) fn cut_ranges(
+    ranges: &[(usize, usize)],
+    base: usize,
+    length: usize,
+) -> alloc::vec::Vec<(usize, usize)> {
+    let end = base.saturating_add(length);
+    let mut kept = alloc::vec::Vec::with_capacity(ranges.len() + 1);
+    for &(start, size) in ranges {
+        let stop = start + size;
+        if stop <= base || start >= end {
+            kept.push((start, size));
+            continue;
+        }
+        if start < base {
+            kept.push((start, base - start));
+        }
+        if stop > end {
+            kept.push((end, stop - end));
+        }
+    }
+    kept
+}
+
+/// [`cut_ranges`] for the granted ranges, whose permissions travel with
+/// each piece that is kept.
+#[cfg_attr(not(target_os = "none"), allow(dead_code))]
+pub(crate) fn cut_granted(
+    ranges: &[(usize, usize, bool, bool)],
+    base: usize,
+    length: usize,
+) -> alloc::vec::Vec<(usize, usize, bool, bool)> {
+    let end = base.saturating_add(length);
+    let mut kept = alloc::vec::Vec::with_capacity(ranges.len() + 1);
+    for &(start, size, writable, executable) in ranges {
+        let stop = start + size;
+        if stop <= base || start >= end {
+            kept.push((start, size, writable, executable));
+            continue;
+        }
+        if start < base {
+            kept.push((start, base - start, writable, executable));
+        }
+        if stop > end {
+            kept.push((end, stop - end, writable, executable));
+        }
+    }
+    kept
+}
+
+/// Whether `page` lies in one of `reserved`'s `(base, length)` ranges.
+#[cfg_attr(not(target_os = "none"), allow(dead_code))]
+pub(crate) fn in_reserved(reserved: &[(usize, usize)], page: usize) -> bool {
+    reserved
+        .iter()
+        .any(|&(base, length)| page >= base && page - base < length)
 }
 
 /// Choose where a reservation goes, answering its base and the new cursor.
@@ -1483,11 +2004,22 @@ pub struct MappedPage {
 /// something that is not a table, which is a bug in whoever wrote it rather
 /// than a state to tolerate.
 #[cfg(target_os = "none")]
-pub fn mapped_pages(space: &AddressSpace, out: &mut [MappedPage]) -> Option<usize> {
+pub fn mapped_pages(space: &AddressSpace) -> Option<alloc::vec::Vec<MappedPage>> {
     // SAFETY: the space's own root frame, live for the borrow of `space`, and a
     // `PageTable` is exactly one page.
     let root = unsafe { &*(space.root() as *const PageTable) };
-    let mut count = 0;
+    // The low pages first: a program linked at a fixed address keeps its
+    // image there, and a fork that missed them would give the child a space
+    // with no code in it.
+    let mut out: alloc::vec::Vec<MappedPage> = space
+        .low_pages()
+        .map(|(virtual_address, entry)| MappedPage {
+            virtual_address,
+            physical: entry.address,
+            writable: entry.permissions.writable,
+            executable: entry.permissions.executable,
+        })
+        .collect();
 
     // The user window's root entry is `index(Root, USER_BASE)` and everything a
     // program maps lives under it, so the walk starts there rather than at
@@ -1536,9 +2068,6 @@ pub fn mapped_pages(space: &AddressSpace, out: &mut [MappedPage]) -> Option<usiz
                     if !page.present || !page.is_leaf {
                         continue;
                     }
-                    if count == out.len() {
-                        return None;
-                    }
                     // The address is the four indices the walk just read, put
                     // back together, not a counter, so a hole in the range is
                     // a hole in the answer too.
@@ -1546,18 +2075,17 @@ pub fn mapped_pages(space: &AddressSpace, out: &mut [MappedPage]) -> Option<usiz
                         | (second_index << Level::Second.shift())
                         | (third_index << Level::Third.shift())
                         | (leaf_index << Level::Leaf.shift());
-                    out[count] = MappedPage {
+                    out.push(MappedPage {
                         virtual_address,
                         physical: page.address,
                         writable: page.permissions.writable,
                         executable: page.permissions.executable,
-                    };
-                    count += 1;
+                    });
                 }
             }
         }
     }
-    Some(count)
+    Some(out)
 }
 
 /// How many pages of `space` are both writable and executable to a program.
@@ -1578,16 +2106,10 @@ pub fn mapped_pages(space: &AddressSpace, out: &mut [MappedPage]) -> Option<usiz
 /// nothing checked.
 #[cfg(target_os = "none")]
 pub fn writable_executable_pages(space: &AddressSpace) -> usize {
-    let mut pages = [MappedPage {
-        virtual_address: 0,
-        physical: 0,
-        writable: false,
-        executable: false,
-    }; MAX_FORK_PAGES];
-    let Some(count) = mapped_pages(space, &mut pages) else {
+    let Some(pages) = mapped_pages(space) else {
         return 1;
     };
-    count_writable_executable(&pages[..count])
+    count_writable_executable(&pages)
 }
 
 /// How many of `pages` are both writable and executable.
@@ -1657,13 +2179,7 @@ pub unsafe fn fork_from(parent: &AddressSpace) -> Option<AddressSpace> {
     // The parent's page table lists the pages; a fork needs them all in a
     // buffer first, because mutating entries while the walk holds a borrow of
     // the allocator's own state would be a second borrow of the same static.
-    let mut pages = [MappedPage {
-        virtual_address: 0,
-        physical: 0,
-        writable: false,
-        executable: false,
-    }; MAX_FORK_PAGES];
-    let count = mapped_pages(parent, &mut pages)?;
+    let pages = mapped_pages(parent)?;
 
     // SAFETY: a fresh root, owned by the child and by no other.
     let mut child = unsafe { AddressSpace::new() }?;
@@ -1685,9 +2201,12 @@ pub unsafe fn fork_from(parent: &AddressSpace) -> Option<AddressSpace> {
     child.set_window(parent.window.0, parent.window.1);
     child.set_brk(parent.brk);
     child.map_cursor = parent.map_cursor;
+    child.reserved = parent.reserved.clone();
+    child.granted = parent.granted.clone();
+    child.holes = parent.holes.clone();
     let inherited_attaches = parent.attaches;
 
-    for page in &pages[..count] {
+    for page in &pages {
         let shared = parent.shared_attach_at(page.virtual_address);
         // A private writable page is demoted for copy-on-write.  A shared page
         // is not: `fork` inherits the mapping, but the region's promise is that
@@ -1879,7 +2398,9 @@ pub(crate) fn resolve_copy_on_write(space: &mut AddressSpace, fault_address: usi
     if arch::installed_root_table() != Some(root) {
         return false;
     }
-    if !(USER_BASE..USER_LIMIT).contains(&fault_address) {
+    if !(USER_BASE..USER_LIMIT).contains(&fault_address)
+        && !super::is_low_user_range(fault_address, 1)
+    {
         return false;
     }
 
@@ -1991,22 +2512,3 @@ pub(crate) fn resolve_copy_on_write(space: &mut AddressSpace, fault_address: usi
     }
     resolved
 }
-
-/// The most pages one `fork` shares.
-///
-/// The boot's own programs map two pages each, and a loaded image maps
-/// several more, segments plus a stack.  The bound rose with the loader, and
-/// a program with more pages than this is one whose fork is refused rather
-/// than one whose share is silently partial, which is the only other way this
-/// could go wrong.
-///
-/// Derived from the **image** bound and not from [`MAX_OWNED_FRAMES`]: a
-/// program the loader admits has to be one a `fork` can share, and those two
-/// describe the same set of pages.  The ownership bound describes a different
-/// set, everything a space may add at run time as well, and tying them
-/// together made this a stack array of 4096 entries, 98 KiB the kernel stack
-/// does not have.  Measured: raising `MAX_OWNED_FRAMES` alone took every
-/// riscv64 boot down with a store page fault at the bottom of the kernel
-/// stack, three frames below `USER_BASE`.
-#[cfg(target_os = "none")]
-pub const MAX_FORK_PAGES: usize = MAX_IMAGE_FRAMES;

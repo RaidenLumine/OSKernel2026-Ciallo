@@ -679,8 +679,8 @@ mod tests {
             "the window, measured in ticks and converted back, is itself"
         );
         assert_eq!(
-            ticks_in_the_window, 300_000,
-            "ten kilohertz for thirty seconds"
+            ticks_in_the_window, 30_000,
+            "a kilohertz for thirty seconds"
         );
     }
 
@@ -746,8 +746,8 @@ mod tests {
             "expired 3.6 milliseconds into a boot"
         );
         assert!(
-            super::core::micros_of_ticks(36) == 3_600,
-            "which is thirty-six timer interrupts, not an hour"
+            super::core::micros_of_ticks(3) < 3_600 && super::core::micros_of_ticks(4) > 3_600,
+            "which is inside the fourth timer interrupt, not an hour"
         );
     }
 

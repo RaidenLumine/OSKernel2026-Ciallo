@@ -101,6 +101,12 @@ pub fn set_stack_pointer(context: &mut Context, value: usize) {
     context.sp_el0 = value as u64;
 }
 
+/// Give a context the thread pointer a `clone` with `CLONE_SETTLS` names.
+///
+/// Nothing here: the thread pointer is `TPIDR_EL0`, which the context does
+/// not save, and this machine runs no Linux programs to ask for one.
+pub fn set_thread_pointer(_context: &mut Context, _value: usize) {}
+
 /// Put `value` in the register argument `index` travels in.
 ///
 /// The call convention puts the arguments in `x0`..`x7`, so this is

@@ -31,6 +31,12 @@ pub struct ExceptionFrame {
     pub estat: u64,
     /// `BADV`: the address a fault named.
     pub badv: u64,
+    /// `$f0`..`$f31`, as the program left them.
+    pub floats: [u64; 32],
+    /// `FCSR0`: rounding mode and exception flags.
+    pub fcsr: u64,
+    /// `$fcc0`..`$fcc7`, one bit each, `$fcc0` lowest.
+    pub fcc: u64,
 }
 
 const _: () = assert!(core::mem::offset_of!(ExceptionFrame, registers) == 0);
@@ -38,7 +44,10 @@ const _: () = assert!(core::mem::offset_of!(ExceptionFrame, era) == 256);
 const _: () = assert!(core::mem::offset_of!(ExceptionFrame, prmd) == 264);
 const _: () = assert!(core::mem::offset_of!(ExceptionFrame, estat) == 272);
 const _: () = assert!(core::mem::offset_of!(ExceptionFrame, badv) == 280);
-const _: () = assert!(core::mem::size_of::<ExceptionFrame>() == 288);
+const _: () = assert!(core::mem::offset_of!(ExceptionFrame, floats) == 288);
+const _: () = assert!(core::mem::offset_of!(ExceptionFrame, fcsr) == 544);
+const _: () = assert!(core::mem::offset_of!(ExceptionFrame, fcc) == 552);
+const _: () = assert!(core::mem::size_of::<ExceptionFrame>() == 560);
 
 /// `PRMD.PPLV = 3` and `PRMD.PIE = 1`: return to a program at user privilege
 /// with interrupts enabled.  `PRMD` has no PG or DA field; `ertn` restores
@@ -347,6 +356,9 @@ pub fn starting_context(entry: usize, stack_top: usize) -> Context {
         prmd: USER_PRMD,
         estat: 0,
         badv: 0,
+        floats: [0; 32],
+        fcsr: 0,
+        fcc: 0,
     }
 }
 
@@ -371,6 +383,16 @@ pub fn stack_pointer(context: &Context) -> usize {
 pub fn set_stack_pointer(context: &mut Context, value: usize) {
     context.registers[STACK_POINTER_REGISTER] = value as u64;
 }
+
+/// Give a context the thread pointer a `clone` with `CLONE_SETTLS` names.
+///
+/// `$tp` is `$r2`, which the libc reads its thread's control block through.
+pub fn set_thread_pointer(context: &mut Context, value: usize) {
+    context.registers[THREAD_POINTER_REGISTER] = value as u64;
+}
+
+/// `$r2`, the psABI's `$tp`.
+const THREAD_POINTER_REGISTER: usize = 2;
 
 pub fn return_value(context: &Context) -> usize {
     context.registers[REGISTER_A0] as usize
@@ -515,8 +537,9 @@ mod tests {
     fn the_vector_table_covers_external_interrupts() {
         assert_eq!(VECTOR_STRIDE, 0x200);
         const { assert!(64 + EXCCODE_TIMER < VECTOR_TABLE_ENTRIES) };
-        // `entry.S` stores 31 GPRs at 8..248 and four CSRs at 256..280.
-        assert_eq!(core::mem::size_of::<ExceptionFrame>(), 288);
+        // `entry.S` stores 31 GPRs at 8..248, four CSRs at 256..280, the 32
+        // FPRs at 288..536, `FCSR0` at 544 and the condition flags at 552.
+        assert_eq!(core::mem::size_of::<ExceptionFrame>(), 560);
     }
 
     #[test]

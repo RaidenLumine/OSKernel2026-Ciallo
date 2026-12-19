@@ -94,6 +94,14 @@ impl SyscallTable {
         }
     }
 
+    /// Whether any descriptor holds the file at `path`, as its open
+    /// normalized it.
+    pub(crate) fn holds_path(&self, path: &str) -> bool {
+        self.descriptors.iter().flatten().any(
+            |descriptor| matches!(descriptor, Descriptor::File { path: held, .. } if held == path),
+        )
+    }
+
     /// The rights the slot's descriptor carries, if the slot is occupied.
     #[cfg(any(test, target_os = "none"))]
     pub(crate) fn rights_at(&self, descriptor: usize) -> Option<u32> {

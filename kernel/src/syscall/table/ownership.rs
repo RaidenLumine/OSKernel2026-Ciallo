@@ -260,6 +260,27 @@ impl SyscallTable {
     /// Answers the count rather than nothing so the caller can report it: a
     /// boot line saying how many a process's exit released is what makes the
     /// release observable rather than assumed.
+    /// The pipe keys of every local stream `owner` holds, both directions:
+    /// what its exit must notify, since a peer may be parked on either.
+    pub(crate) fn local_pipe_keys_of(
+        &self,
+        owner: u32,
+    ) -> alloc::vec::Vec<crate::scheduler::task::WaitKey> {
+        let mut keys = alloc::vec::Vec::new();
+        for slot in self.descriptors.iter().flatten() {
+            if let Descriptor::Local {
+                halves,
+                owner: held,
+            } = slot
+                && *held == owner
+            {
+                keys.push(halves.reader.pipe().key());
+                keys.push(halves.writer.pipe().key());
+            }
+        }
+        keys
+    }
+
     pub(crate) fn release_owned(&mut self, owner: u32) -> usize {
         // Every name this process was listening on, taken before the slots go:
         // the name is `crate::local`'s state and not the table's, and a
@@ -294,8 +315,16 @@ impl SyscallTable {
                 released += 1;
             }
         }
+        // A name another process still listens on stays: a forked server's
+        // child holds a copy of its parent's listener, and its exit is not the
+        // parent's close.
         for name in names {
-            crate::local::release(name.as_bytes());
+            let held = self.descriptors.iter().any(|slot| {
+                matches!(slot, Some(Descriptor::LocalListener { name: other, .. }) if *other == name)
+            });
+            if !held {
+                crate::local::release(name.as_bytes());
+            }
         }
         // The process is gone, so no number of its may name a slot again.
         self.numbers.remove(&owner);

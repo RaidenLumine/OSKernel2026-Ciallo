@@ -168,7 +168,7 @@ fn serve_inner(call: arch::CallFrame, frame: &mut arch::Context) -> arch::CallOu
     // derived from the task's ABI mode, which travels with the task rather
     // than living in a global: a boot may run both kinds of program.
     if crate::scheduler::current_abi_mode() == abi::AbiMode::Linux {
-        return linux_abi::serve_linux(call, frame, serve_native);
+        return linux_signals::serve(call, frame, serve_native);
     }
     serve_native(call, frame)
 }
@@ -278,6 +278,25 @@ mod lifecycle;
 #[cfg(any(target_os = "none", test))]
 #[cfg_attr(not(target_os = "none"), allow(dead_code))]
 mod linux_abi;
+// The Linux calls beyond the first translation; the machine's alone, like
+// the scheduler and table calls they make.
+#[cfg(target_os = "none")]
+mod linux_calls;
+// The modes and owners Linux programs give their files, which the
+// translation layer's `stat` answers.
+#[cfg(any(target_os = "none", test))]
+mod linux_modes;
+#[cfg(target_os = "none")]
+pub(crate) mod linux_signals;
+// Linux sockets over the machine's own loopback; the machine's alone, like
+// the calls beside them.
+#[cfg(target_os = "none")]
+mod linux_socket;
+// The Linux start stack: built on the machine by the exec path, and on a host
+// for its own tests.  A host names its type in the scheduler's stubs and
+// reaches nothing else, which is what the allowance is for.
+#[cfg_attr(not(target_os = "none"), allow(dead_code))]
+pub(crate) mod linux_start;
 #[cfg(target_os = "none")]
 mod memory;
 #[cfg(target_os = "none")]

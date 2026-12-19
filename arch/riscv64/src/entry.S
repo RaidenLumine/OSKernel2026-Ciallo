@@ -37,10 +37,13 @@
       root, so the bit is a permission the boot grants once rather than a
       fault every handler re-learns.
 
-   The FPU is left off (`sstatus.FS` is cleared): no f-register is saved in a
-   trap frame, which is the same answer x86_64 gives for the SSE state, and a
-   kernel that used one would fault loudly instead of corrupting a program's
-   float silently.  Nothing in this tree emits float code. */
+   The FPU is on (`sstatus.FS` is Initial) and every trap saves `f0`..`f31`
+   and `fcsr` in its frame.  It was off, with no float state in the frame,
+   while the only programs were this tree's own; the contest's glibc saves
+   the float registers in `setjmp` before `main`, and lua and the libc tests
+   compute in them, so a program faulted on its first `fsd`.  The frame is
+   what each task's context is, so a switch swaps the float state with the
+   rest. */
 
 .section .text.boot, "ax"
 .global _start
@@ -77,10 +80,13 @@ _start:
     li t0, (1 << 18)
     csrs sstatus, t0
 
-    /* And the FPU off, which is the reset state made explicit.  Bits 14..15
-       are `FS`; a two-bit clear, because "off" is the field's zero. */
-    li t0, (3 << 14)
+    /* And the FPU on, Initial: bits 13..14 are `FS`, and Initial is 01.
+       The trap path saves the float registers on every entry, so they must
+       be usable from the first trap on, the kernel's own included. */
+    li t0, (3 << 13)
     csrc sstatus, t0
+    li t0, (1 << 13)
+    csrs sstatus, t0
 
     /* `a1` still holds the device tree pointer, which is what the kernel's
        `boot_info` reads.  `a0` holds the hart the firmware cold-booted, and
@@ -148,8 +154,11 @@ _start:
    | 264 | `sstatus`: the state to return to |
    | 272 | `scause`: what the trap was |
    | 280 | `stval`: the address a fault named |
+   | 288..544 | `f0`..`f31`, eight bytes each |
+   | 544 | `fcsr` |
+   | 552 | reserved, for the stack's 16-byte alignment |
 
-   The total is 288 bytes.  `x2`, the stack pointer, is saved last and in a
+   The total is 560 bytes.  `x2`, the stack pointer, is saved last and in a
    place of its own decision: the interrupted `sp` is the user's when the trap
    came from a program and the frame's own top when it came from the kernel,
    and `sstatus.SPP`, set by the hardware before the first instruction here,
@@ -163,7 +172,7 @@ trap_entry:
     bnez sp, 1f
     csrrw sp, sscratch, x0
 1:
-    addi sp, sp, -288
+    addi sp, sp, -560
 
     /* `x5` and `x6` go into the frame **first** — before anything that could
        touch them, and the first thing after this line is exactly that: the
@@ -177,6 +186,12 @@ trap_entry:
        because they are already home. */
     sd x5, 40(sp)
     sd x6, 48(sp)
+    /* The program's `tp` too, before the slot below overwrites it.  It was
+       saved with the rest further down, after `mv tp, t0`, so the frame held
+       the slot number and every trap handed the program back a `tp` of 0:
+       invisible to the basic programs, which never read it, and fatal to
+       musl and glibc, whose `errno` and TLS live at `tp`. */
+    sd x4, 32(sp)
 
     /* The kernel's own identity for this hart, put in `tp` for the length of
        the trap.
@@ -199,11 +214,10 @@ trap_entry:
     divu t0, t0, t1
     mv tp, t0
 
-    /* Everything but `x2`, and everything but the two already saved. */
+    /* Everything but `x2`, and everything but the three already saved. */
     sd x0, 0(sp)
     sd x1, 8(sp)
     sd x3, 24(sp)
-    sd x4, 32(sp)
     sd x7, 56(sp)
     sd x8, 64(sp)
     sd x9, 72(sp)
@@ -234,7 +248,7 @@ trap_entry:
     csrr t0, sstatus
     andi t0, t0, 256             /* SPP: set means the trap came from S-mode */
     beqz t0, 2f
-    addi t0, sp, 288             /* the kernel's own `sp`, at the frame's top */
+    addi t0, sp, 560             /* the kernel's own `sp`, at the frame's top */
     j 3f
 2:  csrr t0, sscratch            /* the program's, parked by the swap */
     csrw sscratch, x0
@@ -248,6 +262,42 @@ trap_entry:
     sd t0, 272(sp)
     csrr t0, stval
     sd t0, 280(sp)
+
+    /* The float state, after the integer registers it may not disturb. */
+    fsd f0, 288(sp)
+    fsd f1, 296(sp)
+    fsd f2, 304(sp)
+    fsd f3, 312(sp)
+    fsd f4, 320(sp)
+    fsd f5, 328(sp)
+    fsd f6, 336(sp)
+    fsd f7, 344(sp)
+    fsd f8, 352(sp)
+    fsd f9, 360(sp)
+    fsd f10, 368(sp)
+    fsd f11, 376(sp)
+    fsd f12, 384(sp)
+    fsd f13, 392(sp)
+    fsd f14, 400(sp)
+    fsd f15, 408(sp)
+    fsd f16, 416(sp)
+    fsd f17, 424(sp)
+    fsd f18, 432(sp)
+    fsd f19, 440(sp)
+    fsd f20, 448(sp)
+    fsd f21, 456(sp)
+    fsd f22, 464(sp)
+    fsd f23, 472(sp)
+    fsd f24, 480(sp)
+    fsd f25, 488(sp)
+    fsd f26, 496(sp)
+    fsd f27, 504(sp)
+    fsd f28, 512(sp)
+    fsd f29, 520(sp)
+    fsd f30, 528(sp)
+    fsd f31, 536(sp)
+    frcsr t0
+    sd t0, 544(sp)
 
     mv a0, sp
     call riscv64_trap_dispatch
@@ -271,6 +321,42 @@ trap_entry:
        decided here too.  The frame's `x2` still decides where `sret` runs,
        and the final `csrr sp, stval` is the one instruction that moves the
        interrupted stack pointer without a register to put it in. */
+    /* The float state first, while `t0` is still the stub's to spend. */
+    ld t0, 544(sp)
+    fscsr t0
+    fld f0, 288(sp)
+    fld f1, 296(sp)
+    fld f2, 304(sp)
+    fld f3, 312(sp)
+    fld f4, 320(sp)
+    fld f5, 328(sp)
+    fld f6, 336(sp)
+    fld f7, 344(sp)
+    fld f8, 352(sp)
+    fld f9, 360(sp)
+    fld f10, 368(sp)
+    fld f11, 376(sp)
+    fld f12, 384(sp)
+    fld f13, 392(sp)
+    fld f14, 400(sp)
+    fld f15, 408(sp)
+    fld f16, 416(sp)
+    fld f17, 424(sp)
+    fld f18, 432(sp)
+    fld f19, 440(sp)
+    fld f20, 448(sp)
+    fld f21, 456(sp)
+    fld f22, 464(sp)
+    fld f23, 472(sp)
+    fld f24, 480(sp)
+    fld f25, 488(sp)
+    fld f26, 496(sp)
+    fld f27, 504(sp)
+    fld f28, 512(sp)
+    fld f29, 520(sp)
+    fld f30, 528(sp)
+    fld f31, 536(sp)
+
     ld t0, 256(sp)
     csrw sepc, t0
     ld t0, 264(sp)
@@ -280,7 +366,7 @@ trap_entry:
     csrr t0, sstatus
     andi t0, t0, 256
     bnez t0, 4f
-    addi t0, sp, 288
+    addi t0, sp, 560
     csrw sscratch, t0
     j 5f
 4:  csrw sscratch, x0
@@ -316,7 +402,7 @@ trap_entry:
     ld x30, 240(sp)
     ld x31, 248(sp)
 
-    addi sp, sp, 288
+    addi sp, sp, 560
     csrr sp, stval
     sret
 
@@ -368,8 +454,10 @@ secondary_entry:
 
     li t0, (1 << 18)
     csrs sstatus, t0
-    li t0, (3 << 14)
+    li t0, (3 << 13)
     csrc sstatus, t0
+    li t0, (1 << 13)
+    csrs sstatus, t0
 
     lla t0, trap_entry
     csrw stvec, t0

@@ -12,8 +12,8 @@
 # the tree builds, and the remaining kernel target builds.  CI runs this tier.
 #
 # p2 is the boot release tier.  It adds a QEMU boot of every machine with an
-# image and the x86_64 hotplug run.  A tree that compiles and never runs is a
-# tree whose boot path has not been exercised since the last change to it.
+# image.  A tree that compiles and never runs is a tree whose boot path has not
+# been exercised since the last change to it.
 #
 # p3 is the full release tier.  It adds the foreign judges: one per format,
 # each mounting a volume the format's own tool made and handing the result to
@@ -52,7 +52,11 @@ esac
 # The machines every tier builds.  A kernel that compiles for one architecture
 # and not the others is a kernel whose architecture split is not finished, and
 # the failure is cheapest to find here.
-MACHINES="x86_64-unknown-none aarch64-unknown-none loongarch64-unknown-none riscv64gc-unknown-none-elf"
+#
+# Only the two machines the contest judges are gated: riscv64 and loongarch64.
+# x86_64 and aarch64 keep their arch crates, but no tier builds, lints or boots
+# them, so their state is not something a green run says anything about.
+MACHINES="loongarch64-unknown-none riscv64gc-unknown-none-elf"
 
 # The machines with an image that boots, which is a subset of the ones that
 # build.  A machine is added here when `cargo xtask check --machine` has
@@ -70,7 +74,7 @@ MACHINES="x86_64-unknown-none aarch64-unknown-none loongarch64-unknown-none risc
 # put it.  QEMU 10.0.2, the runner's, enters the ELF at its DMW1 link address
 # and 10.2.x enters the same ELF at the low physical one; `_start` now jumps
 # into the window from either, and both print every required line.
-BOOTABLE_MACHINES="x86_64 aarch64 riscv64 riscv64-aia loongarch64"
+BOOTABLE_MACHINES="riscv64 riscv64-aia loongarch64"
 
 # A caller can decline the boot, and the line p2 prints when it does is the
 # difference between "the boot passed" and "the boot did not run".  A gate that
@@ -263,11 +267,11 @@ run_p0() {
     # answering the same question.
     cargo test --offline --workspace || fail "a crate's tests failed"
 
-    # One bare-metal build keeps the daily floor honest without paying for all
-    # three targets.  The other two join at p1; none is dropped.
-    step "cargo build -p kernel --target x86_64-unknown-none"
-    cargo build --offline -p kernel --target x86_64-unknown-none \
-        || fail "the kernel does not build for x86_64-unknown-none"
+    # One bare-metal build keeps the daily floor honest without paying for
+    # both targets.  The other joins at p1.
+    step "cargo build -p kernel --target riscv64gc-unknown-none-elf"
+    cargo build --offline -p kernel --target riscv64gc-unknown-none-elf \
+        || fail "the kernel does not build for riscv64gc-unknown-none-elf"
 
     # The ratchets were p2 in the old layout.  They are cheap compared with a
     # doc or clippy rebuild, and a census that only runs in a release tier is a
@@ -315,10 +319,10 @@ run_p1() {
             || fail "clippy for $machine"
     done
 
-    # p0 builds x86_64 once; the release answer builds every kernel the tree
-    # claims, so a machine that stopped compiling aarch64 or riscv64 cannot
-    # hide behind the daily floor.
-    for machine in aarch64-unknown-none riscv64gc-unknown-none-elf; do
+    # p0 builds riscv64 once; the release answer builds the other gated
+    # kernel too, so a machine that stopped compiling loongarch64 cannot hide
+    # behind the daily floor.
+    for machine in loongarch64-unknown-none; do
         step "cargo build -p kernel --target $machine"
         cargo build --offline -p kernel --target "$machine" \
             || fail "the kernel does not build for $machine"
@@ -347,13 +351,6 @@ run_p2() {
                 --timeout 180 \
                 || fail "the $machine image did not print its required lines"
         done
-        # The unplug, and the device that comes back.  It is its own boot
-        # because a removal during a boot compacts the block-device list under
-        # the programs that read it.  Measured both ways; `tools/xtask/src/hotplug.rs`
-        # states the reason in full.
-        step "cargo xtask hotplug --machine x86_64"
-        cargo run --offline --quiet -p xtask -- hotplug --machine x86_64 \
-            || fail "the x86_64 machine did not survive an unplug and a re-insertion"
     fi
 }
 

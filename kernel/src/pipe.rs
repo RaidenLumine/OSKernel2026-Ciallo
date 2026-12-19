@@ -81,6 +81,9 @@ pub struct Pipe {
     await_first_reader: core::sync::atomic::AtomicBool,
     /// Latched once a reader has parked on this pipe.
     reader_parked: core::sync::atomic::AtomicBool,
+    /// Latched by a socket's `shutdown(SHUT_WR)`: the writers are still held,
+    /// and the reader sees end-of-file all the same once the buffer drains.
+    shut: core::sync::atomic::AtomicBool,
 }
 
 impl Pipe {
@@ -97,6 +100,7 @@ impl Pipe {
             writer_key: WaitKey::issue(),
             await_first_reader: core::sync::atomic::AtomicBool::new(false),
             reader_parked: core::sync::atomic::AtomicBool::new(false),
+            shut: core::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -158,7 +162,18 @@ impl Pipe {
     }
 
     pub fn has_writers(&self) -> bool {
-        self.writers.load(core::sync::atomic::Ordering::Acquire) > 0
+        !self.is_shut() && self.writers.load(core::sync::atomic::Ordering::Acquire) > 0
+    }
+
+    /// End the writing side for good, whoever still holds it: what a socket's
+    /// `shutdown(SHUT_WR)` is, a peer's end-of-file while both ends stay open.
+    pub fn shut(&self) {
+        self.shut.store(true, core::sync::atomic::Ordering::Release);
+    }
+
+    /// Whether [`Self::shut`] ended the writing side.
+    pub fn is_shut(&self) -> bool {
+        self.shut.load(core::sync::atomic::Ordering::Acquire)
     }
 
     pub fn has_readers(&self) -> bool {

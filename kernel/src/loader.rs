@@ -51,10 +51,10 @@ use paging::PAGE_SIZE;
 ///
 /// The exec path reads a file **whole** before it maps any of it, and the
 /// bound is what makes that honest: a file this size is one the caller
-/// refuses before it allocates.  A quarter of the boot disk, the delivery
-/// channel, is the honest ceiling, because a program bigger than the disk
-/// that carries it cannot be delivered at all.
-pub const MAX_IMAGE_BYTES: usize = 256 * 1024;
+/// refuses before it allocates.  16 MiB covers the contest's largest static
+/// program, the loongarch64 glibc `lmbench_all` at 8.4 MiB, with room to
+/// spare, and is a quarter of the kernel heap the file is read into.
+pub const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 
 /// The most `PT_LOAD` segments one accepted image may carry.
 ///
@@ -92,6 +92,12 @@ pub struct Image {
     pub segments: [Segment; MAX_SEGMENTS],
     /// How many of `segments` are in use.
     pub segment_count: usize,
+    /// Where the program header table is once the image is mapped, or zero
+    /// when no `PT_LOAD` carries it.  A Linux program reads it from `AT_PHDR`
+    /// to find its own `PT_TLS`.
+    pub program_headers: usize,
+    /// How many entries the program header table holds, for `AT_PHNUM`.
+    pub program_header_count: usize,
 }
 
 impl Image {
@@ -465,6 +471,23 @@ pub fn load(bytes: &[u8], expected_machine: u16) -> Result<Image, LoadError> {
     load_inner(bytes, expected_machine, 0, Policy::STRICT)
 }
 
+/// Whether `bytes` is an `ET_EXEC` image: one linked at fixed addresses,
+/// with no relocations to move it by.
+pub fn is_fixed_executable(bytes: &[u8]) -> bool {
+    bytes.len() >= HEADER_SIZE && bytes[..4] == MAGIC && u16_at(bytes, 16) == Some(ET_EXEC)
+}
+
+/// Parse a contest image that must run where it was linked.
+///
+/// The contest's static programs (busybox, lua, the libc tests) are
+/// `ET_EXEC` files linked below the user window.  They carry no relocations,
+/// so [`load_relocated`] cannot move them; they are validated at their own
+/// addresses, which [`is_user_range`] admits when they fall in the machine's
+/// low user range, under the same contest policy.
+pub fn load_fixed(bytes: &[u8], expected_machine: u16) -> Result<Image, LoadError> {
+    load_inner(bytes, expected_machine, 0, Policy::CONTEST)
+}
+
 /// Parse a contest image, fix its relative pointers, and move it to
 /// `target_base` before validation.
 ///
@@ -499,6 +522,63 @@ pub fn load_relocated(
     // bytes the contest path owns; the native exec path still applies the
     // strict policy and does no fixup.
     apply_relative_relocations(bytes, expected_machine, delta)?;
+    load_inner(bytes, expected_machine, delta, Policy::CONTEST)
+}
+
+/// The interpreter a dynamically linked image names in its `PT_INTERP`.
+///
+/// `None` for an image without one, or whose string is not a path: the
+/// bytes are the file's, so a header that points outside it, or a name that
+/// is not UTF-8, is answered as no interpreter rather than trusted.
+pub fn interpreter_path(bytes: &[u8]) -> Option<&str> {
+    if bytes.len() < HEADER_SIZE || bytes[..4] != MAGIC {
+        return None;
+    }
+    let e_phoff = u64_at(bytes, 32)? as usize;
+    let e_phentsize = u16_at(bytes, 54)? as usize;
+    let e_phnum = u16_at(bytes, 56)? as usize;
+    if e_phentsize != PROGRAM_HEADER_SIZE {
+        return None;
+    }
+    for header in 0..e_phnum {
+        let at = e_phoff.checked_add(header.checked_mul(PROGRAM_HEADER_SIZE)?)?;
+        if u32_at(bytes, at)? != PT_INTERP {
+            continue;
+        }
+        let offset = u64_at(bytes, at + 8)? as usize;
+        let size = u64_at(bytes, at + 32)? as usize;
+        let text = bytes.get(offset..offset.checked_add(size)?)?;
+        let text = text.split(|byte| *byte == 0).next()?;
+        return core::str::from_utf8(text)
+            .ok()
+            .filter(|path| !path.is_empty());
+    }
+    None
+}
+
+/// Parse a dynamically linked image and move it to `target_base`, leaving
+/// its relocations alone.
+///
+/// The image's interpreter applies them, every kind, once it runs; a kernel
+/// that applied the relative ones first would have the interpreter add the
+/// base a second time to the words it had already moved.  The main program
+/// and the interpreter both load this way.
+pub fn load_dynamic(
+    bytes: &[u8],
+    expected_machine: u16,
+    target_base: usize,
+) -> Result<Image, LoadError> {
+    if bytes.len() < HEADER_SIZE {
+        return Err(LoadError::TooShort);
+    }
+    if bytes[..4] != MAGIC {
+        return Err(LoadError::BadMagic);
+    }
+    let linked_base =
+        lowest_segment_base(bytes).ok_or(LoadError::BadProgramHeaders)? & !(PAGE_SIZE - 1);
+    let delta = target_base
+        .checked_sub(linked_base)
+        .ok_or(LoadError::BadSegment)?;
     load_inner(bytes, expected_machine, delta, Policy::CONTEST)
 }
 
@@ -766,6 +846,8 @@ fn load_inner(
             executable: false,
         }; MAX_SEGMENTS],
         segment_count: 0,
+        program_headers: 0,
+        program_header_count: e_phnum,
     };
 
     for header in 0..e_phnum {
@@ -800,6 +882,17 @@ fn load_inner(
     if image.segment_count == 0 {
         return Err(LoadError::BadProgramHeaders);
     }
+    // The table's address in the mapped image: the LOAD whose file bytes
+    // hold it, at the same distance from that segment's start.
+    image.program_headers = image
+        .segments()
+        .iter()
+        .find(|segment| {
+            e_phoff >= segment.file_offset && table_end <= segment.file_offset + segment.file_size
+        })
+        .map_or(0, |segment| {
+            segment.virtual_address + (e_phoff - segment.file_offset)
+        });
 
     // A DYN image's honesty check, after the LOADs are known.  A segment whose
     // bytes a mapped LOAD **carries** is dead data: nothing reads it, no

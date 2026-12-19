@@ -34,6 +34,7 @@
 | 赛题加固，2026-12-14 | `a154a676`..`6df12ef3`（17） | issue #1 措辞、每陷阱独立帧、直接窗口、定时器、DMA 总线地址、Linux ABI `statx` 与 `brk`、virtio-blk 队列深度、ext4 `metadata_csum`、卷同步、证据 | 无 trailer；在同一辅助流程中起草并审阅 |
 | 门禁与状态，2026-12-14/15 | `0b247f95`、`f9a768c2`..`6c0cb1f3`（9） | 门禁分层、trailer 措辞、过期引用、状态文档、热插拔诊断与 xHCI 锁存、`CARGO_TARGET_DIR`、并入主线后的陈述 | 无 trailer；诊断与审阅类改动 |
 | 审阅修复与证据，2026-12-15 | `ad160c8b` 起（6） | 删除已退役的 bring-up 镜像、拒绝不支持的重定位表、单核与提交记录文档、在新 head 上重跑 basic judge 并刷新证据、本声明更新 | 每个提交都带 `Assisted-by: Deepseek:Deepseek-V4.1-Flash-1214` |
+| 赛题组脚本，2026-12-16/19 | `busybox-sh` 分支 | Linux 套接字、信号、权限位与 `statx`、procfs、`/tmp` tmpfs、ext4 合并读；LA 用户页表不再映射内核的低端 RAM、`mprotect` 打开的保留区按首次访问补页、`munmap` 空洞复用、线程退出即回收槽位、`O_TMPFILE`、按进程血缘结束超时程序、`switch_without_saving` 的返回值；时钟节拍由 100 µs 改为 1 ms，ext4 按目录缓存名字到 inode 的映射，物理帧共享计数放宽到 16 位，块缓存过半为脏时先整批写回；exec 读镜像改为按文件大小一次预留且可失败（原先翻倍到 16 MiB 致堆分配 panic），panic 时解除串口静音；门禁只保留 riscv64 与 loongarch64 | 每个提交都带 `Assisted-by: Claude:claude-opus-5-5` |
 
 这些批次背后的代表性交互记录，来自作者的笔记：
 

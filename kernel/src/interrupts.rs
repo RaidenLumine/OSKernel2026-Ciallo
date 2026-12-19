@@ -159,7 +159,9 @@ pub fn handle(frame: irq::Frame) -> bool {
         // asks who can run: a task that has finished sleeping is runnable now,
         // and a pass that ran first would find nothing and stop the machine
         // with work left.
-        let woken = crate::scheduler::wake_expired();
+        let woken = crate::scheduler::wake_expired()
+            + crate::contest::on_tick()
+            + crate::process::linux_signals::fire_alarms();
         if woken > 0 {
             arch::serial::write_str("protofire: a program woke, ");
             arch::serial::write_u32(woken as u32);
@@ -259,6 +261,12 @@ pub fn handle(frame: irq::Frame) -> bool {
     // whole of what a fault handler exists to tell apart.
     #[cfg(target_os = "none")]
     if let Some(write) = frame.write {
+        if crate::scheduler::fill_granted_current(
+            crate::per_cpu::current_slot(),
+            frame.fault_address,
+        ) {
+            return true;
+        }
         if write && resolve_write_fault(frame.fault_address) {
             return true;
         }

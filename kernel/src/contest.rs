@@ -39,6 +39,29 @@ const MAX_ENTRIES: usize = 256;
 const MAX_PROGRAMS: usize = 64;
 /// The one group this kernel runs, and the directory holding its programs.
 const RUNNABLE_GROUP: &str = "basic";
+/// The groups whose script runs under the disk's own busybox shell, in the
+/// order they run.  Each script prints its own markers.
+///
+/// A group joins the list when the shell and the calls its programs make
+/// work well enough to score; one left off costs nothing but its columns.
+///
+/// The network pair runs before the long timing groups, so a slow one cannot
+/// cost them their place, and LTP runs last: its thousands of tests take
+/// whatever of its step the judge leaves, and nothing waits behind them.
+const SHELL_GROUPS: &[&str] = &[
+    "busybox",
+    "lua",
+    "libctest",
+    "libcbench",
+    "iozone",
+    "iperf",
+    "netperf",
+    "cyclictest",
+    "lmbench",
+    "ltp",
+];
+/// The shell every script runs under, next to the scripts on the disk.
+const SHELL: &str = "busybox";
 /// The script inside the group directory that names its programs in order.
 const RUN_SCRIPT: &str = "run-all.sh";
 /// How much of a script the scan reads; the runner's are a few hundred bytes.
@@ -60,6 +83,16 @@ enum Step {
     Marker(alloc::string::String),
     /// A program to start, by absolute path.
     Program(alloc::string::String),
+    /// A group script to run as `busybox sh <script>`, by the absolute path of
+    /// the shell and the script's name beside it.  The shell's directory is
+    /// its working directory, which is where every script expects to be.
+    /// The third word is the group the script's START line names, whose END
+    /// the runner prints itself if the script has to be stopped.
+    Script(
+        alloc::string::String,
+        alloc::string::String,
+        Option<alloc::string::String>,
+    ),
 }
 
 /// The run: each group's START marker, its programs, and its END marker.
@@ -80,6 +113,149 @@ static QUEUE: spin::Mutex<alloc::collections::VecDeque<Step>> =
 #[cfg(target_os = "none")]
 static ACTIVE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
+/// The group the active script step runs, by its START line.
+#[cfg(target_os = "none")]
+static ACTIVE_GROUP: spin::Mutex<Option<alloc::string::String>> = spin::Mutex::new(None);
+
+/// Whether [`on_tick`] stopped the active step, so its exit prints the END
+/// marker the script never reached.
+#[cfg(target_os = "none")]
+static TIMED_OUT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// The monotonic microsecond at which the active step must be over, or zero
+/// for none.  [`on_tick`] ends a step that runs past it.
+#[cfg(target_os = "none")]
+static DEADLINE_US: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// How long one program the active script starts may run, in microseconds,
+/// or zero for no bound.  See [`program_limit_seconds`].
+#[cfg(target_os = "none")]
+static PROGRAM_LIMIT_US: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// The script's child [`on_tick`] is timing, and since when.
+#[cfg(target_os = "none")]
+static WATCHED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+#[cfg(target_os = "none")]
+static WATCHED_SINCE_US: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// The next microsecond at which [`on_tick`] looks at the script's child.
+#[cfg(target_os = "none")]
+static NEXT_LOOK_US: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// How long one program of a group's script may run, in seconds; zero for
+/// no bound of its own.
+///
+/// Only LTP's script starts each test as its own child, one after another,
+/// so a test that hangs would hold the other thousands until the step's own
+/// limit ended them all.  Every other script's children are long-lived
+/// runners of their own (`run-static.sh`, a benchmark), bounded by the step.
+///
+/// Twenty seconds, not a minute: a test that finishes here finishes in a few,
+/// and the ones that run longer are helpers a parent test was to start and
+/// kill (`cgroup_regression_3_1.sh` loops `mkdir` until a signal), which the
+/// script starts bare and which never end on Linux either.  Every second one
+/// of them keeps is a second of the step's limit the tests after it lose.
+#[cfg_attr(not(target_os = "none"), allow(dead_code))]
+fn program_limit_seconds(script: Option<&str>) -> u64 {
+    match script {
+        Some(name) if name.starts_with("ltp") => 20,
+        _ => 0,
+    }
+}
+
+/// How long one queued step may run, in seconds, by the script it runs.
+///
+/// A group whose program hangs would otherwise hold every group after it.
+/// The libc tests' runner bounds each test itself, so their limit only
+/// catches a runner that hangs; the others are a few minutes of work.
+#[cfg_attr(not(target_os = "none"), allow(dead_code))]
+fn step_limit_seconds(script: Option<&str>) -> u64 {
+    match script {
+        Some(name) if name.starts_with("libctest") => 900,
+        Some(name) if name.starts_with("ltp") => 1800,
+        Some(name)
+            if name.starts_with("lmbench")
+                || name.starts_with("iozone")
+                || name.starts_with("cyclictest") =>
+        {
+            900
+        }
+        Some(_) => 600,
+        None => 120,
+    }
+}
+
+/// The monotonic clock in microseconds, or `None` before it runs.
+#[cfg(target_os = "none")]
+fn now_us() -> Option<u64> {
+    let now = crate::time::now(abi::time::CLOCK_MONOTONIC).ok()?;
+    Some(now.seconds as u64 * 1_000_000 + now.nanoseconds as u64 / 1000)
+}
+
+/// End the active step if it ran past its limit: every process it started
+/// is killed, and the step's own exit starts the next one.
+///
+/// Called from the boot CPU's timer tick, so a step whose every process is
+/// parked for ever still ends.
+#[cfg(target_os = "none")]
+pub fn on_tick() -> usize {
+    on_tick_program() + on_tick_step()
+}
+
+/// End the script's child that ran past [`PROGRAM_LIMIT_US`], so the script
+/// goes on to its next program.
+#[cfg(target_os = "none")]
+fn on_tick_program() -> usize {
+    use core::sync::atomic::Ordering;
+    let limit = PROGRAM_LIMIT_US.load(Ordering::Acquire);
+    let shell = ACTIVE.load(Ordering::Acquire);
+    if limit == 0 || shell == 0 {
+        return 0;
+    }
+    let Some(now) = now_us() else {
+        return 0;
+    };
+    if now < NEXT_LOOK_US.load(Ordering::Relaxed) {
+        return 0;
+    }
+    NEXT_LOOK_US.store(now + 500_000, Ordering::Relaxed);
+    let watched = WATCHED.load(Ordering::Relaxed);
+    if watched == 0 || !crate::scheduler::is_live_child(watched, shell) {
+        let child = crate::scheduler::first_live_child(shell).unwrap_or(0);
+        WATCHED.store(child, Ordering::Relaxed);
+        WATCHED_SINCE_US.store(now, Ordering::Relaxed);
+        return 0;
+    }
+    if now < WATCHED_SINCE_US.load(Ordering::Relaxed) + limit {
+        return 0;
+    }
+    WATCHED.store(0, Ordering::Relaxed);
+    arch::serial::write_str("protofire: contest: program ran past its limit, ending process ");
+    arch::serial::write_u32(watched);
+    arch::serial::write_str("\n");
+    crate::scheduler::kill_tree(watched, 128 + 9)
+}
+
+/// End the active step if it ran past its limit.
+#[cfg(target_os = "none")]
+fn on_tick_step() -> usize {
+    let deadline = DEADLINE_US.load(core::sync::atomic::Ordering::Acquire);
+    if deadline == 0 || now_us().is_none_or(|now| now < deadline) {
+        return 0;
+    }
+    DEADLINE_US.store(0, core::sync::atomic::Ordering::Release);
+    let pid = ACTIVE.load(core::sync::atomic::Ordering::Acquire);
+    if pid == 0 {
+        return 0;
+    }
+    TIMED_OUT.store(true, core::sync::atomic::Ordering::Release);
+    arch::serial::write_str("protofire: contest: step ran past its limit, ending process ");
+    arch::serial::write_u32(pid);
+    arch::serial::write_str("\n");
+    // SIGKILL's status.
+    crate::scheduler::kill_tree(pid, 128 + 9)
+}
+
 /// The runner's volume, kept past its mount for [`sync_volume`].
 #[cfg(target_os = "none")]
 static VOLUME: spin::Mutex<Option<alloc::sync::Arc<fs::ext4::Ext4Volume>>> = spin::Mutex::new(None);
@@ -93,7 +269,7 @@ pub fn has_programs() -> bool {
     QUEUE
         .lock()
         .iter()
-        .any(|step| matches!(step, Step::Program(_)))
+        .any(|step| matches!(step, Step::Program(_) | Step::Script(..)))
 }
 
 /// Start the first contest program, if the scan found any.
@@ -142,18 +318,116 @@ fn become_root() {
     let Some(namespace) = crate::syscall::table::mounted_table() else {
         return;
     };
-    if namespace.mount("/", "ext4", "contest", volume).is_err() {
+    if namespace
+        .mount("/", "ext4", "contest", volume.clone())
+        .is_err()
+    {
         arch::serial::write_str("protofire: contest: could not mount the disk at /\n");
         return;
     }
     for step in QUEUE.lock().iter_mut() {
-        if let Step::Program(path) = step
+        if let Step::Program(path) | Step::Script(path, ..) = step
             && let Some(rest) = path.strip_prefix(CONTEST_PATH)
         {
             *path = alloc::string::String::from(rest);
         }
     }
     arch::serial::write_str("protofire: contest: EXT4 mounted at / for the run\n");
+    // POSIX shared memory: musl's `shm_open` opens a file in `/dev/shm`, and
+    // cyclictest and libc-test's cancellation points use it.
+    let shm = fs::TmpFsVolume::new("tmpfs", SHM_BYTES);
+    if namespace
+        .mount("/dev/shm", "tmpfs", "shm", alloc::sync::Arc::new(shm))
+        .is_err()
+    {
+        arch::serial::write_str("protofire: contest: could not mount /dev/shm\n");
+    }
+    // The boot's `/tmp` is a megabyte, enough for its own checks; iperf3
+    // keeps a 128 KiB file per stream there and LTP its whole scratch tree.
+    let tmp = fs::TmpFsVolume::new("tmpfs", TMP_BYTES);
+    if namespace
+        .mount("/tmp", "tmpfs", "tmp", alloc::sync::Arc::new(tmp))
+        .is_err()
+    {
+        arch::serial::write_str("protofire: contest: could not mount /tmp\n");
+    }
+    install_shell_in_bin(&namespace, &volume);
+}
+
+/// How large the `/dev/shm` volume may grow: a few shared segments.
+#[cfg(target_os = "none")]
+const SHM_BYTES: usize = 16 << 20;
+
+/// How large the run's `/tmp` may grow.  Its bytes are the kernel heap's,
+/// which is 64 MiB, so this is a share of it and not the disk's room.
+#[cfg(target_os = "none")]
+const TMP_BYTES: usize = 16 << 20;
+
+/// Make `/tmp`, and link the common busybox applets into `/bin` unless
+/// `/bin/ls` is there.
+///
+/// The scripts run bare `sleep`, `cp` and `basename`, and the busybox group
+/// runs `which ls`: all of them walk `PATH` for an executable by that name,
+/// and the runner's disk keeps its busybox beside the scripts with no
+/// `/bin`.  Each link is a fast symlink to the first group's busybox, which
+/// picks its applet by the name it was started under.
+#[cfg(target_os = "none")]
+fn install_shell_in_bin(namespace: &fs::MountTable, volume: &fs::ext4::Ext4Volume) {
+    use fs::FileSystem as _;
+    const APPLETS: &[&str] = &[
+        "ls", "sleep", "cp", "basename", "dirname", "cat", "echo", "mkdir", "rm", "mv", "ln",
+        "touch", "grep", "sed", "awk", "head", "tail", "wc", "sort", "kill", "ps", "env", "true",
+        "false", "expr", "test", "tr", "uname", "date", "chmod", "which", "find", "xargs", "sh",
+        "cut", "uniq", "printf", "pwd", "rmdir", "stat", "id", "seq", "od", "md5sum", "busybox",
+    ];
+    // LTP's test library and lmbench make their scratch files under `/tmp`,
+    // which the runner's disk does not have.
+    if namespace.lookup("/tmp").is_err() {
+        let _ = volume.create_dir("/tmp");
+    }
+    // LTP's library looks up `nobody` with `getpwnam`, and the runner's disk
+    // has no `/etc`: the two accounts every system has.
+    if namespace.lookup("/etc").is_err() {
+        let _ = volume.create_dir("/etc");
+    }
+    for (path, text) in [
+        (
+            "/etc/passwd",
+            "root:x:0:0:root:/root:/bin/sh\nnobody:x:65534:65534:nobody:/:/bin/false\n",
+        ),
+        (
+            "/etc/group",
+            "root:x:0:\nnogroup:x:65534:\nnobody:x:65534:\n",
+        ),
+    ] {
+        if namespace.lookup(path).is_err()
+            && let Ok(file) = volume.create_file(path)
+        {
+            let _ = file.write(0, text.as_bytes());
+        }
+    }
+    if namespace.lookup("/bin/ls").is_ok() {
+        return;
+    }
+    // The target as the volume names it: its root is the disk's.
+    let Some(target) = ["/glibc/busybox", "/musl/busybox"]
+        .into_iter()
+        .find(|path| volume.lookup(path).is_ok())
+    else {
+        return;
+    };
+    let _ = volume.create_dir("/bin");
+    let linked = APPLETS
+        .iter()
+        .filter(|name| {
+            volume
+                .create_symlink(target, &alloc::format!("/bin/{name}"))
+                .is_ok()
+        })
+        .count();
+    arch::serial::write_str("protofire: contest: linked ");
+    arch::serial::write_u32(linked as u32);
+    arch::serial::write_str(" busybox applet(s) into /bin\n");
 }
 
 /// Print markers up to the next queued program, then start it.
@@ -170,11 +444,47 @@ fn advance() -> bool {
                 arch::serial::write_program_str(&line);
                 continue;
             }
-            Some(Step::Program(path)) => path,
+            Some(Step::Program(path)) => {
+                *ACTIVE_GROUP.lock() = None;
+                (path, None)
+            }
+            Some(Step::Script(shell, script, group)) => {
+                *ACTIVE_GROUP.lock() = group;
+                (shell, Some(script))
+            }
         };
-        match crate::scheduler::spawn_contest_process(&path, "") {
+        let (path, script) = path;
+        let limit = step_limit_seconds(script.as_deref());
+        PROGRAM_LIMIT_US.store(
+            program_limit_seconds(script.as_deref()) * 1_000_000,
+            core::sync::atomic::Ordering::Release,
+        );
+        WATCHED.store(0, core::sync::atomic::Ordering::Relaxed);
+        let argv = match script {
+            None => alloc::vec![path.clone()],
+            Some(script) => alloc::vec![
+                alloc::format!("./{}", SHELL),
+                alloc::string::String::from("sh"),
+                script,
+            ],
+        };
+        let mut start = crate::process::linux_start::LinuxStart::with_arguments(argv);
+        // Each group's libc keeps its shared libraries in the `lib` beside
+        // its programs, not in `/lib`: a dynamic program's interpreter finds
+        // them through this, and the group's scripts pass it on.
+        if let Some((dir, _)) = path.rsplit_once('/')
+            && !dir.is_empty()
+        {
+            start.envp.push(alloc::format!("LD_LIBRARY_PATH={dir}/lib"));
+        }
+        match crate::scheduler::spawn_contest_process(&path, &start) {
             Ok(pid) => {
                 ACTIVE.store(pid, core::sync::atomic::Ordering::Release);
+                crate::scheduler::set_lineage_source(pid);
+                DEADLINE_US.store(
+                    now_us().map_or(0, |now| now + limit * 1_000_000),
+                    core::sync::atomic::Ordering::Release,
+                );
                 arch::serial::write_str("protofire: contest: started ");
                 arch::serial::write_str(&path);
                 arch::serial::write_str(" as process ");
@@ -212,10 +522,20 @@ pub fn on_program_exit(pid: u32) {
             core::sync::atomic::Ordering::Relaxed,
         )
         .is_ok()
-        && !advance()
     {
-        // Nothing left to run, and the last END marker is out.
-        sync_volume();
+        // A step the deadline stopped never reached its END line, and a
+        // group with no END is a group the judge cannot score.
+        if TIMED_OUT.swap(false, core::sync::atomic::Ordering::AcqRel)
+            && let Some(group) = ACTIVE_GROUP.lock().take()
+        {
+            arch::serial::write_program_str(&group_marker("END", &group));
+        }
+        // What the step left running ends with it.
+        crate::scheduler::kill_linux_except(pid, 128 + 9);
+        if !advance() {
+            // Nothing left to run, and the last END marker is out.
+            sync_volume();
+        }
     }
 }
 
@@ -356,11 +676,45 @@ pub fn mount_and_scan(namespace: &mut fs::MountTable) {
         steps.extend(programs.into_iter().map(Step::Program));
         steps.push(Step::Marker(group_marker("END", &group)));
     }
+    // The shell groups come after every directory's native group, so a
+    // shell that cannot start costs only its own columns.
+    for dir in group_roots(namespace) {
+        let entries = list_dir(namespace, &dir);
+        let has = |name: &str| {
+            entries
+                .iter()
+                .any(|entry| entry.kind == fs::NodeKind::File && entry.name == name)
+        };
+        if !has(SHELL) {
+            continue;
+        }
+        for group in SHELL_GROUPS {
+            let script = alloc::format!("{}{}", group, SCRIPT_SUFFIX);
+            if !has(&script) {
+                continue;
+            }
+            arch::serial::write_str("protofire: contest: ");
+            arch::serial::write_str(group);
+            arch::serial::write_str(": queued ");
+            arch::serial::write_str(&dir);
+            arch::serial::write_str("/");
+            arch::serial::write_str(&script);
+            arch::serial::write_str(" under the shell\n");
+            groups += 1;
+            let text = read_text(namespace, &alloc::format!("{}/{}", dir, script));
+            let name = group_name(&text).map(alloc::string::String::from);
+            steps.push(Step::Script(
+                alloc::format!("{}/{}", dir, SHELL),
+                script,
+                name,
+            ));
+        }
+    }
     arch::serial::write_str("protofire: contest: listed ");
     arch::serial::write_u32(scripts);
     arch::serial::write_str(" test script(s); ");
     arch::serial::write_u32(groups);
-    arch::serial::write_str(" group(s) need no shell and will run\n");
+    arch::serial::write_str(" group(s) will run\n");
     QUEUE.lock().extend(steps);
 }
 
@@ -514,8 +868,29 @@ mod script_tests {
     use super::group_name;
     use super::group_refusal;
     use super::order_by_names;
+    use super::program_limit_seconds;
     use super::run_all_names;
+    use super::step_limit_seconds;
     use alloc::string::String;
+
+    /// The libc tests' group may run longest of the short ones; a lone
+    /// program is the basic group's and has the shortest limit.
+    #[test]
+    fn each_step_has_a_limit_by_its_script() {
+        assert_eq!(step_limit_seconds(Some("libctest_testcode.sh")), 900);
+        assert_eq!(step_limit_seconds(Some("busybox_testcode.sh")), 600);
+        assert_eq!(step_limit_seconds(Some("cyclictest_testcode.sh")), 900);
+        assert_eq!(step_limit_seconds(None), 120);
+    }
+
+    /// Only LTP's tests are timed one by one; another script's child is a
+    /// runner that may rightly last the whole step.
+    #[test]
+    fn only_ltp_bounds_each_program() {
+        assert_eq!(program_limit_seconds(Some("ltp_testcode.sh")), 20);
+        assert_eq!(program_limit_seconds(Some("libctest_testcode.sh")), 0);
+        assert_eq!(program_limit_seconds(None), 0);
+    }
 
     /// The runner's own `basic_testcode.sh`, as the glibc tree carries it.
     const BASIC_GLIBC: &str = "./busybox echo \"#### OS COMP TEST GROUP START basic-glibc ####\"\n\
