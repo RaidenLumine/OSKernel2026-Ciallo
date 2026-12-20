@@ -43,7 +43,13 @@ pub(crate) const MAX_SYSCALLS: usize = syscall::PUBLIC_SYSCALL_COUNT as usize;
 /// parent holds into slots of its own.  hackbench's default run forks 400
 /// processes that each inherit up to thirty, so the bound is thousands, and
 /// the arrays live on the heap, where that costs no stack.
-pub const MAX_DESCRIPTORS: usize = 8192;
+///
+/// 8192 was one group short: the contest's cyclictest script runs that
+/// hackbench beside cyclictest, a late group's `socketpair` answered
+/// `EMFILE`, hackbench exited, and the script's later `kill` found no process
+/// and threw the stress results away.  Twice that leaves the run its margin
+/// for about a megabyte of heap.
+pub const MAX_DESCRIPTORS: usize = 16384;
 
 /// The highest descriptor number a process may name.
 ///

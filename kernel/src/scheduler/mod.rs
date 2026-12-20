@@ -1003,7 +1003,8 @@ pub fn preempt(frame: &mut arch::Context) {
         // resumed.  A timer in a system with one runnable task stays a
         // timer, the switch count does not move, and the delivery moves,
         // because it is the signal's arrival, not a scheduling decision.
-        if !scheduler.has_other_runnable(cpu) {
+        // A turn the tick cut short is the same: the task keeps the CPU.
+        if !scheduler.has_other_runnable(cpu) || scheduler.first_tick_of_turn(cpu) {
             if let Some(index) = scheduler.running.get(cpu).copied().flatten() {
                 scheduler.deliver_pending(index, frame);
             }

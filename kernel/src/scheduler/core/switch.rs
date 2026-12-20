@@ -511,6 +511,45 @@ impl Scheduler {
             return Some(candidate);
         }
 
+        // The ordinary rotation continues after the task this CPU leaves only
+        // when that task's turn was the rotation's own.  A task that went
+        // ahead of it, a real-time one or a new one on its first run, hands
+        // the CPU back **at** the rotation's place, which is the task it
+        // preempted.  glibc starts a thread with an affinity paused, so the
+        // new thread runs once, still ordinary, and blocks until its creator
+        // releases it: continuing after the new thread there sent the creator
+        // behind every runnable task again.
+        let cursor = self
+            .ordinary_cursor
+            .get(cpu)
+            .copied()
+            .flatten()
+            .filter(|index| *index < self.tasks.len());
+        let start = match (held, cursor) {
+            (Some(held), Some(cursor)) if held == cursor => start,
+            (_, Some(cursor)) => cursor,
+            (_, None) => start,
+        };
+
+        // A task no CPU has run yet goes ahead of the ordinary rotation, once.
+        // A new thread is ordinary until its own first instructions change
+        // that: cyclictest's threads raise themselves to real-time priority as
+        // they start, and behind hackbench's 400 processes the rotation reached
+        // them only after the one-second run was over.  Only a CPU leaving a
+        // task does this: an idle CPU's choice is the placement rule's below,
+        // which takes back a warm task before a new one.
+        for offset in 0..if held.is_some() { self.tasks.len() } else { 0 } {
+            let candidate = (start + offset) % self.tasks.len();
+            let task = &self.tasks[candidate];
+            if task.last_cpu == usize::MAX
+                && task.state == State::Runnable
+                && !self.is_running_elsewhere(cpu, candidate)
+                && Self::may_run_on(task, cpu)
+            {
+                return Some(candidate);
+            }
+        }
+
         // Two scans of the same rotation, and the difference between them is
         // the whole placement rule.
         //
@@ -705,6 +744,109 @@ mod tests {
             scheduler.next_runnable(0),
             Some(0),
             "the rotation lost its task"
+        );
+    }
+
+    /// The ordinary task a real-time task preempted runs as soon as the
+    /// real-time task leaves the CPU, ahead of the rest of the rotation.
+    #[test]
+    fn a_preempted_task_runs_when_the_real_time_task_leaves() {
+        let mut scheduler = Scheduler::new();
+        scheduler.add(Task::without_space("main"));
+        scheduler.add(Task::without_space("timer"));
+        scheduler.add(Task::without_space("busy one"));
+        scheduler.add(Task::without_space("busy two"));
+        scheduler.tasks[1].realtime = (1, 99);
+        scheduler.tasks[1].state = crate::scheduler::task::State::Blocked;
+        // Every ordinary task has run, so none is placed as new.
+        for index in [0, 2, 3] {
+            scheduler.tasks[index].last_cpu = 0;
+        }
+        scheduler.assign(0, 0);
+
+        // "main" wakes the real-time task, which takes the CPU.
+        scheduler.tasks[1].state = crate::scheduler::task::State::Runnable;
+        assert_eq!(scheduler.next_runnable(0), Some(1));
+        scheduler.assign(0, 1);
+
+        // The real-time task sleeps again.  The rotation after it would pick
+        // "busy one".
+        scheduler.tasks[1].state = crate::scheduler::task::State::Blocked;
+        assert_eq!(
+            scheduler.next_runnable(0),
+            Some(0),
+            "the preempted task went to the back of the rotation"
+        );
+
+        // An ordinary task leaving still passes the CPU on.
+        scheduler.assign(0, 0);
+        assert_eq!(scheduler.next_runnable(0), Some(2));
+    }
+
+    /// A task no CPU has run goes ahead of the ordinary rotation, and only
+    /// until it has run once.
+    #[test]
+    fn a_new_task_runs_before_the_rotation_reaches_it() {
+        let mut scheduler = Scheduler::new();
+        scheduler.add(Task::without_space("creator"));
+        scheduler.add(Task::without_space("busy one"));
+        scheduler.add(Task::without_space("new"));
+        scheduler.add(Task::without_space("busy two"));
+        for index in [0, 1, 3] {
+            scheduler.tasks[index].last_cpu = 0;
+        }
+        scheduler.assign(0, 0);
+        assert_eq!(
+            scheduler.next_runnable(0),
+            Some(2),
+            "the new task waited behind the rotation"
+        );
+
+        // The new task runs once, still ordinary, and blocks, as a thread
+        // glibc starts paused does: its creator resumes, not the rotation
+        // after the new task.
+        scheduler.assign(0, 2);
+        scheduler.tasks[2].state = crate::scheduler::task::State::Blocked;
+        assert_eq!(
+            scheduler.next_runnable(0),
+            Some(0),
+            "the creator lost its place to the task it made"
+        );
+
+        // Once it has run, it is in the rotation like any other.
+        scheduler.tasks[2].state = crate::scheduler::task::State::Runnable;
+        scheduler.assign(0, 1);
+        assert_eq!(scheduler.next_runnable(0), Some(2));
+    }
+
+    /// The tick that finds an ordinary turn just started leaves it running,
+    /// the next one ends it, and a waiting real-time task ends it at once.
+    #[test]
+    fn a_turn_outlasts_the_tick_it_started_in() {
+        let mut scheduler = Scheduler::new();
+        scheduler.add(Task::without_space("running"));
+        scheduler.add(Task::without_space("waiting"));
+        scheduler.assign(0, 0);
+        assert!(
+            scheduler.first_tick_of_turn(0),
+            "the first tick ended the turn"
+        );
+        assert!(
+            !scheduler.first_tick_of_turn(0),
+            "the second tick left the turn running"
+        );
+
+        scheduler.assign(0, 1);
+        assert!(
+            scheduler.first_tick_of_turn(0),
+            "a new turn did not get its first tick"
+        );
+
+        scheduler.assign(0, 0);
+        scheduler.tasks[1].realtime = (1, 50);
+        assert!(
+            !scheduler.first_tick_of_turn(0),
+            "a waiting real-time task was held off"
         );
     }
 

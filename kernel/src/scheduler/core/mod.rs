@@ -105,6 +105,20 @@ pub struct Scheduler {
     /// any other; leaving it is what a switch does, and it is why the array is
     /// the exclusion set rather than a separate flag.
     pub(crate) running: [Option<usize>; crate::per_cpu::MAX_CPUS],
+    /// The last task without a real-time priority each CPU was given.
+    ///
+    /// The ordinary rotation resumes here after a real-time task leaves the
+    /// CPU, so the task it preempted runs next.  Starting after the real-time
+    /// task instead sent the preempted one to the back of every runnable
+    /// task: cyclictest's main thread, ordinary, woke each real-time thread it
+    /// created and then waited behind hackbench's 400 processes before it could
+    /// create the next, and the contest's one-second run ended with seven of
+    /// its eight threads at zero cycles.
+    pub(crate) ordinary_cursor: [Option<usize>; crate::per_cpu::MAX_CPUS],
+    /// The thread each CPU's current turn has already had a tick in, which
+    /// [`first_tick_of_turn`](Self::first_tick_of_turn) reads.  Cleared when a
+    /// CPU is given a task, so every turn starts with one.
+    pub(crate) ticked: [Option<u32>; crate::per_cpu::MAX_CPUS],
     /// How many switches have happened, which the boot line reports.
     pub(crate) switches: usize,
     /// How many signal deliveries the install path has made, which the boot
@@ -210,6 +224,8 @@ impl Scheduler {
         Scheduler {
             tasks: Vec::new(),
             running: [None; crate::per_cpu::MAX_CPUS],
+            ordinary_cursor: [None; crate::per_cpu::MAX_CPUS],
+            ticked: [None; crate::per_cpu::MAX_CPUS],
             switches: 0,
             delivered_signals: 0,
             exited: 0,
@@ -416,9 +432,15 @@ impl Scheduler {
             // not the statement meant: `None` is.
             *slot = if task == usize::MAX { None } else { Some(task) };
         }
+        if let Some(ticked) = self.ticked.get_mut(cpu) {
+            *ticked = None;
+        }
         if task != usize::MAX
             && let Some(entry) = self.tasks.get_mut(task)
         {
+            // A first run is the new task's turn ahead of the rotation, not
+            // the rotation's own place: the task that made it keeps that.
+            let first_run = entry.last_cpu == usize::MAX;
             if entry.last_cpu != usize::MAX && entry.last_cpu != cpu {
                 self.migrations += 1;
                 self.last_migration = Some((task, entry.last_cpu, cpu));
@@ -431,6 +453,12 @@ impl Scheduler {
             // opposite of what happened.
             if cpu != crate::per_cpu::BOOT_SLOT {
                 entry.ran_off_boot_cpu = cpu;
+            }
+            if entry.realtime.1 == 0
+                && !first_run
+                && let Some(cursor) = self.ordinary_cursor.get_mut(cpu)
+            {
+                *cursor = Some(task);
             }
         }
     }
@@ -598,6 +626,47 @@ impl Scheduler {
                 && !self.is_running_elsewhere(cpu, index)
                 && Self::may_run_on(task, cpu)
         })
+    }
+
+    /// Whether the tick that just fired is the first of the running ordinary
+    /// task's turn, which leaves it running, answering `false` once that has
+    /// happened or when a real-time task is waiting for the CPU.
+    ///
+    /// The tick is periodic and a turn starts wherever the last task left
+    /// the CPU, so a tick that ended every turn gave a task that came in late
+    /// in a period almost nothing.  Under hackbench's 400 processes,
+    /// cyclictest's main thread got such a sliver once per round and needed
+    /// several rounds to create one thread, a third of a second each, and its
+    /// one-second run ended before seven of eight threads started.  With this,
+    /// a turn lasts one to two periods.
+    pub fn first_tick_of_turn(&mut self, cpu: usize) -> bool {
+        let Some(index) = self.running.get(cpu).copied().flatten() else {
+            return false;
+        };
+        let Some(task) = self.tasks.get(index) else {
+            return false;
+        };
+        if task.realtime.1 != 0 {
+            return false;
+        }
+        let tid = task.tid;
+        let real_time_waits = self.tasks.iter().enumerate().any(|(other, task)| {
+            other != index
+                && task.realtime.1 != 0
+                && task.state == State::Runnable
+                && !self.is_running_elsewhere(cpu, other)
+                && Self::may_run_on(task, cpu)
+        });
+        if real_time_waits {
+            return false;
+        }
+        match self.ticked.get_mut(cpu) {
+            Some(ticked) if *ticked != Some(tid) => {
+                *ticked = Some(tid);
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Whether a task other than the current one could still finish.
