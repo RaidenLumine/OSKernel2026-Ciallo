@@ -683,6 +683,17 @@ impl Scheduler {
                 candidates.push(alloc::format!("/{root}/lib/libc.so"));
             }
         }
+        // The contest disk's `basic` programs are byte-identical under both
+        // libc directories and all link against glibc's loader, so a program
+        // under `musl/` still needs `/glibc/lib/ld-linux-*`.  Search both
+        // lib directories by name: the loader a program asks for is stored
+        // under one of them, whichever directory the program itself sits in.
+        for root in ["glibc", "musl"] {
+            let candidate = alloc::format!("/{root}/lib/{name}");
+            if !candidates.contains(&candidate) {
+                candidates.push(candidate);
+            }
+        }
         let window_end = crate::process::program_base(1) + crate::address_space::USER_WINDOW;
         let base = window_end - INTERPRETER_SPAN;
         let mut last = abi::Error::NotFound;
