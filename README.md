@@ -143,10 +143,11 @@ QEMU 10.0.2，本机另用 QEMU 10.2.1/10.2.2 做过验证。分项测试、官�
 - **评测证据日志**：[`docs/contest/evidence/README.md`](docs/contest/evidence/README.md)
 
 **官方平台测试记录**：[`docs/contest/evidence/official-scores.md`](docs/contest/evidence/official-scores.md)。
-2026-12-21 完整评测总分 **1422.70**（结果页报告值）；`basic` 之外另有九组得分，
-其中 busybox、lua、libctest、ltp、iozone、iperf 均满分或接近满分。分组明细相加
-为 2187.09，与结果页总分的差异以及 `basic-musl` 归零的回退见证据文档。上一轮
-2026-12-18 的总分是 408.0，只有 `basic` 四组得分。
+2026-12-21 17:42 完整评测总分 **1532.05**（排行榜第 70/93 名），比同日 02:07
+的 1422.70 提高 109.34：LoongArch `test_clone` 恢复 4/4，`basic-musl` 在
+LoongArch 恢复 102/102；RISC-V 的 `basic-musl` 仍为 0，因为该轮平台盘没有
+列出对应的测试脚本。分组明细相加为 2296.43，与结果页总分的口径差以及两轮
+逐项变化见证据文档。2026-12-18 的总分是 408.0，当时只有 `basic` 四组得分。
 
 **演示视频**是三类材料中唯一还缺的一项。技术方案要求上传至百度网盘并把分享链接
 写在本文件，发布后在此处补上链接与提取码。

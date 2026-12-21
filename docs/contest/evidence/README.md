@@ -2,14 +2,16 @@
 
 ## Official platform result (2026-12-21)
 
-[`official-scores.md`](official-scores.md) records the platform's latest full run:
-the result page reports a total of 1422.70 across all eleven groups, up from
-408.0 on 2026-12-18 when only `basic` scored. It keeps both the page's reported
-total and the sum of the per-group columns (2187.09), which disagree by 764.39;
-the page gives no rule for the total. The same file records the `basic` regressions
-in this run: `basic-musl` scored 0 on both machines and `basic-glibc` dropped to
-98/102 on loongarch64 at `test_clone`. The raw platform export is kept outside
-the repository; the page offered no output-log download this time.
+[`official-scores.md`](official-scores.md) records two full runs on 2026-12-21.
+The latest, started at 17:42, reports **1532.05** on the result page and ranks
+70 among the 93 scored teams on the leaderboard. The earlier 02:07 run scored
+1422.70; the 2026-12-18 run scored 408.0 when only `basic` produced points.
+The latest run recovers LoongArch `test_clone` to 4/4 and `basic-musl` to
+102/102; RISC-V `basic-musl` remains 0 because that platform disk did not list the
+musl `basic` test script (21 groups, not 22). The file also records
+the unchanged 764.39 gap between the page total and the sum of the group
+columns, and the QEMU commands used by the runner. Raw exports and serial logs
+are kept outside the repository.
 
 ## Basic group logs and score
 

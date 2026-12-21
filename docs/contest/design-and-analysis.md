@@ -49,7 +49,7 @@ LoongArch 镜像 `kernel-la` 现在是面向 `loongarch64-unknown-none` 构建�
 
 `basic` 组的历史调分过程记录在 `docs/status.md`：从 fix9 镜像上的 76/102，经恢复空 `mnt/`、带 `wstatus` 回写的 Linux `wait4`、每任务 stdout 行缓冲、调用方栈上的进程 `clone`、采用堆表的描述符编号空间，最终到 102/102。官方完整评测盘上四组 `basic` 的本地复测同样全部为 102/102，日志见 `docs/contest/evidence/README.md`。
 
-2026-12-20 的改动把其余非 LTP 组也跑到了终点：Linux 侧补齐 socket、信号、statx/procfs 与 `/tmp` tmpfs，内存侧不再把内核恒等映射留给 LoongArch 用户根表，调度侧回收线程槽位并修正 tick 与轮转，文件系统侧合并 ext4 连续读并按 inode 缓存目录名。随后一次完整评测让十个组取得非零分，结果页报告总分 1422.70；分组明细相加为 2187.09，二者口径差异见 `docs/contest/evidence/official-scores.md`。本轮 `basic` 出现回退：`basic-musl` 两组为 0，`basic-glibc` 的 LoongArch 因 `test_clone` 为 98/102，这是下一步要单独复现和修复的问题。
+2026-12-20 的改动把其余非 LTP 组也跑到了终点：Linux 侧补齐 socket、信号、statx/procfs 与 `/tmp` tmpfs，内存侧不再把内核恒等映射留给 LoongArch 用户根表，调度侧回收线程槽位并修正 tick 与轮转，文件系统侧合并 ext4 连续读并按 inode 缓存目录名。2026-12-21 02:07 的完整评测让十个组取得非零分，结果页报告总分 1422.70；分组明细相加为 2187.09。随后 `435b0fc6` 修复动态解释器跨 libc 搜索与 `st_ino` 符号，`f3145d15` 让无对应标志的 clone 指针参数不再被误判为 thread；17:42 的复测总分升到 1532.05，LoongArch `test_clone` 与 `basic-musl` 均为满分。RISC-V `basic-musl` 仍为 0，因为该轮平台盘没有列出 `basic_testcode.sh`，不是内核回退。两轮口径差异与逐项变化见 `docs/contest/evidence/official-scores.md`。
 
 ## AI 工具使用说明
 
