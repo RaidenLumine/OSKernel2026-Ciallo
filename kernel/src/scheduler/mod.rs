@@ -1544,18 +1544,6 @@ pub(crate) fn process_exists(pid: u32) -> bool {
     })
 }
 
-/// Whether `pid` is a live process whose parent is `parent`.
-#[cfg(target_os = "none")]
-pub(crate) fn is_live_child(pid: u32, parent: u32) -> bool {
-    with_scheduler(|scheduler| {
-        scheduler.as_ref().is_some_and(|scheduler| {
-            scheduler.tasks.iter().any(|task| {
-                task.pid == pid && task.parent == parent && task.state != task::State::Finished
-            })
-        })
-    })
-}
-
 /// The lowest-numbered live child of `parent`, if it has one.
 #[cfg(target_os = "none")]
 pub(crate) fn first_live_child(parent: u32) -> Option<u32> {
@@ -1571,6 +1559,26 @@ pub(crate) fn first_live_child(parent: u32) -> Option<u32> {
                 })
                 .map(|task| task.pid)
                 .min()
+        })
+    })
+}
+
+/// Whether any live task still belongs to `lineage`.
+///
+/// A program's children can outlive the process that started it: LTP's
+/// `cgroup_fj_proc` forks helpers it never reaps, and the process a script
+/// started may exit while its descendants carry on.  A lineage names every
+/// task descended from one child of the contest shell, so it stays true
+/// while any of them is alive -- unlike a single pid's parent link, which
+/// momentarily breaks as the tree changes and used to reset a deadline.
+#[cfg(target_os = "none")]
+pub(crate) fn lineage_alive(lineage: u32) -> bool {
+    with_scheduler(|scheduler| {
+        scheduler.as_ref().is_some_and(|scheduler| {
+            scheduler
+                .tasks
+                .iter()
+                .any(|task| task.lineage == lineage && task.state != task::State::Finished)
         })
     })
 }

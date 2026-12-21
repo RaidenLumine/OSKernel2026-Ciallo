@@ -64,6 +64,17 @@ pub(crate) fn serve(
     frame: &mut arch::Context,
     native: NativeServe,
 ) -> CallOutcome {
+    // A task another process killed ends at its next call.  This check has to
+    // be here, at the single entry for every Linux call, and not only in
+    // `serve_linux`: `rt_sigsuspend` is handled in this module and parks the
+    // caller again when no signal is ready, so a task the contest watchdog
+    // killed while it waited for a signal would never reach the check in
+    // `serve_linux` and would stay parked for the rest of the step.  Ending it
+    // here lets the watchdog free a program stuck in `sigsuspend` (LTP's
+    // `cgroup_fj_proc`) and let the script move on to the next case.
+    if let Some(outcome) = crate::scheduler::end_if_killed(frame) {
+        return outcome;
+    }
     if !matches!(call.number, l::RT_SIGRETURN | l::RT_SIGSUSPEND) && ready() {
         // The call has not run: the handler runs first and the call after
         // it, as if the signal had arrived just before the call was made.

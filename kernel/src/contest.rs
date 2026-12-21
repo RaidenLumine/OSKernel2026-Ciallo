@@ -220,20 +220,39 @@ fn on_tick_program() -> usize {
     }
     NEXT_LOOK_US.store(now + 500_000, Ordering::Relaxed);
     let watched = WATCHED.load(Ordering::Relaxed);
-    if watched == 0 || !crate::scheduler::is_live_child(watched, shell) {
+
+    // A new child of the shell starts a new program, so begin its clock now.
+    // The watch is one of the shell's direct children, which is the root of a
+    // lineage; its descendants share that lineage even when the child itself
+    // has exited.
+    if watched == 0 {
         let child = crate::scheduler::first_live_child(shell).unwrap_or(0);
         WATCHED.store(child, Ordering::Relaxed);
         WATCHED_SINCE_US.store(now, Ordering::Relaxed);
         return 0;
     }
-    if now < WATCHED_SINCE_US.load(Ordering::Relaxed) + limit {
-        return 0;
+
+    // Check the deadline *before* deciding the watch is over.  A lineage stays
+    // live while any descendant runs, so a helper outliving the program that
+    // started it can no longer reset the clock just as it expires -- the
+    // single-pid parent link used to break there and let `cgroup_fj_proc` hold
+    // the LTP step for its whole budget.
+    if now >= WATCHED_SINCE_US.load(Ordering::Relaxed) + limit {
+        WATCHED.store(0, Ordering::Relaxed);
+        arch::serial::write_str("protofire: contest: program ran past its limit, ending process ");
+        arch::serial::write_u32(watched);
+        arch::serial::write_str("\n");
+        return crate::scheduler::kill_tree(watched, 128 + 9);
     }
-    WATCHED.store(0, Ordering::Relaxed);
-    arch::serial::write_str("protofire: contest: program ran past its limit, ending process ");
-    arch::serial::write_u32(watched);
-    arch::serial::write_str("\n");
-    crate::scheduler::kill_tree(watched, 128 + 9)
+
+    // Only a lineage with no live member is over: move the watch to the next
+    // child of the shell so the script can run the program after it.
+    if !crate::scheduler::lineage_alive(watched) {
+        let child = crate::scheduler::first_live_child(shell).unwrap_or(0);
+        WATCHED.store(child, Ordering::Relaxed);
+        WATCHED_SINCE_US.store(now, Ordering::Relaxed);
+    }
+    0
 }
 
 /// End the active step if it ran past its limit.
