@@ -1,6 +1,21 @@
-# Basic group logs and score
+# Contest evidence
 
-## On the official full disks
+## Official platform result (2026-12-21)
+
+[`official-scores.md`](official-scores.md) records the platform's latest full run:
+the result page reports a total of 1422.70 across all eleven groups, up from
+408.0 on 2026-12-18 when only `basic` scored. It keeps both the page's reported
+total and the sum of the per-group columns (2187.09), which disagree by 764.39;
+the page gives no rule for the total. The same file records the `basic` regressions
+in this run: `basic-musl` scored 0 on both machines and `basic-glibc` dropped to
+98/102 on loongarch64 at `test_clone`. The raw platform export is kept outside
+the repository; the page offered no output-log download this time.
+
+## Basic group logs and score
+
+These older files are local self-tests, not the platform's own record.
+
+### On the official full disks
 
 Two serial logs taken on 2026-12-17 from commit `1f310f77` of `basic-4col`,
 booted on the official test disks
@@ -22,7 +37,7 @@ The compressed disks `sdcard-rv.img.xz` and `sdcard-la.img.xz` have SHA-256
 The judge, QEMU and arguments are the ones below.  This is a self-test too,
 not the platform's own record.
 
-## On the local basic disk
+### On the local basic disk
 
 Two serial logs and the judge's answer for them, taken on 2026-12-15 from
 commit `effaa4b9` of `la-impl`.  This rerun followed the loader change that

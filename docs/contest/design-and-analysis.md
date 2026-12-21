@@ -16,7 +16,16 @@ LoongArch 镜像 `kernel-la` 现在是面向 `loongarch64-unknown-none` 构建�
 
 - 启动镜像是 ELF，而不是原始二进制。QEMU 的 RISC-V `virt` 机器把 ELF 段加载到各自的物理地址，OpenSBI 在 S 模式下进入内核并在 `a1` 中传入设备树。链接脚本是 `arch/riscv64/linker-riscv64.ld`。
 - 依赖全部 vendor 到仓库中。`vendor/` 保存每个 registry crate 的源码，`docs/status.md` 记录离线构建检查。赛事 Clone 会丢弃隐藏文件，因此 `Makefile` 从 `cargo-config.toml` 与 `vendor-checksums/` 恢复 cargo 配置和校验文件。
-- 系统调用 ABI 是本树自己的，定义在 `abi/src/number.rs`。每任务模式与翻译层让第二类任务能够使用赛题预编译程序所用的 Linux riscv64 ABI；两者共享陷阱路径与处理函数。RFC 0026 记录了该决策。
+- 系统调用 ABI 是本树自己的，定义在 `abi/src/number.rs`。每任务模式与翻译层让第二类任务能够使用赛题预编译程序所用的 Linux ABI；两者共享陷阱路径与处理函数。RFC 0026 记录了该决策。
+
+## 第三方组件与开源声明
+
+技术方案 3.2 要求第三方库、模块或借鉴的源码在设计文档与源码头部明确说明。本树没有复制任何操作系统内核或其他 GPL 项目的源码，这一点也写在 `NOTICE` 的「磁盘格式实现」小节。
+
+- **依赖库**：所有 registry crate 的源码放在 `vendor/`，各自的许可证随 crate 保留。`Cargo.lock` 是完整清单，`LICENSES/README.md` 说明本树自写代码与第三方代码的分界。
+- **文件格式驱动**：十个文件系统驱动按公开的磁盘格式规范实现，不复制实现该格式的程序源码。规范未明确的歧义处，参考的是参考程序的可观察行为（往磁盘写了什么、拒绝什么），而不是其源码。
+- **源码头部**：每个 crate 的 `//!` 头说明本文件的职责与来源，`docs/fmts/comments.md` 是头部格式规则，`scripts/verify.sh` 的源码头检查保证这些头部不被破坏。本树不逐文件重复许可证头，理由见 `LICENSES/README.md`。
+- **公开安排**：规则要求成绩公布后公开代码、文档与演示视频；本仓库按该要求保持可公开状态。
 
 ## 实现重点
 
@@ -34,10 +43,27 @@ LoongArch 镜像 `kernel-la` 现在是面向 `loongarch64-unknown-none` 构建�
 
 ## 赛题接口与遗留问题
 
-赛题 runner 通过 virtio 块设备挂载 EXT4 镜像。镜像为每个 C 库各设一个目录，即 `musl/` 与 `glibc/`，各自在程序旁放有每个测试组的 `<group>_testcode.sh`。内核必须扫描该镜像、串行运行测试点、打印分组标记和结果，然后关机。RISC-V 机器从设备树发现 runner 的 virtio-MMIO 功能，驱动 legacy MMIO 块设备，并把外部 EXT4 卷挂载到 `/contest`。扫描在卷根目录及它直接下属的每个目录中寻找 basic_testcode.sh，从脚本自己的 `GROUP START` 行读取组名（`basic-musl`、`basic-glibc`），因为 runner 按该名字给组计分。随后它把该组的 START 标记、组内 `basic/` 目录里按 run-all.sh 列出顺序排列的 ELF、以及 END 标记依次放入队列。其他所有组的脚本都需要 shell，因此那些组不会运行，也不会产生标记。第一个程序启动前，卷还会同时挂载到 `/`，因为 runner 的程序期待这些路径：`test_chdir` 把 `/glibc/basic/test_chdir` 读入 30 字节缓冲区，放在 `/contest` 下的同一路径放不下。队列是串行的，一个程序的标记不会与另一个程序的输出交错。测试点运行期间内核日志写入被静音，只有程序输出与组标记会到达 runner 的串口读取器。队列清空后，内核通过 SBI SRST 关机，QEMU 以状态 0 退出。
+赛题 runner 通过 virtio 块设备挂载 EXT4 镜像。镜像为每个 C 库各设一个目录，即 `musl/` 与 `glibc/`，各自在程序旁放有每个测试组的 `<group>_testcode.sh`。内核必须扫描该镜像、串行运行测试点、打印分组标记和结果，然后关机。RISC-V 机器从设备树发现 runner 的 virtio-MMIO 功能，驱动 legacy MMIO 块设备，并把外部 EXT4 卷挂载到 `/contest`；LoongArch 机器在 PCI 上发现 virtio-blk。扫描在卷根目录及它直接下属的每个目录中寻找 `<group>_testcode.sh`，从脚本自己的 `GROUP START` 行读取组名（如 `basic-musl`、`busybox-glibc`），因为 runner 按该名字给组计分。随后它把该组的 START 标记、脚本依次调用的 ELF、以及 END 标记放入队列。脚本在盘上的 busybox shell 下运行，因此 shell 所需的调用与每个组用到的系统调用都在翻译层覆盖范围内；LTP 的脚本依赖更复杂的 shell 特性，本轮仍不运行。第一个程序启动前，卷还会同时挂载到 `/`，因为 runner 的程序期待这些路径：`test_chdir` 把 `/glibc/basic/test_chdir` 读入 30 字节缓冲区，放在 `/contest` 下的同一路径放不下。队列是串行的，一个程序的标记不会与另一个程序的输出交错；每组与每个程序有独立超时，超时会终止整个进程 lineage，避免 `fork` 循环拖住后续组。测试点运行期间内核日志写入被静音，只有程序输出与组标记会到达 runner 的串口读取器。队列清空后，内核通过 SBI SRST（LoongArch 为关机设备）关机，QEMU 以状态 0 退出。
 
 执行路径已端到端接通。每个测试 ELF 都作为 Linux 模式任务启动，工作目录设为镜像中的对应目录，描述符 0、1、2 保留为标准流。loader 有专门的赛题策略，因为真实镜像与最初使用的手工样本不同：32 个 basic ELF 中有 30 个只有一个可写/可执行 LOAD 段，另外两个带有 `PT_INTERP` 头，尽管其动态段不需要重定位。严格的原生加载继续拒绝这两种形态；赛题路径接受它们，并把 `0x1000` 链接地址重定位到用户窗口。程序的 `ecall` 经过翻译层，将 Linux 调用号和 errno 映射过来，补齐赛题 libc 遗留的参数尾部，并以 Linux 的返回形态提供 stdout、`fstat`、`getdents64`、`brk` 与 `munmap`。扫描镜像时发现的损坏 TLSF 空闲块大小，现在由分配器内部直接拒绝，而不是靠扫描过滤器掩盖。
 
-使用 runner 自带工具链与设备参数的一次完整运行执行了全部 32 个测试点，在 fix9 镜像上得分为 76/102；恢复空的 `mnt/` 目录升到 80/102；提供带写回 `wstatus` 的 Linux `wait4` 并恢复 fork 前已存在的 RWE 页，升到 92/102；每任务 stdout 行缓冲升到 96/102；在调用方提供的栈上恢复执行进程 `clone` 升到 100/102；带 stdout 别名、采用堆表的文件描述符编号空间升到 102/102。共享内存或 TLS 的 `clone` 仍返回 `ENOSYS`，线程不在范围内。描述符槽位池保持 64 个，而每进程编号空间改为堆表，这就是 `dup2(1, 100)` 能工作、且没有引发此前内联扩容造成的启动栈回归的原因。RFC 0026 记录了该 ABI 决策。官方完整评测盘上的四组 basic 本地复测同样全部为 102/102，结果保存在 `docs/contest/evidence/README.md`。
+`basic` 组的历史调分过程记录在 `docs/status.md`：从 fix9 镜像上的 76/102，经恢复空 `mnt/`、带 `wstatus` 回写的 Linux `wait4`、每任务 stdout 行缓冲、调用方栈上的进程 `clone`、采用堆表的描述符编号空间，最终到 102/102。官方完整评测盘上四组 `basic` 的本地复测同样全部为 102/102，日志见 `docs/contest/evidence/README.md`。
 
-`docs/contest/ai-usage.md` 记录了使用的 AI 工具及其使用方式。`just verify` 是每个改动必须通过的日常门禁；`just verify-p2` 与 `just verify-p3` 是包含整机启动与外部 judge 的发布层。
+2026-12-20 的改动把其余非 LTP 组也跑到了终点：Linux 侧补齐 socket、信号、statx/procfs 与 `/tmp` tmpfs，内存侧不再把内核恒等映射留给 LoongArch 用户根表，调度侧回收线程槽位并修正 tick 与轮转，文件系统侧合并 ext4 连续读并按 inode 缓存目录名。随后一次完整评测让十个组取得非零分，结果页报告总分 1422.70；分组明细相加为 2187.09，二者口径差异见 `docs/contest/evidence/official-scores.md`。本轮 `basic` 出现回退：`basic-musl` 两组为 0，`basic-glibc` 的 LoongArch 因 `test_clone` 为 98/102，这是下一步要单独复现和修复的问题。
+
+## AI 工具使用说明
+
+技术方案 3.1.1 要求设计文档说明所用 AI 工具的名称与版本、使用目的和环节、主要提示词或交互方式。本节给出摘要，完整记录见 `docs/contest/ai-usage.md`。
+
+- **名称与版本**：DeepSeek V4.1 Flash（含多个版本标签）、GLM 5.3 Flash、腾讯 Hy4 Flash、Claude Opus 5.5、OpenAI GPT-5、Gemini，以及配合 DeepSeek 使用的 ZCode。
+- **使用目的与环节**：起草 Rust 模块与注释、调试时搜索代码树、概括文件系统与网络代码行为、分析测试失败，以及起草和修订文档。架构、机制选择与门禁脚本由作者完成，每项改动都由作者用 `just verify` 和门禁所断言的启动日志验证。
+- **交互方式**：迭代式。工具先给出模块或修复的初稿，作者对照周边接口阅读并持续修改，直到符合本树格式规则并通过门禁；设计决策在代码合入前先由 `docs/rfcs/` 下的 RFC 论证。
+- **比例与审阅**：按作者审阅后的估计，约 70% 的 Rust 源码由 AI 辅助起草初稿再经修改，约 30% 由作者直接编写；文档约为 60% 与 40%。没有未经审阅就直接采纳的内容。
+
+## 软件工程规范
+
+文档、代码注释与开发流程按以下约定维护，对应技术方案 2.1 的软件工程规范评分项：
+
+- **提交规范**：每次提交带 `Signed-off-by`，正文每行不超过 72 字符；可选 `Assisted-by` 排在签名之后。RFC 0030 记录了允许 merge commit 的条件。
+- **设计决策**：涉及接口与架构的改动先在 `docs/rfcs/` 写下决策，索引与编号由 `scripts/check-rfcs.sh` 校验。
+- **门禁分层**：`just verify` 是日常门禁，覆盖源码头、注释标点、文档引用与库存、许可证、提交信息、各 crate 测试、棘轮与裸机构建；`just verify-p2` 与 `just verify-p3` 追加整机启动与外部 judge。文档与代码不一致时以代码为准，文档视为待修复的缺陷。

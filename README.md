@@ -41,11 +41,11 @@ protofire 是一个用 Rust 写成的独立 `no_std` 裸机内核，按 crate �
   DMA 窗口。
 
 评测时 runner 通过 virtio 块设备挂载一个无分区表的 EXT4 磁盘。磁盘中的 `glibc/`
-与 `musl/` 目录各放有 `<组名>_testcode.sh`，内核扫描磁盘、找出无需 shell 的
-`basic` 组，按脚本给出的顺序串行运行 32 个测试程序，输出每组 START/END 标记，
-完成后关机。在官方完整评测盘上，RISC-V 与 LoongArch 的 `basic-glibc`、
-`basic-musl` 四组在本地自测中均为 102/102，日志见
-[`docs/contest/evidence/`](docs/contest/evidence/README.md)。
+与 `musl/` 目录各放有 `<组名>_testcode.sh`，内核扫描磁盘，把各组脚本及其程序
+放入队列，用盘上的 busybox shell 串行运行，输出每组 START/END 标记，完成后
+关机。2026-12-20 起所有非 LTP 组都能跑到终点；2026-12-21 的官方评测中十组
+取得非零分。组内扫描、超时与 shell 细节见 `kernel/src/contest.rs`，成绩见
+[官方平台记录](docs/contest/evidence/official-scores.md)。
 
 ## 构建
 
@@ -117,31 +117,53 @@ QEMU 10.0.2，本机另用 QEMU 10.2.1/10.2.2 做过验证。分项测试、官�
 
 ## 赛事提交材料
 
-- **设计与分析文档**：[`docs/contest/design-and-analysis.md`](docs/contest/design-and-analysis.md)
-- **AI 工具使用说明**：[`docs/contest/ai-usage.md`](docs/contest/ai-usage.md)
+技术方案 3.1.1 要求三类材料。下表逐项给出仓库内的入口：
+
+| 要求 | 仓库入口 | 状态 |
+|---|---|---|
+| 完整工程文件（源码、注释、辅助编译文件、可正确编译的构建环境） | [`Makefile`](Makefile)、[`Dockerfile`](Dockerfile)、[`justfile`](justfile)、[`vendor/`](vendor/) | 已提交 |
+| 操作系统设计与分析文档（设计思路、实现重点、问题与方法、AI 使用说明） | [`docs/contest/design-and-analysis.md`](docs/contest/design-and-analysis.md)、[`docs/contest/ai-usage.md`](docs/contest/ai-usage.md) | 已提交 |
+| 演示视频（上传百度网盘，链接写入本文件） | 见下方说明 | **尚未提交** |
+
+技术方案 2.1 的评分权重（满分 100）与上表材料的对应关系：
+
+| 评分项 | 权重 | 对应内容 |
+|---|---:|---|
+| 代码通过率 | 40% | `Makefile` 构建产物与[官方平台记录](docs/contest/evidence/official-scores.md) |
+| 文档撰写 | 20% | 设计与分析文档 |
+| 文档与代码注释符合软件工程规范 | 20% | 源码头、注释与文档门禁、`NOTICE` 与 `LICENSES/README.md` |
+| AI 工具说明 | 10% | AI 工具使用说明 |
+| 演示视频 | 10% | 百度网盘链接（待补） |
+
+配套材料与声明：
+
 - **测试与复现指南**：[`docs/contest/testing.md`](docs/contest/testing.md)
 - **模块依赖审计**：[`docs/contest/module-dependency-audit.md`](docs/contest/module-dependency-audit.md)
-- **构建环境**：[`Dockerfile`](Dockerfile)
-- **构建入口**：[`Makefile`](Makefile)
+- **第三方库与开源声明**：[`NOTICE`](NOTICE)、[`LICENSES/README.md`](LICENSES/README.md)
 - **评测证据日志**：[`docs/contest/evidence/README.md`](docs/contest/evidence/README.md)
-- **演示视频**：尚未发布。视频将上传至百度网盘，发布后在此处补充分享链接与提取码。
-- **官方平台测试记录**：尚未取得。技术方案要求自动测试平台中至少有一次完整通过
-  功能与性能测试的记录和有效成绩；当前仓库中的 102/102 等成绩均为本地复现自测，
-  不是官方平台记录，取得平台记录后再更新此处。
+
+**官方平台测试记录**：[`docs/contest/evidence/official-scores.md`](docs/contest/evidence/official-scores.md)。
+2026-12-21 完整评测总分 **1422.70**（结果页报告值）；`basic` 之外另有九组得分，
+其中 busybox、lua、libctest、ltp、iozone、iperf 均满分或接近满分。分组明细相加
+为 2187.09，与结果页总分的差异以及 `basic-musl` 归零的回退见证据文档。上一轮
+2026-12-18 的总分是 408.0，只有 `basic` 四组得分。
+
+**演示视频**是三类材料中唯一还缺的一项。技术方案要求上传至百度网盘并把分享链接
+写在本文件，发布后在此处补上链接与提取码。
 
 ### 本地自测结果与边界
 
 - 官方完整评测盘 `sdcard-rv.img`、`sdcard-la.img`（`pre-20250615` 发布）在官方
-  评测镜像的 QEMU 10.0.2 下，RISC-V 与 LoongArch 的 `basic-glibc`、`basic-musl`
-  四组经官方 `judge_basic-musl.py` 判分均为 102/102；日志已提交到
-  `docs/contest/evidence/`。
+  评测镜像的 QEMU 10.0.2 下，四组 `basic` 的本地判分均为 102/102；日志见
+  [`docs/contest/evidence/`](docs/contest/evidence/README.md)。这是 2026-12-17
+  的历史自测，不代表最新平台成绩。
 - 本地单组 EXT4 盘、QEMU 10.0.2 与 10.2.2 下两架构同为 102/102，历史过程与
   修复轨迹见 `docs/status.md` 和 `docs/contest/evidence/README.md`。
 - QEMU 9.2.1 下 `kernel-la` 可正常启动，`xtask check --machine loongarch64`
   的 31 条必需输出全部通过；`-smp` 大于 1 时只有 CPU 0 运行。
-- **已知边界**：当前只运行 `basic` 组，其余测试组的脚本需要 shell，本内核不会
-  执行；LoongArch 当前为单核（`MAX_SECONDARY_HARTS = 0`，SMP 尚未实现），不能
-  覆盖决赛 8 核 RISC-V / 12 核 LoongArch 的 BuildStorm 多核负载。
+- **已知边界**：LoongArch 当前为单核（`MAX_SECONDARY_HARTS = 0`，SMP 尚未实现），
+  不能覆盖决赛 8 核 RISC-V / 12 核 LoongArch 的 BuildStorm 多核负载；这一缺口
+  按 GitHub issue 跟踪。
 
 ## 工程文档与协作
 
