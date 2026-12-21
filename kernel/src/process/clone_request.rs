@@ -119,11 +119,13 @@ pub(crate) fn classify(
         // wrapper does not clear `a2..=a4`, so they hold stale call arguments;
         // they mean nothing without a child stack and must not be inspected.
         CloneRequest::Fork
-    } else if ptid != 0 || tls != 0 || ctid != 0 {
-        // A `clone` with its own stack and any of the thread pointers is a
-        // thread, which this kernel does not implement.
-        CloneRequest::Unsupported
     } else {
+        // Linux only reads a pointer argument when its flag asks for one.
+        // The contest libc's LoongArch `clone` leaves `ctid` set to `1` even
+        // though it passes bare `SIGCHLD` and no thread flag; rejecting a
+        // nonzero pointer here turned a valid process clone into `ENOSYS`.
+        // Shared memory and TLS are already excluded by the flag test above,
+        // so these words are stale data and cannot make this a thread.
         CloneRequest::ForkWithStack(stack)
     }
 }
@@ -156,6 +158,12 @@ mod tests {
         // low 16 bytes hold the child function and its argument.
         assert_eq!(
             classify(SIGCHLD, 0x8000_0000, 0, 0, 0),
+            CloneRequest::ForkWithStack(0x8000_0000)
+        );
+        // LoongArch's wrapper leaves `ctid` at 1 without setting any flag that
+        // names it.  Linux ignores the word, so a process clone must too.
+        assert_eq!(
+            classify(SIGCHLD, 0x8000_0000, 0, 0, 1),
             CloneRequest::ForkWithStack(0x8000_0000)
         );
     }
@@ -212,17 +220,18 @@ mod tests {
     }
 
     #[test]
-    fn thread_pointer_arguments_are_unsupported() {
+    fn unflagged_thread_pointer_arguments_are_ignored() {
+        // Bare `SIGCHLD` names no pointer argument, so stale values in a2..a4
+        // are whatever the libc wrapper left behind, not a thread request.
+        for (ptid, tls, ctid) in [(0x10, 0, 0), (0, 0x10, 0), (0, 0, 0x10)] {
+            assert_eq!(
+                classify(SIGCHLD, 0x1000, ptid, tls, ctid),
+                CloneRequest::ForkWithStack(0x1000)
+            );
+        }
+        // A flag that really asks for shared memory or a TLS still wins.
         assert_eq!(
-            classify(SIGCHLD, 0x1000, 0x10, 0, 0),
-            CloneRequest::Unsupported
-        );
-        assert_eq!(
-            classify(SIGCHLD, 0x1000, 0, 0x10, 0),
-            CloneRequest::Unsupported
-        );
-        assert_eq!(
-            classify(SIGCHLD, 0x1000, 0, 0, 0x10),
+            classify(SIGCHLD | CLONE_SETTLS, 0x1000, 0, 0x10, 0),
             CloneRequest::Unsupported
         );
     }
