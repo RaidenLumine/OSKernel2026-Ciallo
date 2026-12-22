@@ -47,7 +47,8 @@ const RUNNABLE_GROUP: &str = "basic";
 ///
 /// The network pair runs before the long timing groups, so a slow one cannot
 /// cost them their place, and LTP runs last: its thousands of tests take
-/// whatever of its step the judge leaves, and nothing waits behind them.
+/// whatever of its step the judge leaves, and nothing waits behind them, in
+/// either directory ([`LAST_GROUPS`]).
 const SHELL_GROUPS: &[&str] = &[
     "busybox",
     "lua",
@@ -60,6 +61,9 @@ const SHELL_GROUPS: &[&str] = &[
     "lmbench",
     "ltp",
 ];
+/// The shell groups that run after every directory's other groups, in
+/// [`SHELL_GROUPS`] order: [`shell_order`] says why.
+const LAST_GROUPS: &[&str] = &["ltp"];
 /// The shell every script runs under, next to the scripts on the disk.
 const SHELL: &str = "busybox";
 /// The script inside the group directory that names its programs in order.
@@ -697,6 +701,7 @@ pub fn mount_and_scan(namespace: &mut fs::MountTable) {
     }
     // The shell groups come after every directory's native group, so a
     // shell that cannot start costs only its own columns.
+    let mut available = alloc::vec::Vec::new();
     for dir in group_roots(namespace) {
         let entries = list_dir(namespace, &dir);
         let has = |name: &str| {
@@ -707,27 +712,31 @@ pub fn mount_and_scan(namespace: &mut fs::MountTable) {
         if !has(SHELL) {
             continue;
         }
-        for group in SHELL_GROUPS {
-            let script = alloc::format!("{}{}", group, SCRIPT_SUFFIX);
-            if !has(&script) {
-                continue;
-            }
-            arch::serial::write_str("protofire: contest: ");
-            arch::serial::write_str(group);
-            arch::serial::write_str(": queued ");
-            arch::serial::write_str(&dir);
-            arch::serial::write_str("/");
-            arch::serial::write_str(&script);
-            arch::serial::write_str(" under the shell\n");
-            groups += 1;
-            let text = read_text(namespace, &alloc::format!("{}/{}", dir, script));
-            let name = group_name(&text).map(alloc::string::String::from);
-            steps.push(Step::Script(
-                alloc::format!("{}/{}", dir, SHELL),
-                script,
-                name,
-            ));
-        }
+        let groups: alloc::vec::Vec<&'static str> = SHELL_GROUPS
+            .iter()
+            .copied()
+            .filter(|group| has(&alloc::format!("{}{}", group, SCRIPT_SUFFIX)))
+            .collect();
+        available.push((dir, groups));
+    }
+    for (index, group) in shell_order(&available) {
+        let dir = &available[index].0;
+        let script = alloc::format!("{}{}", group, SCRIPT_SUFFIX);
+        arch::serial::write_str("protofire: contest: ");
+        arch::serial::write_str(group);
+        arch::serial::write_str(": queued ");
+        arch::serial::write_str(dir);
+        arch::serial::write_str("/");
+        arch::serial::write_str(&script);
+        arch::serial::write_str(" under the shell\n");
+        groups += 1;
+        let text = read_text(namespace, &alloc::format!("{}/{}", dir, script));
+        let name = group_name(&text).map(alloc::string::String::from);
+        steps.push(Step::Script(
+            alloc::format!("{}/{}", dir, SHELL),
+            script,
+            name,
+        ));
     }
     arch::serial::write_str("protofire: contest: listed ");
     arch::serial::write_u32(scripts);
@@ -735,6 +744,32 @@ pub fn mount_and_scan(namespace: &mut fs::MountTable) {
     arch::serial::write_u32(groups);
     arch::serial::write_str(" group(s) will run\n");
     QUEUE.lock().extend(steps);
+}
+
+/// The order the shell groups run in: each directory's groups in
+/// [`SHELL_GROUPS`] order, except that every [`LAST_GROUPS`] entry waits until
+/// all directories' other groups have run.
+///
+/// `available` is each directory with the groups its disk carries; the answer
+/// names a directory by its index there.  LTP's step is the longest, and the
+/// guest clock reaches its limit while the judge's own clock may not have:
+/// queued in the glibc directory's turn, it stood between glibc's groups and
+/// every musl group, so a run the judge cut short during LTP lost the musl
+/// columns too.  Last, it can only cost its own.
+fn shell_order(
+    available: &[(alloc::string::String, alloc::vec::Vec<&'static str>)],
+) -> alloc::vec::Vec<(usize, &'static str)> {
+    let mut order = alloc::vec::Vec::new();
+    for last in [false, true] {
+        for (index, (_, groups)) in available.iter().enumerate() {
+            for group in groups {
+                if LAST_GROUPS.contains(group) == last {
+                    order.push((index, *group));
+                }
+            }
+        }
+    }
+    order
 }
 
 /// The directories that may hold group scripts: the mount point itself and
@@ -984,5 +1019,49 @@ mod discovery_tests {
     fn a_machine_with_no_mmio_disk_is_asked_about_pci() {
         assert_eq!(first_disk(|| None, || Some("pci")), Some("pci"));
         assert_eq!(first_disk::<&str>(|| None, || None), None);
+    }
+}
+
+#[cfg(test)]
+mod order_tests {
+    use super::shell_order;
+    use alloc::string::String;
+    use alloc::vec;
+
+    /// Both directories' other groups run before either LTP, glibc's first
+    /// and in each directory's own order.
+    #[test]
+    fn ltp_waits_for_every_other_group_of_both_libcs() {
+        let available = vec![
+            (
+                String::from("/contest/glibc"),
+                vec!["busybox", "lmbench", "ltp"],
+            ),
+            (String::from("/contest/musl"), vec!["busybox", "lua", "ltp"]),
+        ];
+        assert_eq!(
+            shell_order(&available),
+            vec![
+                (0, "busybox"),
+                (0, "lmbench"),
+                (1, "busybox"),
+                (1, "lua"),
+                (0, "ltp"),
+                (1, "ltp"),
+            ]
+        );
+    }
+
+    /// A disk without LTP keeps the plain order.
+    #[test]
+    fn a_disk_without_ltp_keeps_each_directory_in_turn() {
+        let available = vec![
+            (String::from("/contest/glibc"), vec!["busybox", "lua"]),
+            (String::from("/contest/musl"), vec!["busybox"]),
+        ];
+        assert_eq!(
+            shell_order(&available),
+            vec![(0, "busybox"), (0, "lua"), (1, "busybox")]
+        );
     }
 }
