@@ -61,6 +61,23 @@ fn now_unix() -> u64 {
     }
 }
 
+/// Make room for a file to grow to `new_len` bytes, or answer `OutOfMemory`.
+///
+/// A file's bytes are the kernel heap's, and `Vec::resize` aborts when the
+/// heap cannot give them, which in the kernel is a panic that ends the whole
+/// run.  LTP's `chdir01` writes a scratch image into `/tmp` a piece at a time:
+/// past 8 MiB the vector asked for 16 MiB in one piece, the heap had none,
+/// and loongarch64 stopped in the middle of the LTP group with every musl
+/// group still to come.  The amortized reservation is tried first, so a file
+/// written in pieces still grows in doubling steps; when that is too large
+/// the exact size is tried, and only when neither fits is the write refused.
+fn reserve_file(data: &mut Vec<u8>, new_len: usize) -> Result<()> {
+    let additional = new_len.saturating_sub(data.len());
+    data.try_reserve(additional)
+        .or_else(|_| data.try_reserve_exact(additional))
+        .map_err(|_| Error::OutOfMemory)
+}
+
 // Inode data
 
 enum InodeData {
@@ -806,6 +823,7 @@ impl VNode for TmpFsVNode {
                 if new_total > max_size && max_size > 0 {
                     return Err(Error::OutOfMemory);
                 }
+                reserve_file(data, new_len)?;
                 data.resize(new_len, 0);
                 new_total
             } else {
@@ -846,6 +864,7 @@ impl VNode for TmpFsVNode {
                 if new_total > max_size && max_size > 0 {
                     return Err(Error::OutOfMemory);
                 }
+                reserve_file(data, new_len)?;
                 data.resize(new_len, 0);
                 new_total
             } else {
@@ -1141,5 +1160,26 @@ mod tests {
         let vnode = vol.create_file("/resize").expect("create");
         vnode.set_len(42).expect("set_len");
         assert_eq!(vnode.size(), 42);
+    }
+
+    /// Growth the heap cannot give is refused, not aborted.  A volume with no
+    /// quota leaves the heap as the only limit, and a file grown to an
+    /// exabyte asks for more than any heap holds: `Vec::resize` would abort
+    /// the test process, which is the kernel's panic.
+    #[test]
+    fn growth_the_heap_cannot_give_is_refused() {
+        let vol = TmpFsVolume::new("unbounded", 0);
+        let vnode = vol.create_file("/big").expect("create");
+        vnode.write(0, b"seed").expect("write");
+        let exabyte = 1u64 << 60;
+        assert!(matches!(
+            vnode.write(exabyte, b"x"),
+            Err(Error::OutOfMemory)
+        ));
+        assert!(matches!(vnode.set_len(exabyte), Err(Error::OutOfMemory)));
+        assert_eq!(vnode.size(), 4);
+        let mut buf = [0u8; 4];
+        assert_eq!(vnode.read(0, &mut buf).expect("read"), 4);
+        assert_eq!(&buf, b"seed");
     }
 }
