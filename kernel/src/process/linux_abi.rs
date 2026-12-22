@@ -1384,18 +1384,25 @@ fn serve_stat(
 /// find a file it has mapped once.  A hash of the absolute path is a number
 /// that differs between files and stays put for one.
 pub(super) fn inode_for(descriptor: usize, path: Option<usize>) -> u64 {
-    // FNV-1a, never zero.
-    let hash = resolved_name(descriptor, path).map_or(0, |name| {
-        name.bytes().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
-            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-        })
-    });
-    // The contest's basic tests print `st_ino` with `%d`, a signed 32-bit
-    // conversion.  A bare FNV-1a hash sets bit 31 of its low word for about
-    // half the paths (e.g. those under `/musl/`), which then print as a
-    // negative inode and are rejected by the judge's `\d+` pattern.  Keep
-    // the number in the positive signed-32 range so every path prints a
-    // valid inode while (dev, ino) stays unique for glibc's loader.
+    let hash = resolved_name(descriptor, path).map_or(0, |name| raw_inode_hash(&name));
+    positive_inode(hash)
+}
+
+/// The inode number an absolute path names, for permission checks that need
+/// the mode of a parent directory rather than of the final node.
+pub(super) fn inode_for_path(path: &str) -> u64 {
+    positive_inode(raw_inode_hash(path))
+}
+
+fn raw_inode_hash(name: &str) -> u64 {
+    name.bytes().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// Keep the number in the positive signed-32 range so every path prints a
+/// valid inode while `(dev, ino)` stays unique for glibc's loader.
+fn positive_inode(hash: u64) -> u64 {
     (hash & i32::MAX as u64).max(1)
 }
 

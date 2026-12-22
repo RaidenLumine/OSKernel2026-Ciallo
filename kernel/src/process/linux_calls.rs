@@ -177,6 +177,61 @@ fn rtc_read_time(buffer: usize) -> CallOutcome {
     }
 }
 
+/// The node an `access` call asks about, after following one symlink.
+///
+/// `access()` follows a symlink rather than testing the link's own 0777 mode;
+/// the kernel's namespace already resolved the link when it made the node.
+/// Reading that node once here gives the permission table the target path
+/// LTP's `symlink_r` and `symlink_w` cases mean.
+fn access_target_path(path: &str) -> alloc::string::String {
+    let Some(table) = crate::syscall::table::mounted_table() else {
+        return alloc::string::String::from(path);
+    };
+    let Ok(node) = table.lookup(path) else {
+        return alloc::string::String::from(path);
+    };
+    if node.kind() != fs::NodeKind::Symlink {
+        return alloc::string::String::from(path);
+    }
+    let Ok(target) = node.readlink() else {
+        return alloc::string::String::from(path);
+    };
+    let Ok(target) = core::str::from_utf8(&target) else {
+        return alloc::string::String::from(path);
+    };
+    let parent = match path.rsplit_once('/') {
+        Some((parent, _)) if !parent.is_empty() => parent,
+        _ => "/",
+    };
+    fs::path::normalize_path(target, parent).unwrap_or_else(|_| alloc::string::String::from(path))
+}
+
+/// Whether the caller may search every directory on the way to `path`.
+///
+/// `faccessat(F_OK)` asks about the final node, but resolving the path still
+/// needs execute on each parent.  The mode table is keyed by whole paths, so
+/// the parent's own mode is a different record from the file's; LTP's
+/// `accessdir_r` case only makes sense when that record is consulted.
+fn parents_searchable(pid: u32, path: &str) -> bool {
+    let mut current = alloc::string::String::from(path);
+    loop {
+        let Some((parent, _)) = current.rsplit_once('/') else {
+            return true;
+        };
+        if parent.is_empty() {
+            return true;
+        }
+        let Ok(parent) = fs::path::normalize_path(parent, "/") else {
+            return false;
+        };
+        let attributes = super::linux_modes::attributes(super::linux_abi::inode_for_path(&parent));
+        if !super::linux_modes::may(pid, attributes, true, 1) {
+            return false;
+        }
+        current = parent;
+    }
+}
+
 /// Serve `call` if it is one of this file's, or answer `None`.
 pub(super) fn serve(
     call: CallFrame,
@@ -266,7 +321,13 @@ pub(super) fn serve(
             }
             return None;
         }
-        l::GETUID | l::GETEUID | l::GETGID | l::GETEGID | l::GETGROUPS => CallOutcome::Return(0),
+        l::GETUID => CallOutcome::Return(super::linux_modes::user_ids(pid).0 as usize),
+        l::GETEUID => CallOutcome::Return(super::linux_modes::user_ids(pid).1 as usize),
+        l::GETGID => CallOutcome::Return(super::linux_modes::group_ids(pid).0 as usize),
+        l::GETEGID => CallOutcome::Return(super::linux_modes::group_ids(pid).1 as usize),
+        // Every task has the primary group; there is no supplementary group
+        // list in the Linux translation layer.
+        l::GETGROUPS => CallOutcome::Return(0),
         // The head is kept only to be answered back: musl walks its own
         // list when a thread exits, and asks `get_robust_list` once to learn
         // that robust mutexes are there at all.
@@ -291,11 +352,35 @@ pub(super) fn serve(
             }
             CallOutcome::Return(0)
         }
-        l::SETUID
-        | l::SETGID
-        | l::SETRESUID
-        | l::SETRESGID
-        | l::SETPGID
+        l::SETUID => {
+            if super::linux_modes::set_uid(pid, a[0] as u32) {
+                CallOutcome::Return(0)
+            } else {
+                linux_error(l::EPERM)
+            }
+        }
+        l::SETGID => {
+            if super::linux_modes::set_gid(pid, a[0] as u32) {
+                CallOutcome::Return(0)
+            } else {
+                linux_error(l::EPERM)
+            }
+        }
+        l::SETRESUID => {
+            if super::linux_modes::set_res_uid(pid, a[0] as u32, a[1] as u32, a[2] as u32) {
+                CallOutcome::Return(0)
+            } else {
+                linux_error(l::EPERM)
+            }
+        }
+        l::SETRESGID => {
+            if super::linux_modes::set_res_gid(pid, a[0] as u32, a[1] as u32, a[2] as u32) {
+                CallOutcome::Return(0)
+            } else {
+                linux_error(l::EPERM)
+            }
+        }
+        l::SETPGID
         | l::MSYNC
         | l::MADVISE
         | l::PRCTL
@@ -346,8 +431,13 @@ pub(super) fn serve(
             [a[0], 0, 0],
         )),
         l::GETRESUID | l::GETRESGID => {
-            for pointer in &a[..3] {
-                if *pointer != 0 && !put(*pointer, &0u32.to_le_bytes()) {
+            let ids = if call.number == l::GETRESUID {
+                super::linux_modes::res_user_ids(pid)
+            } else {
+                super::linux_modes::res_group_ids(pid)
+            };
+            for (pointer, id) in a[..3].iter().zip(ids) {
+                if *pointer != 0 && !put(*pointer, &id.to_le_bytes()) {
                     return Some(linux_error(l::EFAULT));
                 }
             }
@@ -415,14 +505,18 @@ pub(super) fn serve(
             }
             CallOutcome::Return(8)
         }
-        // Root may read and write anything, and execute what has an execute
-        // bit; see `linux_modes::root_may`.
+        // Access is now asked of the caller's Linux identity, not of root:
+        // root keeps its old rule, and `seteuid` callers get the mode bits
+        // their effective uid really has.
         l::FACCESSAT | l::FACCESSAT2 => match super::linux_abi::linux_path(a[1]) {
             Some(path) if lookup(&path) => {
+                let target = access_target_path(&path);
                 let attributes =
-                    super::linux_modes::attributes(super::linux_abi::inode_for(a[0], Some(a[1])));
-                let directory = crate::syscall::table::path_is_directory(&path) == Some(true);
-                if super::linux_modes::root_may(attributes, directory, a[2] as u32) {
+                    super::linux_modes::attributes(super::linux_abi::inode_for_path(&target));
+                let directory = crate::syscall::table::path_is_directory(&target) == Some(true);
+                if parents_searchable(pid, &target)
+                    && super::linux_modes::may(pid, attributes, directory, a[2] as u32)
+                {
                     CallOutcome::Return(0)
                 } else {
                     linux_error(l::EACCES)
