@@ -121,6 +121,24 @@ static ACTIVE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::ne
 #[cfg(target_os = "none")]
 static ACTIVE_GROUP: spin::Mutex<Option<alloc::string::String>> = spin::Mutex::new(None);
 
+/// The active script step, kept so an early end can start it again
+/// ([`retry_early_end`]), with the time it started.
+#[cfg(target_os = "none")]
+static ACTIVE_SCRIPT: spin::Mutex<Option<(ScriptStep, u64)>> = spin::Mutex::new(None);
+
+/// The shell and script of every step already started a second time.
+#[cfg(target_os = "none")]
+static RETRIED: spin::Mutex<alloc::vec::Vec<alloc::string::String>> =
+    spin::Mutex::new(alloc::vec::Vec::new());
+
+/// A script step's shell, script and group, as [`Step::Script`] holds them.
+#[cfg(target_os = "none")]
+type ScriptStep = (
+    alloc::string::String,
+    alloc::string::String,
+    Option<alloc::string::String>,
+);
+
 /// Whether [`on_tick`] stopped the active step, so its exit prints the END
 /// marker the script never reached.
 #[cfg(target_os = "none")]
@@ -463,8 +481,19 @@ fn install_shell_in_bin(namespace: &fs::MountTable, volume: &fs::ext4::Ext4Volum
 /// and every marker in it, the last group's END included, has been printed.
 #[cfg(target_os = "none")]
 fn advance() -> bool {
+    advance_from(None)
+}
+
+/// [`advance`], with a script step that could not start, to start again
+/// once before the queue moves past it.
+#[cfg(target_os = "none")]
+fn advance_from(mut again: Option<ScriptStep>) -> bool {
     loop {
-        let next = QUEUE.lock().pop_front();
+        let next = again
+            .take()
+            .map(|(shell, script, group)| Step::Script(shell, script, group));
+        let next = next.or_else(|| QUEUE.lock().pop_front());
+        let mut step = None;
         let path = match next {
             None => return false,
             Some(Step::Marker(line)) => {
@@ -476,6 +505,7 @@ fn advance() -> bool {
                 (path, None)
             }
             Some(Step::Script(shell, script, group)) => {
+                step = Some((shell.clone(), script.clone(), group.clone()));
                 *ACTIVE_GROUP.lock() = group;
                 (shell, Some(script))
             }
@@ -517,17 +547,27 @@ fn advance() -> bool {
                 arch::serial::write_str(" as process ");
                 arch::serial::write_u32(pid);
                 arch::serial::write_str("\n");
+                *ACTIVE_SCRIPT.lock() = step.map(|step| (step, now_us().unwrap_or(0)));
                 return true;
             }
             Err(error) => {
                 // A program that cannot load is over from the queue's point
                 // of view; keep the series moving so one bad ELF cannot
-                // strand the rest of the group.
-                arch::serial::write_str("protofire: contest: could not start ");
-                arch::serial::write_str(&path);
-                arch::serial::write_str(": ");
-                arch::serial::write_str(error.as_str());
-                arch::serial::write_str("\n");
+                // strand the rest of the group.  A group script is the whole
+                // group, so it is tried once more first.
+                let line = alloc::format!(
+                    "protofire: contest: could not start {}: {}\n",
+                    path,
+                    error.as_str()
+                );
+                if let Some(step) = step
+                    && first_retry(&step)
+                {
+                    arch::serial::write_program_str(&line);
+                    again = Some(step);
+                } else {
+                    arch::serial::write_str(&line);
+                }
             }
         }
     }
@@ -552,18 +592,66 @@ pub fn on_program_exit(pid: u32) {
     {
         // A step the deadline stopped never reached its END line, and a
         // group with no END is a group the judge cannot score.
-        if TIMED_OUT.swap(false, core::sync::atomic::Ordering::AcqRel)
-            && let Some(group) = ACTIVE_GROUP.lock().take()
-        {
+        let timed_out = TIMED_OUT.swap(false, core::sync::atomic::Ordering::AcqRel);
+        if timed_out && let Some(group) = ACTIVE_GROUP.lock().take() {
             arch::serial::write_program_str(&group_marker("END", &group));
         }
+        let again = retry_early_end(timed_out);
         // What the step left running ends with it.
         crate::scheduler::kill_linux_except(pid, 128 + 9);
-        if !advance() {
+        if !advance_from(again) {
             // Nothing left to run, and the last END marker is out.
             sync_volume();
         }
     }
+}
+
+/// The active script step again, when it ended too soon to have run its
+/// group and has not been started a second time.
+///
+/// The 2026-12-23 platform run on riscv64 queued busybox-musl after
+/// lmbench-glibc and printed nothing for it, not even the START line the
+/// script echoes first, then ran lua-musl from the same shell: the step's
+/// shell failed to start or ended at once, and the group's 54 points went
+/// with it.  A local run in the same order did not repeat it.  A group
+/// script takes seconds at the least, so one that ends within
+/// [`EARLY_END_US`] of starting is started once more, and the line saying
+/// so goes to the program channel, where the platform's log keeps it.
+#[cfg(target_os = "none")]
+fn retry_early_end(timed_out: bool) -> Option<ScriptStep> {
+    let (step, started) = ACTIVE_SCRIPT.lock().take()?;
+    let ran = now_us()?.saturating_sub(started);
+    if !ends_too_early(ran, timed_out) || !first_retry(&step) {
+        return None;
+    }
+    arch::serial::write_program_str(&alloc::format!(
+        "protofire: contest: {} ended {} ms after it started; starting it once more\n",
+        step.1,
+        ran / 1000
+    ));
+    Some(step)
+}
+
+/// Mark `step` as started a second time, answering whether it had not been.
+#[cfg(target_os = "none")]
+fn first_retry(step: &ScriptStep) -> bool {
+    let key = alloc::format!("{}/{}", step.0, step.1);
+    let mut retried = RETRIED.lock();
+    if retried.contains(&key) {
+        return false;
+    }
+    retried.push(key);
+    true
+}
+
+/// How soon after its start a script step's end means its group never ran.
+const EARLY_END_US: u64 = 1_000_000;
+
+/// Whether a script step that ran `ran_us` and ended, by its deadline or
+/// not, ended too soon to have run its group.
+#[cfg_attr(not(target_os = "none"), allow(dead_code))]
+fn ends_too_early(ran_us: u64, timed_out: bool) -> bool {
+    !timed_out && ran_us < EARLY_END_US
 }
 
 /// Write what the programs changed to the runner's disk.
@@ -1023,6 +1111,23 @@ mod discovery_tests {
     fn a_machine_with_no_mmio_disk_is_asked_about_pci() {
         assert_eq!(first_disk(|| None, || Some("pci")), Some("pci"));
         assert_eq!(first_disk::<&str>(|| None, || None), None);
+    }
+}
+
+#[cfg(test)]
+mod early_end_tests {
+    use super::EARLY_END_US;
+    use super::ends_too_early;
+
+    /// A script that ends before a group could have run is started again;
+    /// one its deadline stopped, or one that ran, is not.
+    #[test]
+    fn only_a_script_that_ended_at_once_is_started_again() {
+        assert!(ends_too_early(0, false));
+        assert!(ends_too_early(EARLY_END_US - 1, false));
+        assert!(!ends_too_early(EARLY_END_US, false));
+        assert!(!ends_too_early(40_000_000, false));
+        assert!(!ends_too_early(0, true));
     }
 }
 
