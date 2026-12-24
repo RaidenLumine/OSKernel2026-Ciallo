@@ -188,17 +188,23 @@ fn program_limit_seconds(script: Option<&str>) -> u64 {
 /// How long one queued step may run, in seconds, by the script it runs.
 ///
 /// A group whose program hangs would otherwise hold every group after it.
-/// LTP's step is an hour of guest time: at 1800 s a local run with the
-/// judge's icount flags ended loongarch64's glibc LTP after 681 of its
-/// cases, a quarter of the suite.  Both LTP groups run after every other
-/// group ([`LAST_GROUPS`]), so the longer step can cost no other column.
+/// LTP's step is capped per group so one LTP group cannot spend the whole
+/// judge window and leave the other at zero.  The judge changed the
+/// machine's `-icount` from `shift=3` to `shift=1` on 2026-12-24: the guest
+/// clock advances 2 ns per instruction instead of 8 ns, so a guest second
+/// costs four times the executed instructions.  The 3600 s cap was an hour
+/// of guest time under the old setting and outlasted the two-hour window
+/// under the new one: the 2026-12-23 run ended inside `ltp-glibc` and never
+/// started `ltp-musl`.  2400 s per group lets one group end and hand the
+/// second a turn, while every other group runs before LTP anyway
+/// ([`LAST_GROUPS`]).
 /// The libc tests' runner bounds each test itself, so their limit only
 /// catches a runner that hangs; the others are a few minutes of work.
 #[cfg_attr(not(target_os = "none"), allow(dead_code))]
 fn step_limit_seconds(script: Option<&str>) -> u64 {
     match script {
         Some(name) if name.starts_with("libctest") => 900,
-        Some(name) if name.starts_with("ltp") => 3600,
+        Some(name) if name.starts_with("ltp") => 2400,
         Some(name)
             if name.starts_with("lmbench")
                 || name.starts_with("iozone")
@@ -1024,6 +1030,7 @@ mod script_tests {
     #[test]
     fn each_step_has_a_limit_by_its_script() {
         assert_eq!(step_limit_seconds(Some("libctest_testcode.sh")), 900);
+        assert_eq!(step_limit_seconds(Some("ltp_testcode.sh")), 2400);
         assert_eq!(step_limit_seconds(Some("busybox_testcode.sh")), 600);
         assert_eq!(step_limit_seconds(Some("cyclictest_testcode.sh")), 900);
         assert_eq!(step_limit_seconds(None), 120);
