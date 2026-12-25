@@ -473,10 +473,36 @@ impl Scheduler {
         true
     }
 
+    /// How many selections may pass over a ready task before it goes next.
+    ///
+    /// Small enough that a task is never left waiting while a fork loop keeps
+    /// feeding fresh children to the CPU; large enough that an ordinary
+    /// rotation or a new thread's first run is not interrupted by it.
+    const STARVATION_LIMIT: u32 = 16;
+
+    /// Pick the next task for `cpu`, and age the tasks it passed over.
+    ///
+    /// The selection itself is [`Self::pick_runnable`].  This wrapper keeps
+    /// the starvation counter honest: the chosen task's count is cleared and
+    /// every other ready ordinary task's count rises by one, so a task that is
+    /// forever skipped reaches [`Self::STARVATION_LIMIT`] and the pick stops
+    /// preferring a fresh child over it.
+    fn next_runnable(&mut self, cpu: usize) -> Option<usize> {
+        let chosen = self.pick_runnable(cpu)?;
+        for (index, task) in self.tasks.iter_mut().enumerate() {
+            if index == chosen {
+                task.skipped = 0;
+            } else if task.state == State::Runnable && task.realtime.1 == 0 {
+                task.skipped = task.skipped.saturating_add(1);
+            }
+        }
+        Some(chosen)
+    }
+
     /// Both scans cover every task, so a CPU whose only runnable task is the
     /// one it holds comes back to it, which is what a preemption with one task
     /// must do.
-    fn next_runnable(&mut self, cpu: usize) -> Option<usize> {
+    fn pick_runnable(&mut self, cpu: usize) -> Option<usize> {
         if self.tasks.is_empty() {
             return None;
         }
@@ -508,6 +534,32 @@ impl Scheduler {
             chosen = Some((priority, candidate));
         }
         if let Some((_, candidate)) = chosen {
+            return Some(candidate);
+        }
+
+        // A task that has been ready through a full round of selections
+        // without being chosen is older than any turn the rotation or the
+        // first-run shortcut would hand out.  It goes next, ahead of both.
+        // The limit is a count of selections rather than a time: what starves
+        // a task is how often the CPU picked someone else, and a clock would
+        // make the wait depend on how fast the tasks that passed it work.
+        let mut starved: Option<(u32, usize)> = None;
+        for offset in 0..self.tasks.len() {
+            let candidate = (start + offset) % self.tasks.len();
+            let task = &self.tasks[candidate];
+            if task.state != State::Runnable
+                || task.realtime.1 != 0
+                || task.skipped < Self::STARVATION_LIMIT
+                || self.is_running_elsewhere(cpu, candidate)
+                || !Self::may_run_on(task, cpu)
+            {
+                continue;
+            }
+            if starved.is_none_or(|(best, _)| task.skipped > best) {
+                starved = Some((task.skipped, candidate));
+            }
+        }
+        if let Some((_, candidate)) = starved {
             return Some(candidate);
         }
 
@@ -817,6 +869,46 @@ mod tests {
         scheduler.tasks[2].state = crate::scheduler::task::State::Runnable;
         scheduler.assign(0, 1);
         assert_eq!(scheduler.next_runnable(0), Some(2));
+    }
+
+    /// A task skipped by a fork loop is not starved.
+    ///
+    /// The shape is the `lmbench` hang: `creator` stays runnable and forks a
+    /// fresh child every turn, each child runs once and exits, and the CPU
+    /// hands itself back to `creator`.  A `waiter` runnable the whole time
+    /// must still be chosen once its skipped count reaches the limit, instead
+    /// of the fresh child taking every turn forever.
+    #[test]
+    fn a_task_skipped_by_a_fork_loop_is_not_starved() {
+        use crate::scheduler::task::State;
+        let mut scheduler = Scheduler::new();
+        scheduler.add(Task::without_space("waiter"));
+        scheduler.add(Task::without_space("creator"));
+        scheduler.add(Task::without_space("child"));
+        scheduler.tasks[0].last_cpu = 0;
+        scheduler.tasks[1].last_cpu = 0;
+        scheduler.assign(0, 1);
+
+        let mut waiter_chosen = false;
+        for _ in 0..64 {
+            // The creator forks a fresh child every turn.
+            scheduler.tasks[2].state = State::Runnable;
+            scheduler.tasks[2].last_cpu = usize::MAX;
+            let next = scheduler.next_runnable(0).expect("a task is runnable");
+            if next == 0 {
+                waiter_chosen = true;
+                break;
+            }
+            scheduler.assign(0, next);
+            if next == 2 {
+                // The child exits at once; the creator gets its turn back.
+                scheduler.tasks[2].state = State::Finished;
+                let back = scheduler.next_runnable(0).expect("a task is runnable");
+                assert_eq!(back, 1, "the creator did not get its turn back");
+                scheduler.assign(0, 1);
+            }
+        }
+        assert!(waiter_chosen, "the waiter was starved by the fork loop");
     }
 
     /// The tick that finds an ordinary turn just started leaves it running,

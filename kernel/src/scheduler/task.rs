@@ -384,6 +384,19 @@ pub struct Task {
     /// with a priority ahead of every task without one, which is the whole of
     /// what a latency test such as cyclictest measures under load.
     pub(crate) realtime: (u8, u8),
+    /// How many selections passed this task over while it was runnable.
+    ///
+    /// A task that is ready and never chosen is a task the rotation starved,
+    /// and this counter is what lets [`next_runnable`] see it: every
+    /// selection resets the chosen task's count and raises every other ready
+    /// ordinary task's count by one, and a count that reaches the limit
+    /// forces the oldest skipped task ahead of both the rotation and the
+    /// first-run shortcut.  Without it a program that forks in a tight loop
+    /// kept a fresh child ahead of an older runnable task forever, and the
+    /// `lmbench` parent waiting in `pselect` never ran again.
+    ///
+    /// [`next_runnable`]: super::core::Scheduler::next_runnable
+    pub(crate) skipped: u32,
     /// The path this task's image was built from, as bytes.
     ///
     /// Written once, when the space is built, and read by `ImagePath`.  It is
@@ -728,6 +741,7 @@ impl Task {
             clear_tid: 0,
             linux_signals: super::linux_signal::SignalState::default(),
             realtime: (0, 0),
+            skipped: 0,
             #[cfg(target_os = "none")]
             image_path: [0; CURRENT_DIR_MAX],
             #[cfg(target_os = "none")]
@@ -810,6 +824,7 @@ impl Task {
             clear_tid: 0,
             linux_signals: super::linux_signal::SignalState::default(),
             realtime: (0, 0),
+            skipped: 0,
             #[cfg(target_os = "none")]
             image_path: [0; CURRENT_DIR_MAX],
             #[cfg(target_os = "none")]
