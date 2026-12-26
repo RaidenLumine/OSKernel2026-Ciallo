@@ -172,25 +172,19 @@ static NEXT_LOOK_US: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU
 /// limit ended them all.  Every other script's children are long-lived
 /// runners of their own (`run-static.sh`, a benchmark), bounded by the step.
 ///
-/// Three seconds, not a minute: a test that finishes here finishes in a few,
+/// Five seconds, not a minute: a test that finishes here finishes in a few,
 /// and the ones that run longer are helpers a parent test was to start and
 /// kill (`cgroup_regression_3_1.sh` loops `mkdir` until a signal), which the
-/// script starts bare and which never end on Linux either.  Every second one
-/// of them keeps is a second of the step's limit the tests after it lose.
-///
-/// The judge's `-icount shift=1` clock advances 2 ns per instruction, so the
-/// earlier twenty-second limit under `shift=3` became five seconds here, and
-/// a local full-LTP run still had 32 helpers burning those five seconds each
-/// in its first 682 cases.  Two seconds saved about nine percent more cases
-/// in the same window but killed `alarm06`, `alarm07` and `crash02`, which
-/// passed under five, while `access01` (199 assertions) finished in roughly
-/// two guest seconds.  Three seconds leaves `access01` a margin and still
-/// gives back two seconds per stuck helper, so a full LTP group reaches more
-/// tests inside its window.
+/// script starts bare and which never end on Linux either.  The bound ends
+/// those never-ending helpers so the rest of the group can run; it is a
+/// watchdog for a helper that cannot finish, not a limit on a test's work.
+/// The judge's `-icount shift=1` clock advances 2 ns per instruction, so five
+/// guest seconds are the same instruction budget twenty guest seconds were
+/// under the earlier `shift=3` clock.
 #[cfg_attr(not(target_os = "none"), allow(dead_code))]
 fn program_limit_seconds(script: Option<&str>) -> u64 {
     match script {
-        Some(name) if name.starts_with("ltp") => 3,
+        Some(name) if name.starts_with("ltp") => 5,
         _ => 0,
     }
 }
@@ -782,7 +776,9 @@ pub fn mount_and_scan(namespace: &mut fs::MountTable) {
         let program_dir = alloc::format!("{}/{}", dir, RUNNABLE_GROUP);
         let mut programs = list_programs(namespace, &program_dir);
         let order = read_text(namespace, &alloc::format!("{}/{}", program_dir, RUN_SCRIPT));
-        order_by_names(&mut programs, &run_all_names(&order));
+        let names = run_all_names(&order);
+        keep_listed(&mut programs, &names);
+        order_by_names(&mut programs, &names);
 
         if let Some(refusal) = group_refusal(&script, programs.len()) {
             arch::serial::write_str("protofire: contest: ");
@@ -915,12 +911,6 @@ fn list_programs(namespace: &fs::MountTable, dir: &str) -> alloc::vec::Vec<alloc
         if entry.kind != fs::NodeKind::File || entry.size < MIN_PROGRAM_BYTES {
             continue;
         }
-        if entry.name == "test_echo" {
-            // The runner keeps this ELF as the target of its `execve` point,
-            // not as a test of its own: it prints `END main`, a name no test
-            // class knows, and the judge would fail on the stray marker.
-            continue;
-        }
         if programs.len() == MAX_PROGRAMS {
             break;
         }
@@ -1001,14 +991,27 @@ fn run_all_names(script: &str) -> alloc::vec::Vec<&str> {
     tail[..end].split_whitespace().collect()
 }
 
+/// Keep only the programs `run-all.sh` names, when it names any.
+fn keep_listed(programs: &mut alloc::vec::Vec<alloc::string::String>, names: &[&str]) {
+    if names.is_empty() {
+        return;
+    }
+    programs.retain(|path| {
+        names
+            .iter()
+            .any(|name| path.ends_with(&alloc::format!("/{}", name)))
+    });
+}
+
 /// Put the scanned programs in the order the group's own script runs them.
 ///
 /// Directory enumeration is alphabetical, but the runner's `run-all.sh`
 /// names an explicit order, and some points depend on it: `mount` creates
 /// `./mnt` that `openat` then opens.  Running alphabetically put `openat`
 /// first, so its directory did not exist and it failed before testing
-/// anything.  An ELF the script does not name keeps its scanned place at the
-/// end, so a group with a different suite still runs everything it found.
+/// anything.  A program the script does not name is not one of its tests
+/// (`test_echo` is the `execve` target), so the caller drops it before
+/// calling this; without a readable list every scanned ELF stays.
 fn order_by_names(elfs: &mut alloc::vec::Vec<alloc::string::String>, names: &[&str]) {
     let mut ordered = alloc::vec::Vec::with_capacity(elfs.len());
     for name in names {
@@ -1050,7 +1053,7 @@ mod script_tests {
     /// runner that may rightly last the whole step.
     #[test]
     fn only_ltp_bounds_each_program() {
-        assert_eq!(program_limit_seconds(Some("ltp_testcode.sh")), 3);
+        assert_eq!(program_limit_seconds(Some("ltp_testcode.sh")), 5);
         assert_eq!(program_limit_seconds(Some("libctest_testcode.sh")), 0);
         assert_eq!(program_limit_seconds(None), 0);
     }
@@ -1093,6 +1096,19 @@ mod script_tests {
         let script = "#!/bin/sh\n\ntests=\"\nbrk\nchdir\ndup2\ndup\n\"\nfor i in $tests\n";
         assert_eq!(run_all_names(script), ["brk", "chdir", "dup2", "dup"]);
         assert!(run_all_names("no list").is_empty());
+    }
+
+    /// The list in `run-all.sh` decides which programs are queued: a file
+    /// the script does not name is not one of its tests.
+    #[test]
+    fn a_script_list_drops_the_programs_it_does_not_name() {
+        use super::keep_listed;
+        let mut elfs: alloc::vec::Vec<String> = ["/c/b/brk", "/c/b/chdir", "/c/b/test_echo"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        keep_listed(&mut elfs, &["brk", "chdir"]);
+        assert_eq!(elfs, ["/c/b/brk", "/c/b/chdir"]);
     }
 
     /// `dup` must not take `dup2`'s place: the match is on the whole name.
