@@ -107,9 +107,33 @@ fn read_zeros(buffer: usize, length: usize) -> CallOutcome {
     CallOutcome::Return(done)
 }
 
+/// `O_DIRECTORY`: a path that is not a directory must be refused `ENOTDIR`.
+const O_DIRECTORY: usize = 0o200_000;
+
 /// `__O_TMPFILE`, the bit that turns `O_DIRECTORY` into `O_TMPFILE` on the
 /// generic Linux ABI both contest machines use.
 const O_TMPFILE_BIT: usize = 0o2000_0000;
+
+/// Whether a directory-open names an existing path that is not a directory.
+///
+/// `openat(dirfd, path, O_DIRECTORY)` has to answer `ENOTDIR` for a regular
+/// file or a symlink.  The flag used to be dropped in the Linux flag
+/// translation, so `open` on a file succeeded and LTP's `rmobj` took every
+/// file for a directory: its purge failed with `ENOTDIR` and left the file in
+/// `/tmp` for the rest of the run.  Those leftovers filled the 16 MiB tmpfs
+/// volume and, through the heap behind it, starved later allocations until
+/// `basename` could no longer start.
+///
+/// Only absolute paths are checked here; a relative one stays with the native
+/// resolution that already answered it.
+fn directory_required(address: usize) -> bool {
+    let Some(raw) = raw_path(address) else {
+        return false;
+    };
+    raw.starts_with('/')
+        && super::linux_abi::linux_path(address)
+            .is_some_and(|path| crate::syscall::table::path_is_directory(&path) == Some(false))
+}
 
 /// Linux `EOPNOTSUPP`.
 const EOPNOTSUPP: usize = 95;
@@ -252,6 +276,7 @@ pub(super) fn serve(
         // as the directory it named, every write failed and libc-bench's
         // `putc` loop never ended.
         l::OPENAT if a[2] & O_TMPFILE_BIT != 0 => linux_error(EOPNOTSUPP),
+        l::OPENAT if a[2] & O_DIRECTORY != 0 && directory_required(a[1]) => linux_error(l::ENOTDIR),
         l::OPENAT if names_rtc(a[1]) => match crate::syscall::table::attach_signalfd(RTC_MASK, pid)
         {
             Some(fd) => CallOutcome::Return(fd),
