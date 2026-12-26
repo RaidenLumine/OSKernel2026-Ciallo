@@ -172,23 +172,25 @@ static NEXT_LOOK_US: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU
 /// limit ended them all.  Every other script's children are long-lived
 /// runners of their own (`run-static.sh`, a benchmark), bounded by the step.
 ///
-/// Five seconds, not a minute: a test that finishes here finishes in a few,
+/// Three seconds, not a minute: a test that finishes here finishes in a few,
 /// and the ones that run longer are helpers a parent test was to start and
 /// kill (`cgroup_regression_3_1.sh` loops `mkdir` until a signal), which the
 /// script starts bare and which never end on Linux either.  Every second one
 /// of them keeps is a second of the step's limit the tests after it lose.
 ///
-/// The judge's `-icount shift=1` clock advances 2 ns per instruction, so five
-/// guest seconds are the same instruction budget twenty guest seconds were
-/// under the earlier `shift=3` clock: a stuck helper is cut at the same point
-/// in its own work, while a full LTP group stops spending a quarter of its
-/// window on them.  Under `shift=1` the twenty-second limit let the
-/// `cgroup_regression` helpers alone burn more than half of the group's guest
-/// time.
+/// The judge's `-icount shift=1` clock advances 2 ns per instruction, so the
+/// earlier twenty-second limit under `shift=3` became five seconds here, and
+/// a local full-LTP run still had 32 helpers burning those five seconds each
+/// in its first 682 cases.  Two seconds saved about nine percent more cases
+/// in the same window but killed `alarm06`, `alarm07` and `crash02`, which
+/// passed under five, while `access01` (199 assertions) finished in roughly
+/// two guest seconds.  Three seconds leaves `access01` a margin and still
+/// gives back two seconds per stuck helper, so a full LTP group reaches more
+/// tests inside its window.
 #[cfg_attr(not(target_os = "none"), allow(dead_code))]
 fn program_limit_seconds(script: Option<&str>) -> u64 {
     match script {
-        Some(name) if name.starts_with("ltp") => 5,
+        Some(name) if name.starts_with("ltp") => 3,
         _ => 0,
     }
 }
@@ -1048,7 +1050,7 @@ mod script_tests {
     /// runner that may rightly last the whole step.
     #[test]
     fn only_ltp_bounds_each_program() {
-        assert_eq!(program_limit_seconds(Some("ltp_testcode.sh")), 5);
+        assert_eq!(program_limit_seconds(Some("ltp_testcode.sh")), 3);
         assert_eq!(program_limit_seconds(Some("libctest_testcode.sh")), 0);
         assert_eq!(program_limit_seconds(None), 0);
     }
