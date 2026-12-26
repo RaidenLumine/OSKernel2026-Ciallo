@@ -984,6 +984,27 @@ pub fn path_of(descriptor: usize, caller: Option<u32>) -> Option<alloc::string::
     REGISTRY.lock().as_ref()?.path_of(descriptor, caller).ok()
 }
 
+/// Stat an already-normalized path through the mounted namespace.
+pub fn metadata_of_path(path: &str) -> Result<fs::types::Metadata> {
+    let registry = REGISTRY.lock();
+    let table = registry.as_ref().ok_or(abi::Error::NotFound)?;
+    let namespace = table.namespace().ok_or(abi::Error::NotFound)?;
+    let (filesystem, relative) = namespace.resolve(path)?;
+    filesystem.stat(&relative)
+}
+
+/// A descriptor's path, node kind and size, read from the node it holds.
+pub fn descriptor_metadata(
+    descriptor: usize,
+    caller: Option<u32>,
+) -> Option<(alloc::string::String, fs::types::NodeKind, usize)> {
+    REGISTRY
+        .lock()
+        .as_ref()?
+        .descriptor_metadata(descriptor, caller)
+        .ok()
+}
+
 /// Occupy a Linux task's descriptors 0, 1 and 2.
 ///
 /// A Linux program treats 0, 1 and 2 as stdin, stdout and stderr before it

@@ -1264,8 +1264,6 @@ fn serve_stat(
     const LINUX_STAT_BYTES: usize = 128;
     const NATIVE_STAT_BYTES: usize = abi::fs::FILE_STAT_SIZE;
     const ST_MODE_OFFSET: usize = 16;
-    const ST_SIZE_OFFSET: usize = 48;
-    const ST_BLOCKS_OFFSET: usize = 64;
     const ST_BLKSIZE_OFFSET: usize = 56;
 
     let a = call.arguments;
@@ -1273,7 +1271,6 @@ fn serve_stat(
     if !crate::address_space::user_range(buffer, LINUX_STAT_BYTES, true) {
         return linux_error(abi::linux::EFAULT);
     }
-    let inode = inode_for(a[0], anchored.then_some(a[1]));
     // `fstatat(fd, "", buf, AT_EMPTY_PATH)` is glibc's `fstat`: the empty
     // path names the descriptor itself.
     let names_descriptor = anchored
@@ -1291,6 +1288,26 @@ fn serve_stat(
     };
     #[cfg(not(target_os = "none"))]
     let null = false;
+    // `fstat(fd)` names the node the descriptor already holds; there is no
+    // path to resolve and no inode to read from the disk.
+    if (!anchored || names_descriptor)
+        && !null
+        && let Some((path, kind, size)) = crate::syscall::table::descriptor_metadata(
+            a[0],
+            Some(crate::scheduler::current_pid().unwrap_or(0)),
+        )
+    {
+        let inode = inode_for_path(&path);
+        let kind = match kind {
+            fs::NodeKind::Directory => abi::fs::FILE_KIND_DIRECTORY,
+            fs::NodeKind::File => abi::fs::FILE_KIND_FILE,
+            fs::NodeKind::Device => abi::fs::FILE_KIND_DEVICE,
+            fs::NodeKind::Symlink => abi::fs::FILE_KIND_SYMLINK,
+        };
+        write_linux_stat(buffer, kind, size, inode);
+        return CallOutcome::Return(0);
+    }
+    let inode = inode_for(a[0], anchored.then_some(a[1]));
     if null {
         // SAFETY: the whole record was admitted writable above.
         unsafe {
@@ -1325,53 +1342,57 @@ fn serve_stat(
     };
     match native(native_call, frame) {
         CallOutcome::Return(status) if !abi::syscall::is_error_status(status) => {
-            // SAFETY: both words were admitted writable, and the native call
-            // has just written them, so both reads are inside this task's
-            // buffer and initialised.
             // SAFETY: the first word was admitted writable and the native
-            // call has just initialised it.
+            // call has just initialised it; the second is the next eight
+            // bytes of the same admitted and initialised buffer.
             let kind = unsafe { core::ptr::read_volatile(buffer as *const usize) };
-            // SAFETY: the second word is the next eight bytes of the same
-            // admitted and initialised buffer.
             let size = unsafe { core::ptr::read_volatile((buffer + 8) as *const usize) };
-            // SAFETY: the whole 128-byte struct was admitted writable above.
-            // The mode is a Linux regular-file or directory mode derived from
-            // the native kind; the remaining fields are zero, because this
-            // kernel does not account blocks, links or times for files.
-            unsafe {
-                core::ptr::write_bytes(buffer as *mut u8, 0, LINUX_STAT_BYTES);
-                // st_dev and st_ino: one device, and a number per path.
-                core::ptr::write(buffer as *mut u64, 1);
-                core::ptr::write((buffer + 8) as *mut u64, inode);
-                // The bits and owner a program set, or `0755` and root's:
-                // a shell's `which` and `test -x` ask for the execute bits.
-                let attributes = super::linux_modes::attributes(inode);
-                core::ptr::write(
-                    (buffer + ST_MODE_OFFSET) as *mut u32,
-                    linux_mode(kind, attributes),
-                );
-                core::ptr::write((buffer + 24) as *mut u32, attributes.uid);
-                core::ptr::write((buffer + 28) as *mut u32, attributes.gid);
-                core::ptr::write((buffer + 20) as *mut u32, 1); // st_nlink
-                core::ptr::write((buffer + ST_SIZE_OFFSET) as *mut usize, size);
-                core::ptr::write((buffer + ST_BLKSIZE_OFFSET) as *mut u32, 4096);
-                core::ptr::write(
-                    (buffer + ST_BLOCKS_OFFSET) as *mut usize,
-                    size.div_ceil(512),
-                );
-                // st_atim, st_mtim and st_ctim, the last as the second.
-                if let Some([access, modify]) = file_times(inode) {
-                    for (offset, (seconds, nanoseconds)) in
-                        [(72, access), (88, modify), (104, modify)]
-                    {
-                        core::ptr::write((buffer + offset) as *mut i64, seconds);
-                        core::ptr::write((buffer + offset + 8) as *mut u64, u64::from(nanoseconds));
-                    }
-                }
-            }
+            write_linux_stat(buffer, kind, size, inode);
             CallOutcome::Return(0)
         }
         other => translate_outcome(other),
+    }
+}
+
+/// Fill the 128-byte Linux `struct stat` from the native kind and size.
+///
+/// The caller has already admitted the buffer writable for the whole record.
+fn write_linux_stat(buffer: usize, kind: usize, size: usize, inode: u64) {
+    const ST_MODE_OFFSET: usize = 16;
+    const ST_SIZE_OFFSET: usize = 48;
+    const ST_BLOCKS_OFFSET: usize = 64;
+    const ST_BLKSIZE_OFFSET: usize = 56;
+    const LINUX_STAT_BYTES: usize = 128;
+    // SAFETY: the 128-byte struct was admitted writable at the caller's
+    // boundary, and the writes stay inside it.
+    unsafe {
+        core::ptr::write_bytes(buffer as *mut u8, 0, LINUX_STAT_BYTES);
+        // st_dev and st_ino: one device, and a number per path.
+        core::ptr::write(buffer as *mut u64, 1);
+        core::ptr::write((buffer + 8) as *mut u64, inode);
+        // The bits and owner a program set, or `0755` and root's:
+        // a shell's `which` and `test -x` ask for the execute bits.
+        let attributes = super::linux_modes::attributes(inode);
+        core::ptr::write(
+            (buffer + ST_MODE_OFFSET) as *mut u32,
+            linux_mode(kind, attributes),
+        );
+        core::ptr::write((buffer + 24) as *mut u32, attributes.uid);
+        core::ptr::write((buffer + 28) as *mut u32, attributes.gid);
+        core::ptr::write((buffer + 20) as *mut u32, 1); // st_nlink
+        core::ptr::write((buffer + ST_SIZE_OFFSET) as *mut usize, size);
+        core::ptr::write((buffer + ST_BLKSIZE_OFFSET) as *mut u32, 4096);
+        core::ptr::write(
+            (buffer + ST_BLOCKS_OFFSET) as *mut usize,
+            size.div_ceil(512),
+        );
+        // st_atim, st_mtim and st_ctim, the last as the second.
+        if let Some([access, modify]) = file_times(inode) {
+            for (offset, (seconds, nanoseconds)) in [(72, access), (88, modify), (104, modify)] {
+                core::ptr::write((buffer + offset) as *mut i64, seconds);
+                core::ptr::write((buffer + offset + 8) as *mut u64, u64::from(nanoseconds));
+            }
+        }
     }
 }
 
@@ -1635,7 +1656,6 @@ fn serve_statx(call: CallFrame, frame: &mut arch::Context, native: NativeServe) 
     }
     // SAFETY: the byte was admitted readable in this task's window above.
     let empty = unsafe { core::ptr::read_volatile(path as *const u8) } == 0;
-    let inode = inode_for(descriptor, Some(path));
     // `/dev/null` has no node: it answers as the character device 1:3, as
     // `serve_stat` does.  loongarch64's libcs reach `stat` through here.
     #[cfg(target_os = "none")]
@@ -1647,6 +1667,7 @@ fn serve_statx(call: CallFrame, frame: &mut arch::Context, native: NativeServe) 
     #[cfg(not(target_os = "none"))]
     let null = false;
     if null {
+        let inode = inode_for(descriptor, Some(path));
         let mut record = statx_record(abi::fs::FILE_KIND_FILE, 0, inode);
         // STATX_TYPE | STATX_MODE | STATX_NLINK | STATX_INO.
         record[0..4].copy_from_slice(&0x107u32.to_le_bytes());
@@ -1658,6 +1679,64 @@ fn serve_statx(call: CallFrame, frame: &mut arch::Context, native: NativeServe) 
         unsafe { core::ptr::copy_nonoverlapping(record.as_ptr(), buffer as *mut u8, STATX_BYTES) };
         return CallOutcome::Return(0);
     }
+    // An empty path with `AT_EMPTY_PATH` names the descriptor's own node:
+    // there is no path to walk and the node answers kind and size directly.
+    if empty
+        && flags & abi::linux::AT_EMPTY_PATH != 0
+        && !null
+        && let Some((path, kind, size)) = crate::syscall::table::descriptor_metadata(
+            descriptor,
+            Some(crate::scheduler::current_pid().unwrap_or(0)),
+        )
+    {
+        let inode = inode_for_path(&path);
+        let kind = match kind {
+            fs::NodeKind::Directory => abi::fs::FILE_KIND_DIRECTORY,
+            fs::NodeKind::File => abi::fs::FILE_KIND_FILE,
+            fs::NodeKind::Device => abi::fs::FILE_KIND_DEVICE,
+            fs::NodeKind::Symlink => abi::fs::FILE_KIND_SYMLINK,
+        };
+        let record = statx_record(kind, size, inode);
+        // SAFETY: the whole record was admitted writable above.
+        unsafe { core::ptr::copy_nonoverlapping(record.as_ptr(), buffer as *mut u8, STATX_BYTES) };
+        return CallOutcome::Return(0);
+    }
+    // A path stat resolves the path once here instead of handing it to the
+    // native dispatcher, which parsed and normalized the same string again.
+    if !empty {
+        let mut bytes = [0u8; abi::fs::MOUNT_PATH_MAX];
+        let raw = read_user_cstr(path, &mut bytes)
+            .and_then(|length| core::str::from_utf8(&bytes[..length]).ok());
+        let anchored_absolute =
+            raw.is_some_and(|text| text.starts_with('/') || descriptor as i32 as isize == -100);
+        if anchored_absolute {
+            let Some(resolved) = linux_path(path) else {
+                return linux_error(abi::linux::EFAULT);
+            };
+            match crate::syscall::table::metadata_of_path(&resolved) {
+                Ok(metadata) => {
+                    let kind = match metadata.kind {
+                        fs::NodeKind::Directory => abi::fs::FILE_KIND_DIRECTORY,
+                        fs::NodeKind::File => abi::fs::FILE_KIND_FILE,
+                        fs::NodeKind::Device => abi::fs::FILE_KIND_DEVICE,
+                        fs::NodeKind::Symlink => abi::fs::FILE_KIND_SYMLINK,
+                    };
+                    let record = statx_record(kind, metadata.size, inode_for_path(&resolved));
+                    // SAFETY: the whole record was admitted writable above.
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(
+                            record.as_ptr(),
+                            buffer as *mut u8,
+                            STATX_BYTES,
+                        );
+                    }
+                    return CallOutcome::Return(0);
+                }
+                Err(error) => return linux_error(abi::linux::errno(error)),
+            }
+        }
+    }
+    let inode = inode_for(descriptor, Some(path));
     let (number, arguments) = if empty {
         if flags & abi::linux::AT_EMPTY_PATH == 0 {
             return linux_error(abi::linux::ENOENT);

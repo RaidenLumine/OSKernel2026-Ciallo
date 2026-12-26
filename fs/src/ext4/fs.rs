@@ -65,10 +65,28 @@ pub(super) struct Ext4Fs {
     pub(super) profiler: crate::profiler::FsProfiler,
     /// The names of the directories path walks have read, by inode.
     dir_names: Mutex<DirNames>,
+    /// Parsed inodes kept from earlier reads, cleared by every metadata write.
+    inode_cache: Mutex<InodeCache>,
 }
 
 /// How many directories [`DirNames`] keeps before it starts over.
 const DIR_NAMES_KEPT: usize = 32;
+
+/// How many parsed inodes the volume keeps in memory.
+///
+/// A `stat` or `open` of a three-component path reads the same directory and
+/// file inodes on every call; with the block cache indexed separately, the
+/// remaining cost of a repeated `stat` was re-reading those inode slots and
+/// allocating a block buffer for each.  Every metadata write clears the
+/// cache, so a reader never sees a stale inode after a create, truncate or
+/// size update.
+const INODE_CACHE_KEPT: usize = 64;
+
+/// Parsed inodes kept from earlier reads, keyed by inode number.
+#[derive(Default)]
+struct InodeCache {
+    entries: Vec<(u32, Ext4Inode)>,
+}
 
 /// Each directory a path walk read, as a map from name to inode.
 ///
@@ -141,6 +159,7 @@ impl Ext4Fs {
             journal_replayed,
             profiler: crate::profiler::FsProfiler::default(),
             dir_names: Mutex::new(DirNames::default()),
+            inode_cache: Mutex::new(InodeCache::default()),
         })
     }
 
@@ -179,16 +198,36 @@ impl Ext4Fs {
         Ok(())
     }
 
+    /// Write one file data block through the cache, not the journal.
+    ///
+    /// A crash may leave a file's newest bytes missing, which is what
+    /// data=writeback promises; it cannot leave the volume's metadata
+    /// pointing at a half-written block, because metadata still goes through
+    /// [`Self::write_block`].  Journalling the data as well doubled every
+    /// byte written and wrapped the journal on every large write, which is
+    /// why one iozone sync wrote the same megabyte three times.
+    pub(super) fn write_data_block(&self, ext4_block: u64, data: &[u8]) -> Result<()> {
+        self.check_writable()?;
+        let lba = self.block_to_lba(ext4_block);
+        let sector_count = self.sectors_per_block() as usize;
+        assert!(data.len() >= self.block_size());
+        for i in 0..sector_count {
+            let chunk = &data[i * BLOCK_SIZE..(i + 1) * BLOCK_SIZE];
+            self.cache.write_back(lba + i as u64, chunk)?;
+        }
+        Ok(())
+    }
+
     /// Write one ext4 block through the journal and the cache.
     ///
     /// The write-ahead log comes first: the block is journalled before it is
     /// written to its final place, which is what makes a crash leave the
     /// volume with the transaction's older self rather than a half-written
-    /// newer one.  Data blocks pass through here too, and journalling them
-    /// is harmless, only metadata matters for crash consistency, and the
-    /// journal treats every block uniformly.
+    /// newer one.  This is the metadata path; file data uses
+    /// [`Self::write_data_block`].
     pub(super) fn write_block(&self, ext4_block: u64, data: &[u8]) -> Result<()> {
         self.check_writable()?;
+        self.inode_cache.lock().entries.clear();
         if let Some(ref jw) = self.journal_writer {
             let mut jw = jw.lock();
             let _ = jw.write_block(&self.cache, ext4_block, data);
@@ -383,6 +422,16 @@ impl Ext4Fs {
         if ino == 0 || ino > self.sb.inodes_count {
             return Err(Error::InvalidArgument);
         }
+        if let Some(inode) = self
+            .inode_cache
+            .lock()
+            .entries
+            .iter()
+            .find(|(number, _)| *number == ino)
+            .map(|(_, inode)| inode.clone())
+        {
+            return Ok(inode);
+        }
 
         let group = self.sb.group_of_ino(ino);
         let index = self.sb.inode_index_in_group(ino);
@@ -400,7 +449,17 @@ impl Ext4Fs {
 
         let raw = &block_buf
             [inode_offset_in_block * inode_size..(inode_offset_in_block + 1) * inode_size];
-        Ok(read_ext4_inode(raw))
+        let inode = read_ext4_inode(raw);
+        let mut cache = self.inode_cache.lock();
+        if let Some((_, slot)) = cache.entries.iter_mut().find(|(number, _)| *number == ino) {
+            *slot = inode.clone();
+        } else {
+            if cache.entries.len() >= INODE_CACHE_KEPT {
+                cache.entries.remove(0);
+            }
+            cache.entries.push((ino, inode.clone()));
+        }
+        Ok(inode)
     }
 
     /// Write an inode's fields back to its table slot, leaving the bytes this
@@ -1218,7 +1277,7 @@ impl Ext4Fs {
             buf[copy_start..copy_start + copy_len]
                 .copy_from_slice(&data[bytes_written..bytes_written + copy_len]);
 
-            self.write_block(phys_block, &buf)?;
+            self.write_data_block(phys_block, &buf)?;
             bytes_written += copy_len;
         }
 
@@ -1604,14 +1663,15 @@ impl Ext4Fs {
             .collect();
 
         let mut current_ino = EXT4_ROOT_INO;
+        let mut current_inode = self.read_inode(current_ino)?;
         let mut walked = String::new();
 
         for (i, component) in components.iter().enumerate() {
-            let dir_inode = self.read_inode(current_ino)?;
-            if dir_inode.kind() != NodeKind::Directory {
+            if current_inode.kind() != NodeKind::Directory {
                 return Err(Error::NotFound);
             }
-            let Some(entry_ino) = self.find_dir_name(current_ino, &dir_inode, component)? else {
+            let Some(entry_ino) = self.find_dir_name(current_ino, &current_inode, component)?
+            else {
                 return Err(Error::NotFound);
             };
 
@@ -1645,9 +1705,10 @@ impl Ext4Fs {
             }
 
             current_ino = entry_ino;
+            current_inode = entry_inode;
         }
 
-        Ok((current_ino, self.read_inode(current_ino)?))
+        Ok((current_ino, current_inode))
     }
 
     /// A fast symlink's target: sixty bytes or fewer, stored in the pointer

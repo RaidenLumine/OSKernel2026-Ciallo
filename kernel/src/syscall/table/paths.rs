@@ -94,6 +94,32 @@ impl SyscallTable {
         }
     }
 
+    /// A file descriptor's path and its node's kind and size, without a
+    /// second path walk.
+    ///
+    /// `fstat` already holds the node its descriptor opened; asking the
+    /// namespace to resolve the stored path again walked every component of
+    /// the path and read every inode on it for a fact the node can answer
+    /// directly.
+    pub(crate) fn descriptor_metadata(
+        &self,
+        descriptor: usize,
+        caller: Option<u32>,
+    ) -> Result<(alloc::string::String, fs::types::NodeKind, usize)> {
+        let descriptor = self.slot_of(descriptor, caller)?;
+        let descriptor = self
+            .descriptors
+            .get(descriptor)
+            .ok_or(Error::InvalidArgument)?
+            .as_ref()
+            .ok_or(Error::InvalidArgument)?;
+        let Descriptor::File { node, path, .. } = descriptor else {
+            return Err(Error::InvalidArgument);
+        };
+        let metadata = node.metadata()?;
+        Ok((path.clone(), metadata.kind, metadata.size))
+    }
+
     /// Whether any descriptor holds the file at `path`, as its open
     /// normalized it.
     pub(crate) fn holds_path(&self, path: &str) -> bool {
