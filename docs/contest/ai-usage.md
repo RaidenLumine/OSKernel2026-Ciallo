@@ -38,6 +38,7 @@
 | 评测时间预算，2026-12-24 | `tmpfs-oom` 分支 | 平台 QEMU 参数由 `-icount shift=3` 改为 `shift=1`（guest 时钟由每指令 8 纳秒变为 2 纳秒），LTP 单组 3600 秒 guest 上限在 2026-12-23 平台运行中耗尽两小时窗口，`ltp-musl` 未启动；LTP 单组上限调为 2400 秒，使首组到时让出窗口给第二组 | 每个提交都带 `Assisted-by: Deepseek:Deepseek-V4.1-Flash-1214` |
 | 调度与 LTP 时间预算，2026-12-25 | `master` 分支 | `-icount shift=1` 下 `lmbench` 的 `lat_proc fork` 卡死：子进程不断新建子任务，总排在被跳过的父进程前面；调度器加入被跳过计数，连续被跳过 16 次的可运行任务优先运行。LTP 单程序上限由 20 秒降为 5 秒（2 纳秒/指令下与原 20 秒的指令预算相同），减少卡死辅助进程占用的组内时间 | 每个提交都带 `Assisted-by: Deepseek:Deepseek-V4.1-Flash-1214` |
 | 目录打开与 LTP 清理，2026-12-26 | `master` 分支 | `openat(..., O_DIRECTORY)` 的标志在 Linux 翻译中被丢弃，文件也被当成目录打开；LTP 的 `rmobj` 因此清理失败，把文件留在 `/tmp`，逐渐占满 16 MiB tmpfs 并耗尽堆，导致 `lftest` 之后 `basename` 无法启动、LA 的 LTP 用例名全空。补上 `O_DIRECTORY` 对非目录路径返回 `ENOTDIR` 的检查 | 每个提交都带 `Assisted-by: Deepseek:Deepseek-V4.1-Flash-1214` |
+| 文件 I/O 与性能，2026-12-26 | `master` 分支 | `readlinkat` 对不存在的路径由返回 `EINVAL` 改为 `ENOENT` 并可读普通符号链接，修复 musl `tempnam` 让 lmbench 的 `lat_fs` 重新有输出；块缓存按 LBA 建立哈希索引、ext4 缓存已解析 inode 并在 `walk_path` 复用父 inode、`statx`/`fstat` 对已打开描述符直接读节点元数据，降低 stat、fstat、open 等系统调用耗时；文件数据块不再写入 JBD2 日志，并在设备等待上限上留出共享主机慢盘的余量；LTP 单程序上限由五秒降到三秒，在保住 `access01` 等长测试的同时少给卡死辅助进程两秒 | 每个提交都带 `Assisted-by: Deepseek:Deepseek-V4.1-Flash-1214` |
 
 这些批次背后的代表性交互记录，来自作者的笔记：
 
