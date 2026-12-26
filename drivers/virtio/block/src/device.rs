@@ -60,7 +60,13 @@ use abi::Result;
 
 /// How many polls a wait makes before it answers `TimedOut`: large enough for
 /// a slow but working device, finite for a dead one.
-const POLL_LIMIT: u32 = 50_000_000;
+///
+/// Ten times the earlier limit: the two contest machines share a host and
+/// its disk, and a flush or write that a loaded host takes tens of seconds
+/// to finish made one platform run's `iozone` fail its `fsync` with `EIO`
+/// while the request was still in flight.  A dead device still ends the
+/// wait; a merely slow one now finishes.
+const POLL_LIMIT: u32 = 500_000_000;
 
 /// The sector size every virtio block device uses (specification 5.2.3).
 pub const SECTOR_SIZE: usize = 512;

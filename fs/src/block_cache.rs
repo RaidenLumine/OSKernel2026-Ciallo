@@ -94,8 +94,10 @@ const PREFETCH_RUN_BLOCKS: usize = 4;
 ///
 /// A bound, like the read path's: a device that never completes a write must
 /// not hang a flush for ever, and the error it returns is the caller's to
-/// retry.
-const FLUSH_POLL_LIMIT: u32 = 50_000_000;
+/// retry.  Ten times the earlier limit, for the same shared-host flush that
+/// made one platform `iozone` run fail with `EIO` while its write was still
+/// in flight.
+const FLUSH_POLL_LIMIT: u32 = 500_000_000;
 
 /// One write a flush has handed to the device and not yet retired.
 struct PendingWrite {
