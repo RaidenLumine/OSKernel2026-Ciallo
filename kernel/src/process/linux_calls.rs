@@ -1633,20 +1633,41 @@ fn lookup(path: &str) -> bool {
     crate::syscall::table::mounted_table().is_some_and(|namespace| namespace.lookup(path).is_ok())
 }
 
-/// Linux `readlinkat`: only `/proc/self/exe`, the one link a program reads.
+/// Linux `readlinkat`: a symlink's target, or `/proc/self/exe`.
+///
+/// A missing path is `ENOENT` and an existing non-symlink is `EINVAL`, which
+/// is what Linux answers.  musl's `tempnam` probes a candidate name with
+/// `readlinkat` and treats `ENOENT` as "the name is free"; answering `EINVAL`
+/// for every missing path made every `tempnam` try fail and left lmbench's
+/// `lat_fs` with no rows.
 fn readlink(path: usize, buffer: usize, size: usize) -> CallOutcome {
-    let mut bytes = [0u8; 64];
-    let Some(length) = super::linux_abi::read_user_cstr(path, &mut bytes) else {
+    let Some(target_path) = super::linux_abi::linux_path(path) else {
         return linux_error(l::EFAULT);
     };
-    if &bytes[..length] != b"/proc/self/exe" {
-        return linux_error(l::EINVAL);
+    if target_path == "/proc/self/exe" {
+        let Some(image) = crate::scheduler::current_image_path() else {
+            return linux_error(l::ENOENT);
+        };
+        let count = image.len().min(size);
+        if !put(buffer, &image[..count]) {
+            return linux_error(l::EFAULT);
+        }
+        return CallOutcome::Return(count);
     }
-    let Some(image) = crate::scheduler::current_image_path() else {
+    let Some(table) = crate::syscall::table::mounted_table() else {
         return linux_error(l::ENOENT);
     };
-    let count = image.len().min(size);
-    if !put(buffer, &image[..count]) {
+    let Ok(node) = table.lookup(&target_path) else {
+        return linux_error(l::ENOENT);
+    };
+    if node.kind() != fs::NodeKind::Symlink {
+        return linux_error(l::EINVAL);
+    }
+    let Ok(target) = node.readlink() else {
+        return linux_error(l::EINVAL);
+    };
+    let count = target.len().min(size);
+    if !put(buffer, &target[..count]) {
         return linux_error(l::EFAULT);
     }
     CallOutcome::Return(count)
