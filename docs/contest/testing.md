@@ -1,9 +1,9 @@
 # 测试与复现指南
 
 本文说明如何在本树中构建、运行门禁、执行单机启动检查，以及如何使用官方测试盘和
-官方 judge 复现 `basic` 组的本地自测结果。截至 2026-12-17，官方完整盘上的
-`basic-glibc` 与 `basic-musl` 四组均为 102/102，原始串口日志保存在
-[`docs/contest/evidence/README.md`](evidence/README.md)。
+官方 judge 复现测试结果。当前内核会运行 `basic` 与全部 shell 组（包括 `ltp`）；
+2026-12-17 的 `basic-glibc` 与 `basic-musl` 四组 102/102 是历史本地自测，原始
+串口日志保存在 [`docs/contest/evidence/README.md`](evidence/README.md)。
 
 以下命令默认在仓库根目录执行；若提到 `$PWD` 且要通过 Docker 挂载，请先进入仓库根
 目录。带 `--offline` 或 `make` 的构建不需要联网。
@@ -32,7 +32,7 @@
 |---|---|---|
 | 2025 赛题说明与 `oscomp/testsuits-for-oskernel` 的 `pre-2025` 分支 README | 9.2.1 | 用 Ubuntu 包 `1:9.2.1+ds-1ubuntu5.2` 解包到独立目录后实测：`kernel-la` 无盘启动输出 129 行、退出码 0；`just check-loongarch64` 的 31 条必需输出全部通过；`-smp 1`、`-smp 2`、`-smp 8` 均只有一个 CPU 在线。 |
 | 官方评测镜像 `zhouzhouyi/os-contest:20260510` 内置二进制（`/opt/qemu-bin-10.0.2/bin/`） | 10.0.2 | 官方完整评测盘上运行 `kernel-rv`、`kernel-la`，四组 basic 均 102/102；官方 runner 使用的版本。 |
-| 本机 Debian 包 `qemu-system-riscv64` / `qemu-system-loongarch64` | 10.2.1 | 本地门禁 `p3`（含五台机器启动与 hotplug）通过的宿主环境。 |
+| 本机 QEMU 包 `qemu-system-riscv64` / `qemu-system-loongarch64` | 10.2.1 | 本地门禁 `p3`（当前含 riscv64、riscv64-aia、loongarch64 三台机器启动与 11 个外部 judge）通过的宿主环境。 |
 | 此前门禁记录 | 10.2.2 | `docs/rfcs/0027-bring-up-a-loongarch64-machine.md` 与 `docs/status.md` 记录的单机启动与本地盘结果与 10.2.x 一致。 |
 
 关于官方命令的两点说明：
@@ -78,8 +78,8 @@ VERIFY_TIMING=1 just verify-p3     # p3，完整发布层
 | 层级 | 内容 | 本机参考耗时 |
 |---|---|---|
 | `p0` | 格式、源码头、注释标点与标记、文档引用与库存、许可证声明、维护者检查、justfile 单行别名检查、RFC 不变量、提交信息与 merge 检查、所有 crate 的测试、六项棘轮、一次裸机构建 | 约 1 到 2 分钟 |
-| `p1` | 在 `p0` 之上增加 rustdoc、clippy（各配置）、`p0` 未覆盖的两个内核目标 | 视缓存而定 |
-| `p2` | 在 `p1` 之上启动带镜像的机器：x86_64、aarch64、riscv64、riscv64-aia、loongarch64，并运行 x86_64 热插拔 | 约 10 到 20 分钟 |
+| `p1` | 在 `p0` 之上增加 rustdoc、clippy（各配置）、`p0` 未覆盖的 `loongarch64` 内核目标 | 视缓存而定 |
+| `p2` | 在 `p1` 之上启动带镜像的机器：riscv64、riscv64-aia、loongarch64（x86_64、aarch64 与 hotplug 配方仍保留在 justfile/xtask 中，但不在当前 p2 门禁中运行） | 约 10 到 20 分钟 |
 | `p3` | 在 `p2` 之上运行 foreign judge：btrfs、ext4、fat32、ntfs、iso9660、partition、exfat、xfs、erofs、f2fs、squashfs | 约 20 到 23 分钟 |
 
 成功标志是最后打印 `verify[p3]: passed in NNNNs`。也可以使用跳过开关：
@@ -100,15 +100,18 @@ just fmt-check
 just check
 just clippy
 
-# 单台机器构建与启动检查（启动检查需要镜像已存在）
-just build-x86_64
-just check-x86_64
-just check-aarch64
+# 当前门禁覆盖的机器（构建与启动检查；启动检查需要镜像已存在）
+just build-riscv64
 just check-riscv64
 just check-riscv64-aia
+just build-loongarch64
 just check-loongarch64
 
-# x86_64 热插拔
+# 仍保留但不在当前 verify.sh 门禁中的命令
+just build-x86_64
+just check-x86_64
+just build-aarch64
+just check-aarch64
 just hotplug
 ```
 
@@ -118,12 +121,13 @@ just hotplug
 完整的必需输出定义在 `tools/xtask/src/gate/expected/required/`，实际输出和已修缺陷
 记录在 `docs/status.md`。
 
-## 5. 官方完整评测盘 basic 复现
+## 5. 官方完整评测盘复现
 
-这一节复现官方完整盘上的四组 basic 结果。完整盘镜像约 272 到 280 MiB 压缩、各
-解压后 4 GiB，请预留约 4 GiB 空闲空间并逐个解压。原始日志已保存在
-`docs/contest/evidence/`，其中的 commit 与日期见
-[`docs/contest/evidence/README.md`](evidence/README.md)。
+这一节说明如何用官方完整盘和官方 judge 复现测试结果。完整盘镜像约 272 到 280 MiB
+压缩、各解压后 4 GiB，请预留约 4 GiB 空闲空间并逐个解压。当前内核对完整盘会运行
+`basic` 与全部 shell 组；5.3 只筛出 `basic-glibc` / `basic-musl` 判分，其他组分别
+使用 `autotest-for-oskernel` 中对应的 judge 脚本。2026-12-17 的 basic 历史日志与
+commit/日期见 [`docs/contest/evidence/README.md`](evidence/README.md)。
 
 ### 5.1 获取镜像和判分脚本
 
@@ -144,11 +148,13 @@ GitHub Release `pre-20250615` 的资产中：
 3cbeae1095d788cd8255e4929bcc6dace96dbe4999b6eaec003ae6fe2cdba42b  sdcard-la.img.xz
 ```
 
-判分脚本来自 `oscomp/autotest-for-oskernel`：
+判分脚本来自 `oscomp/autotest-for-oskernel`；`basic-glibc` 使用
+`judge_basic-glibc.py`，`basic-musl` 使用 `judge_basic-musl.py`：
 
 ```sh
-gh api repos/oscomp/autotest-for-oskernel/contents/kernel/judge/judge_basic-musl.py \
-    --jq '.content' | tr -d '\n' | base64 -d > /tmp/judge_basic-musl.py
+for judge in judge_basic-glibc.py judge_basic-musl.py; do
+  gh api "repos/oscomp/autotest-for-oskernel/contents/kernel/judge/$judge" --jq '.content' | tr -d '\n' | base64 -d > "/tmp/$judge"
+done
 sha256sum /tmp/judge_basic-musl.py
 # 应为 2fb7f8ccb5ed40f3698fbe030a37ae745b0f72b96de8832fad4c901f904bed57
 ```
@@ -158,6 +164,10 @@ sha256sum /tmp/judge_basic-musl.py
 先执行 `make all` 构建当前头的 `kernel-rv` 与 `kernel-la`。QEMU 10.0.2 在官方
 评测镜像 `zhouzhouyi/os-contest:20260510` 的 `/opt/qemu-bin-10.0.2/bin/` 中。
 以下命令在仓库根目录执行；磁盘镜像逐个解压，跑完再换另一个，避免同时占用两份 4 GiB。
+当前完整盘包含 shell 组和 LTP，运行时间远超 basic 组；下面的 `timeout` 为完整
+一组留出时间，并按 2026-12-24 后平台使用的 icount 参数启动（`shift=1`）。如果要
+复现 2026-12-21 的旧成绩，`-icount` 和 `timeout` 以
+[`docs/contest/evidence/official-scores.md`](evidence/official-scores.md) 记录的旧命令为准。
 
 ```sh
 # 解压（先跑哪种架构就解压哪种）
@@ -167,11 +177,11 @@ xz -dc ~/Downloads/sdcard-rv.img.xz > /tmp/sdcard-rv.img
 docker run --rm -v /tmp/sdcard-rv.img:/disk.img -v "$PWD/kernel-rv:/kernel:ro" \
   zhouzhouyi/os-contest:20260510 sh -c '
   PATH=/opt/qemu-bin-10.0.2/bin:$PATH
-  timeout 300 qemu-system-riscv64 -machine virt -kernel /kernel -m 1G \
+  timeout 7200 qemu-system-riscv64 -machine virt -kernel /kernel -m 1G \
     -nographic -smp 1 -bios default \
     -drive file=/disk.img,if=none,format=raw,id=x0 \
     -device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0 -no-reboot \
-    -device virtio-net-device,netdev=net -netdev user,id=net -rtc base=utc' \
+    -device virtio-net-device,netdev=net -netdev user,id=net -icount shift=1,align=off,sleep=off -rtc base=utc,clock=vm' \
   > /tmp/basic-full-rv.log 2>&1
 ```
 
@@ -183,11 +193,11 @@ xz -dc ~/Downloads/sdcard-la.img.xz > /tmp/sdcard-la.img
 docker run --rm -v /tmp/sdcard-la.img:/disk.img -v "$PWD/kernel-la:/kernel:ro" \
   zhouzhouyi/os-contest:20260510 sh -c '
   PATH=/opt/qemu-bin-10.0.2/bin:$PATH
-  timeout 300 qemu-system-loongarch64 -kernel /kernel -m 1G \
+  timeout 7200 qemu-system-loongarch64 -kernel /kernel -m 1G \
     -nographic -smp 1 \
     -drive file=/disk.img,if=none,format=raw,id=x0 \
     -device virtio-blk-pci,drive=x0 -no-reboot \
-    -device virtio-net-pci,netdev=net0 -netdev user,id=net0 -rtc base=utc' \
+    -device virtio-net-pci,netdev=net0 -netdev user,id=net0 -icount shift=1,align=off,sleep=off -rtc base=utc,clock=vm' \
   > /tmp/basic-full-la.log 2>&1
 ```
 
@@ -213,7 +223,10 @@ for path in ('/tmp/basic-full-rv.clean.txt', '/tmp/basic-full-la.clean.txt'):
         r'#### OS COMP TEST GROUP START (\S+) ####\n(.*?)'
         r'#### OS COMP TEST GROUP END \1 ####\n', text, re.S):
         name, body = m.group(1), m.group(2)
-        out = subprocess.run(['python3', '/tmp/judge_basic-musl.py'],
+        if name not in ('basic-glibc', 'basic-musl'):
+            continue
+        judge = f'/tmp/judge_{name}.py'
+        out = subprocess.run(['python3', judge],
                              input=body, text=True, capture_output=True).stdout
         d = json.loads(out)
         print(path, name, 'all', sum(x['all'] for x in d),
@@ -222,12 +235,12 @@ for path in ('/tmp/basic-full-rv.clean.txt', '/tmp/basic-full-la.clean.txt'):
 PY
 ```
 
-预期每个架构输出两行，四行均为 `all 102 pass 102 score 102`。同时可在日志中检查:
+预期每个架构输出两行，四行均为 `all 102 pass 102 score 102`。同时可在日志中检查：
 
-- `protofire: contest: listed 24 test script(s); 2 group(s) need no shell and will run`；
-- `protofire: contest: EXT4 mounted at /contest` 与
-  `protofire: contest: EXT4 mounted at / for the run`；
-- 每组脚本的 `GROUP START` / `GROUP END` 标记与 32 个测试点的 START/END 配对；
+- 当前日志包含 `protofire: contest: listed N test script(s); N group(s) will run`；
+- `protofire: contest: EXT4 mounted at /contest`、`EXT4 mounted at / for the run` 以及
+  `/tmp`、`/dev/shm` 的挂载行；
+- `basic` 两组各有 32 个测试点的 START/END 配对；其他组由各自脚本输出自己的标记；
 - LoongArch 日志的 `Uname:` 行为 `loongarch64`，RISC-V 为 `riscv64`。
 
 ### 5.4 更新证据日志
@@ -244,8 +257,10 @@ PY
 
 ## 6. 结果判读与已知边界
 
-- 当前赛题驱动只自动运行 `basic` 组；`musl/` 与 `glibc/` 下其他测试组脚本需要
-  shell，本内核不会启动它们，因此不输出这些组的 START/END 标记。
+- 当前赛题驱动会在每个 libc 目录下运行 `basic` 以及 `SHELL_GROUPS` 中的 shell 组：
+  `busybox`、`lua`、`libctest`、`libcbench`、`iozone`、`iperf`、`netperf`、
+  `cyclictest`、`lmbench`、`ltp`。每个组的可用性取决于磁盘是否提供对应的
+  `<group>_testcode.sh`；LTP 排在所有其他组之后并受单组时间预算限制。
 - 本地完整盘自测的四组 102/102 是使用官方磁盘、官方 judge 和评测镜像内 QEMU
   10.0.2 得到的自测结果，**不是官方平台记录**。官方平台至少需要一次完整的功能与
   性能测试有效成绩，取得后更新 README 的「官方平台测试记录」。

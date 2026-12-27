@@ -9,7 +9,7 @@
 | 仓库名称 | OSKernel2026-Ciallo |
 | 内核名称 | protofire |
 | 实现语言 | Rust（`no_std`，辅以少量汇编） |
-| 支持架构 | RISC-V 64、LoongArch 64、x86_64、AArch64 |
+| 支持架构 | RISC-V 64、LoongArch 64（提交与门禁目标；x86_64、AArch64 代码保留，当前门禁不再构建或启动） |
 | 构建入口 | `Makefile`，执行 `make all` 生成 `kernel-rv` 与 `kernel-la` |
 
 ## 项目简介
@@ -41,10 +41,12 @@ protofire 是一个用 Rust 写成的独立 `no_std` 裸机内核，按 crate �
   DMA 窗口。
 
 评测时 runner 通过 virtio 块设备挂载一个无分区表的 EXT4 磁盘。磁盘中的 `glibc/`
-与 `musl/` 目录各放有 `<组名>_testcode.sh`，内核扫描磁盘，把各组脚本及其程序
-放入队列，用盘上的 busybox shell 串行运行，输出每组 START/END 标记，完成后
-关机。2026-12-20 起所有非 LTP 组都能跑到终点；2026-12-21 的官方评测中十组
-取得非零分。组内扫描、超时与 shell 细节见 `kernel/src/contest.rs`，成绩见
+与 `musl/` 目录各放有 `<组名>_testcode.sh`，内核扫描磁盘，用盘上的 busybox shell
+串行运行各组，输出每组 START/END 标记，完成后关机。`basic` 组由内核直接启动测例；
+其余 shell 组（`busybox`、`lua`、`libctest`、`libcbench`、`iozone`、`iperf`、
+`netperf`、`cyclictest`、`lmbench`、`ltp`）依次运行，其中 `ltp` 排在最后并受单组
+时间预算限制。2026-12-21 的官方评测中 11 个测试组（含 `ltp` 的部分分）取得非零分。
+组内扫描、超时与 shell 细节见 `kernel/src/contest.rs`，成绩见
 [官方平台记录](docs/contest/evidence/official-scores.md)。
 
 ## 构建
@@ -98,9 +100,10 @@ VERIFY_TIMING=1 just verify-p3     # p3: 完整发布层，约 20 到 23 分钟
 
 - `p0`：格式、源码头、注释标点与标记、文档引用与库存、许可证声明、维护者、justfile
   别名规则、RFC 不变量、提交信息、每个 crate 的测试、六项棘轮和一次裸机构建。
-- `p1`：在 `p0` 之上增加 rustdoc、clippy 以及 `p0` 未构建的两个内核目标。
-- `p2`：在 `p1` 之上启动所有带镜像的机器（x86_64、aarch64、riscv64、
-  riscv64-aia、loongarch64）并运行 x86_64 热插拔。
+- `p1`：在 `p0` 之上增加 rustdoc、clippy 以及 `p0` 未构建的 `loongarch64` 内核目标。
+- `p2`：在 `p1` 之上启动带镜像的机器：`riscv64`、`riscv64-aia`、`loongarch64`。
+  `x86_64`、`aarch64` 的构建/启动配方与 `hotplug` 仍由 `justfile`/`xtask` 保留，
+  但不在当前 `verify.sh` 门禁中运行。
 - `p3`：在 `p2` 之上运行 btrfs、ext4、fat32、ntfs、iso9660、partition、exfat、
   xfs、erofs、f2fs、squashfs 的 foreign judge。
 
@@ -148,6 +151,8 @@ QEMU 10.0.2，本机另用 QEMU 10.2.1/10.2.2 做过验证。分项测试、官�
 LoongArch 恢复 102/102；RISC-V 的 `basic-musl` 仍为 0，因为该轮平台盘没有
 列出对应的测试脚本。分组明细相加为 2296.43，与结果页总分的口径差以及两轮
 逐项变化见证据文档。2026-12-18 的总分是 408.0，当时只有 `basic` 四组得分。
+截至 2026-12-27，仓库内记录的最近一次完整平台评测仍为 2026-12-21 17:42；
+其后内核改动的平台运行记录尚未在证据文档中形成新的完整成绩。
 
 **演示视频**是三类材料中唯一还缺的一项。技术方案要求上传至百度网盘并把分享链接
 写在本文件，发布后在此处补上链接与提取码。

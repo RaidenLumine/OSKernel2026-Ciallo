@@ -16,11 +16,11 @@
 
 | 模块 | 代码 | 门禁关联点 | 文档关联点 | 结论 |
 | --- | --- | --- | --- | --- |
-| x86_64 | `arch/x86_64`、`bootloader/src/main.rs` | `scripts/verify.sh` 会启动它并跑热插拔，另有 `scripts/arch-fanout-baseline.txt`、`scripts/layering.txt`、`scripts/crate-tests-baseline.txt` | `CONTRIBUTING.md`、`docs/architecture.md`、`docs/status.md`、`docs/contest/design-and-analysis.md` | 保留 |
-| aarch64 | `arch/aarch64` | `scripts/verify.sh` 会构建并启动它，另有上述三份基线 | `CONTRIBUTING.md`、`docs/architecture.md`、`docs/status.md`、`docs/contest/design-and-analysis.md` | 保留 |
-| riscv64 | `arch/riscv64` | `scripts/verify.sh` 会构建它，另有上述三份基线 | `docs/status.md`、`docs/contest/design-and-analysis.md` | 保留，这是计分路径 |
+| x86_64 | `arch/x86_64`、`bootloader/src/main.rs` | `justfile`/`xtask` 保留构建与启动配方，`scripts/crate-tests-baseline.txt`、`scripts/layering.txt` 仍列出该架构 crate；当前 `scripts/verify.sh` 不构建、不 lint、不启动它，也不再运行 hotplug | `CONTRIBUTING.md`、`docs/architecture.md`、`docs/status.md`、`docs/contest/design-and-analysis.md` | 保留 |
+| aarch64 | `arch/aarch64` | `justfile`/`xtask` 保留构建与启动配方，`scripts/crate-tests-baseline.txt`、`scripts/layering.txt` 仍列出该架构 crate；当前 `scripts/verify.sh` 不构建、不 lint、不启动它 | `CONTRIBUTING.md`、`docs/architecture.md`、`docs/status.md`、`docs/contest/design-and-analysis.md` | 保留 |
+| riscv64 | `arch/riscv64` | `scripts/verify.sh` 会构建并启动它，另有上述三份基线 | `docs/status.md`、`docs/contest/design-and-analysis.md` | 保留，这是计分路径 |
 
-删除 `arch/x86_64` 不是删一个目录那么简单。p2 启动层会启动一台 x86_64 机器并做热插拔检查，因此 `scripts/verify.sh` 必须先找到替代的启动机器。`scripts/arch-fanout-baseline.txt` 的架构普查、`scripts/layering.txt` 的依赖普查以及 `scripts/crate-tests-baseline.txt` 的测试普查各自记录了会随之变化的数字。`arch/aarch64` 同理，它的启动也是独立的 p2 用例。
+删除 `arch/x86_64` 不是删一个目录那么简单：`justfile`/`xtask` 仍提供 x86_64 的 build/run/check/hotplug 配方（当前不在 `scripts/verify.sh` 门禁中），`scripts/layering.txt` 与 `scripts/crate-tests-baseline.txt` 仍列出该架构的 crate，删除它需要同步清理这些条目与文档。`arch/aarch64` 同理，`justfile`/`xtask` 与上述普查仍引用它，但它同样不在当前 `scripts/verify.sh` 门禁内。
 
 ## 文件系统模块
 
