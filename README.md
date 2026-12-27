@@ -126,7 +126,7 @@ QEMU 10.0.2，本机另用 QEMU 10.2.1/10.2.2 做过验证。分项测试、官�
 |---|---|---|
 | 完整工程文件（源码、注释、辅助编译文件、可正确编译的构建环境） | [`Makefile`](Makefile)、[`Dockerfile`](Dockerfile)、[`justfile`](justfile)、[`vendor/`](vendor/) | 已提交 |
 | 操作系统设计与分析文档（设计思路、实现重点、问题与方法、AI 使用说明） | [`docs/contest/design-and-analysis.md`](docs/contest/design-and-analysis.md)、[`docs/contest/ai-usage.md`](docs/contest/ai-usage.md) | 已提交 |
-| 演示视频（上传百度网盘，链接写入本文件） | 见下方说明 | **尚未提交** |
+| 演示视频（上传百度网盘，链接写入本文件） | [百度网盘视频](https://pan.baidu.com/s/1Eo2tC_golTeX55bNXXphvQ?pwd=dbrh)，提取码：`dbrh` | 已提交 |
 
 技术方案 2.1 的评分权重（满分 100）与上表材料的对应关系：
 
@@ -136,7 +136,7 @@ QEMU 10.0.2，本机另用 QEMU 10.2.1/10.2.2 做过验证。分项测试、官�
 | 文档撰写 | 20% | 设计与分析文档 |
 | 文档与代码注释符合软件工程规范 | 20% | 源码头、注释与文档门禁、`NOTICE` 与 `LICENSES/README.md` |
 | AI 工具说明 | 10% | AI 工具使用说明 |
-| 演示视频 | 10% | 百度网盘链接（待补） |
+| 演示视频 | 10% | [百度网盘链接](https://pan.baidu.com/s/1Eo2tC_golTeX55bNXXphvQ?pwd=dbrh)，提取码 `dbrh` |
 
 配套材料与声明：
 
@@ -154,8 +154,7 @@ LoongArch 恢复 102/102；RISC-V 的 `basic-musl` 仍为 0，因为该轮平台
 截至 2026-12-27，仓库内记录的最近一次完整平台评测仍为 2026-12-21 17:42；
 其后内核改动的平台运行记录尚未在证据文档中形成新的完整成绩。
 
-**演示视频**是三类材料中唯一还缺的一项。技术方案要求上传至百度网盘并把分享链接
-写在本文件，发布后在此处补上链接与提取码。
+**演示视频**已上传至百度网盘：[https://pan.baidu.com/s/1Eo2tC_golTeX55bNXXphvQ?pwd=dbrh](https://pan.baidu.com/s/1Eo2tC_golTeX55bNXXphvQ?pwd=dbrh)，提取码：`dbrh`。
 
 ### 本地自测结果与边界
 
