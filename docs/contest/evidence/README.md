@@ -1,17 +1,17 @@
 # Contest evidence
 
-## Official platform result (2026-12-21)
+## Official platform result (2026-12-27)
 
-[`official-scores.md`](official-scores.md) records two full runs on 2026-12-21.
-The latest, started at 17:42, reports **1532.05** on the result page and ranks
-70 among the 93 scored teams on the leaderboard. The earlier 02:07 run scored
-1422.70; the 2026-12-18 run scored 408.0 when only `basic` produced points.
-The latest run recovers LoongArch `test_clone` to 4/4 and `basic-musl` to
-102/102; RISC-V `basic-musl` remains 0 because that platform disk did not list the
-musl `basic` test script (21 groups, not 22). The file also records
-the unchanged 764.39 gap between the page total and the sum of the group
-columns, and the QEMU commands used by the runner. Raw exports and serial logs
-are kept outside the repository.
+[`official-scores.md`](official-scores.md) records the full platform runs. The
+latest, 2026-12-27 16:55 ~ 19:26, reports **1778.20** on the result page with
+all 11 groups scoring: `basic` 102/102 in all four columns (RISC-V `basic-musl`
+recovered to 102), `libctest` 217/217 in both columns and `ltp` 2381. The
+2026-12-26 run scored 1726.07 (rank 102/128), the 2026-12-21 17:42 run
+1532.05 (rank 70/93), the same day's 02:07 run 1422.70 and the 2026-12-18 run
+408.0 when only `basic` produced points. The file also records the 764.39 gap
+between the page total and the sum of the group columns on 2026-12-21, the
+12-27 and 12-26 details, and the QEMU commands used by the runner. Raw exports
+and serial logs are kept outside the repository.
 
 ## Basic group logs and score
 

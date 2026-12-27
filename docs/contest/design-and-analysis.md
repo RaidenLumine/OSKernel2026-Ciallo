@@ -49,13 +49,13 @@ LoongArch 镜像 `kernel-la` 现在是面向 `loongarch64-unknown-none` 构建�
 
 `basic` 组的历史调分过程记录在 `docs/status.md`：从 fix9 镜像上的 76/102，经恢复空 `mnt/`、带 `wstatus` 回写的 Linux `wait4`、每任务 stdout 行缓冲、调用方栈上的进程 `clone`、采用堆表的描述符编号空间，最终到 102/102。官方完整评测盘上四组 `basic` 的本地复测同样全部为 102/102，日志见 `docs/contest/evidence/README.md`。
 
-2026-12-20 的改动把 shell 组（busybox、lua、libctest、libcbench、iozone、iperf、netperf、cyclictest、lmbench、ltp）接入运行：Linux 侧补齐 socket、信号、statx/procfs 与 `/tmp` tmpfs，内存侧不再把内核恒等映射留给 LoongArch 用户根表，调度侧回收线程槽位并修正 tick 与轮转，文件系统侧合并 ext4 连续读并按 inode 缓存目录名。LTP 排在所有其他组之后，并有单独的单组时间预算；2026-12-21 02:07 的完整评测让 11 个测试组取得非零分，结果页报告总分 1422.70；分组明细相加为 2187.09。随后 `435b0fc6` 修复动态解释器跨 libc 搜索与 `st_ino` 符号，`f3145d15` 让无对应标志的 clone 指针参数不再被误判为 thread；17:42 的复测总分升到 1532.05，LoongArch `test_clone` 与 `basic-musl` 均为满分。RISC-V `basic-musl` 仍为 0，因为该轮平台盘没有列出 basic 的测试脚本，不是内核回退。两轮口径差异与逐项变化见 `docs/contest/evidence/official-scores.md`。
+2026-12-20 的改动把 shell 组（busybox、lua、libctest、libcbench、iozone、iperf、netperf、cyclictest、lmbench、ltp）接入运行：Linux 侧补齐 socket、信号、statx/procfs 与 `/tmp` tmpfs，内存侧不再把内核恒等映射留给 LoongArch 用户根表，调度侧回收线程槽位并修正 tick 与轮转，文件系统侧合并 ext4 连续读并按 inode 缓存目录名。LTP 排在所有其他组之后，并有单独的单组时间预算；2026-12-21 02:07 的完整评测让 11 个测试组取得非零分，结果页报告总分 1422.70；分组明细相加为 2187.09。随后 `435b0fc6` 修复动态解释器跨 libc 搜索与 `st_ino` 符号，`f3145d15` 让无对应标志的 clone 指针参数不再被误判为 thread；17:42 的复测总分升到 1532.05，LoongArch `test_clone` 与 `basic-musl` 均为满分。RISC-V `basic-musl` 仍为 0，因为该轮平台盘没有列出 basic 的测试脚本，不是内核回退。2026-12-26 的完整评测结果页总分 1726.07（排行榜第 102/128 名），11 个测试组中 `basic`、`busybox`、`lua`、`libctest` 与性能各组均有得分，LTP glibc 两列原始 1856（折算 213.29），LTP musl 两列本轮未启动。随后 `readlinkat` 缺路径改返回 `ENOENT`、`O_DIRECTORY` 对非目录返回 `ENOTDIR`、块缓存与 inode 缓存和 `statx`/`fstat` 快路径，以及 `f95ffe7d` 的共享 flush 等待预算进入提交；2026-12-27 16:55~19:26 的完整评测结果页总分升至 1778.20：11 个测试组都有得分，`basic` 四列各 102/102（RISC-V `basic-musl` 本轮为满分），`libctest` 两列各 217/217，`ltp` 2381。各轮的统计方式差异与逐项变化见 `docs/contest/evidence/official-scores.md`。
 
 ## AI 工具使用说明
 
 技术方案 3.1.1 要求设计文档说明所用 AI 工具的名称与版本、使用目的和环节、主要提示词或交互方式。本节给出摘要，完整记录见 `docs/contest/ai-usage.md`。
 
-- **名称与版本**：DeepSeek V4.1 Flash（含多个版本标签）、GLM 5.3 Flash、腾讯 Hy4 Flash、Claude Opus 5.5、OpenAI GPT-5、Gemini，以及配合 DeepSeek 使用的 ZCode。
+- **名称与版本**：DeepSeek V4.1 Flash（含多个版本标签）、GLM 5.3 Flash、腾讯 Hy4 Flash、Claude Opus 5.5、OpenAI GPT-5（GPT-5 Codex）、Gemini 4（Gemini 4 Hydrogen），以及配合 DeepSeek 使用的 ZCode。
 - **使用目的与环节**：起草 Rust 模块与注释、调试时搜索代码树、概括文件系统与网络代码行为、分析测试失败，以及起草和修订文档。架构、机制选择与门禁脚本由作者完成，每项改动都由作者用 `just verify` 和门禁所断言的启动日志验证。
 - **交互方式**：迭代式。工具先给出模块或修复的初稿，作者对照周边接口阅读并持续修改，直到符合本树格式规则并通过门禁；设计决策在代码合入前先由 `docs/rfcs/` 下的 RFC 论证。
 - **比例与审阅**：按作者审阅后的估计，约 70% 的 Rust 源码由 AI 辅助起草初稿再经修改，约 30% 由作者直接编写；文档约为 60% 与 40%。没有未经审阅就直接采纳的内容。

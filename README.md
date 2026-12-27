@@ -146,13 +146,12 @@ QEMU 10.0.2，本机另用 QEMU 10.2.1/10.2.2 做过验证。分项测试、官�
 - **评测证据日志**：[`docs/contest/evidence/README.md`](docs/contest/evidence/README.md)
 
 **官方平台测试记录**：[`docs/contest/evidence/official-scores.md`](docs/contest/evidence/official-scores.md)。
-2026-12-21 17:42 完整评测总分 **1532.05**（排行榜第 70/93 名），比同日 02:07
-的 1422.70 提高 109.34：LoongArch `test_clone` 恢复 4/4，`basic-musl` 在
-LoongArch 恢复 102/102；RISC-V 的 `basic-musl` 仍为 0，因为该轮平台盘没有
-列出对应的测试脚本。分组明细相加为 2296.43，与结果页总分的口径差以及两轮
-逐项变化见证据文档。2026-12-18 的总分是 408.0，当时只有 `basic` 四组得分。
-截至 2026-12-27，仓库内记录的最近一次完整平台评测仍为 2026-12-21 17:42；
-其后内核改动的平台运行记录尚未在证据文档中形成新的完整成绩。
+最新一轮为 2026-12-27 16:55 ~ 19:26 的完整评测，结果页总分 **1778.20**：
+11 个测试组都有得分，`basic` 四列各 102/102（RISC-V `basic-musl` 恢复满分），
+`libctest` 两列各 217/217，`ltp` 2381 分。此前 2026-12-26 一轮为 1726.07
+（排行榜第 102/128 名），2026-12-21 17:42 一轮为 1532.05（第 70/93 名），
+同日 02:07 与 12-18 分别为 1422.70 与 408.0。各轮分项得分与结果页总分同
+分组明细的差别见证据文档。
 
 **演示视频**已上传至百度网盘：[https://pan.baidu.com/s/1Eo2tC_golTeX55bNXXphvQ?pwd=dbrh](https://pan.baidu.com/s/1Eo2tC_golTeX55bNXXphvQ?pwd=dbrh)，提取码：`dbrh`。
 

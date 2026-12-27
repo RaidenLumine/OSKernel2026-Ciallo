@@ -14,8 +14,8 @@
 - GLM 5.3 Flash（GLM-5.3-Flash）。
 - 腾讯 Hy4 Flash（Hy4、Hy）。
 - Claude Opus 5.5（claude-opus-5-5）。
-- OpenAI GPT-5。
-- Gemini。
+- OpenAI GPT-5（GPT-5 Codex）。
+- Gemini 4（Gemini 4 Hydrogen）。
 - ZCode（配合 DeepSeek V4.1 Flash 使用）。
 
 ## 使用目的与环节
